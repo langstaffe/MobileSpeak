@@ -75,6 +75,69 @@ struct ChannelFileSortMenu: View, Equatable {
         .accessibilityIdentifier("files-sort")
     }
 }
+struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
+    let client: Client
+    let entry: ChannelFileEntry
+    let target: ChannelFileTarget?
+    let language: AppLanguage
+    let showInfo: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.client === rhs.client && lhs.entry == rhs.entry && lhs.target == rhs.target && lhs.language == rhs.language
+    }
+
+    private func hasSameActions(as other: Self) -> Bool {
+        var entryWithoutCacheChange = entry
+        entryWithoutCacheChange.localPath = other.entry.localPath
+        return client === other.client && entryWithoutCacheChange == other.entry
+            && target == other.target && language == other.language
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.tintColor = UIColor(Palette.text)
+        if let image = UIImage(named: "Icon-more") {
+            let bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
+            let scaled = UIGraphicsImageRenderer(size: bounds.size).image { _ in image.draw(in: bounds) }
+            button.setImage(scaled.withRenderingMode(.alwaysTemplate), for: .normal)
+        }
+        button.showsMenuAsPrimaryAction = true
+        if #available(iOS 16.0, *) { button.preferredMenuElementOrder = .fixed }
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.update(button, menu: self)
+    }
+
+    @MainActor final class Coordinator {
+        private var displayed: ChannelFileRowMenu?
+        private var menuGeneration = 0
+
+        func update(_ button: UIButton, menu: ChannelFileRowMenu) {
+            let previous = displayed
+            displayed = menu
+            // Download completion updates the cached path without changing the menu actions.
+            guard previous?.hasSameActions(as: menu) != true else { return }
+            menuGeneration += 1
+            let generation = menuGeneration
+            button.accessibilityLabel = L10n.string("files_info") + ": " + menu.entry.name
+            func action(_ title: String, _ name: String, perform: @escaping (ChannelFileRowMenu) -> Void) -> UIAction {
+                let image = UIImage(named: "Icon-" + name)?.withTintColor(UIColor(Palette.accent), renderingMode: .alwaysOriginal)
+                return UIAction(title: L10n.string(title), image: image) { [weak self] _ in
+                    guard let self, self.menuGeneration == generation, let displayed = self.displayed else { return }
+                    perform(displayed)
+                }
+            }
+            button.menu = UIMenu(children: [
+                action("files_download", "download") { $0.client.downloadChannelFile($0.entry, to: $0.target) },
+                action("files_info", "info") { $0.showInfo() }
+            ])
+        }
+    }
+}
 extension Client {
     var channelFileTarget: ChannelFileTarget? {
         guard connected, let server = channelFiles.server, let channel = channelFiles.channel else { return nil }
@@ -215,6 +278,7 @@ struct ChannelFilesDrawer: View {
     @ScaledMetric(relativeTo: .caption) private var chromeSize: CGFloat = 12
     private var files: ChannelFilesState { presentation ?? client.channelFiles }
     var body: some View {
+        let language = AppLanguage.resolve(L10n.language)
         let target = client.connected ? files.server.flatMap { server in files.channel.map { ChannelFileTarget(server: server, channel: $0, path: files.path) } } : nil
         let canRefresh = target != nil && files.status != "loading" && client.connected
         let back = Button {
@@ -251,7 +315,7 @@ struct ChannelFilesDrawer: View {
                         .frame(minWidth: 44, minHeight: 44).padding(.horizontal, 4).foregroundStyle(Palette.accent)
                 }.fixedSize(horizontal: true, vertical: false).disabled(!canRefresh)
                 .accessibilityIdentifier("files-refresh")
-                ChannelFileSortMenu(client: client, target: target, sort: files.sort, chromeSize: chromeSize, language: AppLanguage.resolve(L10n.language))
+                ChannelFileSortMenu(client: client, target: target, sort: files.sort, chromeSize: chromeSize, language: language)
                     .equatable()
             }.padding(.horizontal, 14)
             Divider().overlay(Palette.border)
@@ -279,7 +343,7 @@ struct ChannelFilesDrawer: View {
                             AppIcon(name: "folder", size: 40).foregroundStyle(Palette.muted).padding(.top, 24)
                             Text(L10n.string("files_empty")).foregroundStyle(Palette.muted).padding(8)
                         }
-                        ForEach(files.entries) { entry in row(entry, target: target) }
+                        ForEach(files.entries) { entry in row(entry, target: target, language: language) }
                     }
                 }
             }.accessibilityIdentifier("channel-files-list")
@@ -300,7 +364,7 @@ struct ChannelFilesDrawer: View {
             else { ChannelFileOpen(url: action.url, onFailure: { client.showFileError(.key("files_choose_failed")) }, onClose: { fileAction = nil }) }
         }
     }
-    @ViewBuilder private func row(_ entry: ChannelFileEntry, target: ChannelFileTarget?) -> some View {
+    @ViewBuilder private func row(_ entry: ChannelFileEntry, target: ChannelFileTarget?, language: AppLanguage) -> some View {
         HStack(spacing: 12) {
             Button {
                 if entry.directory {
@@ -317,11 +381,9 @@ struct ChannelFilesDrawer: View {
                 }.frame(minHeight: 64).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel((entry.directory ? L10n.string("files_folder") + ": " : "") + entry.name)
             if !entry.directory {
-                Menu {
-                    Button { client.downloadChannelFile(entry, to: target) } label: { Label { Text(L10n.string("files_download")) } icon: { AppIcon(name: "download", size: 20) } }
-                    Button { info = entry } label: { Label { Text(L10n.string("files_info")) } icon: { AppIcon(name: "info", size: 20) } }
-                } label: { AppIcon(name: "more", size: 22).frame(width: 44, height: 44) }
-                .accessibilityLabel(L10n.string("files_info") + ": " + entry.name)
+                ChannelFileRowMenu(client: client, entry: entry, target: target, language: language) { [selection = $info] in
+                    selection.wrappedValue = entry
+                }.equatable().frame(width: 44, height: 44)
             }
         }.padding(.horizontal, 14)
         .overlay(alignment: .bottom) { Divider().overlay(Palette.border) }

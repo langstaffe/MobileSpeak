@@ -1874,6 +1874,55 @@ final class ClientTests: XCTestCase {
         XCTAssertNotEqual(menu, ChannelFileSortMenu(client: client, target: target, sort: "name", chromeSize: 12, language: .simplifiedChinese))
     }
 
+    @MainActor func testChannelFileRowMenuKeepsNativeActionsUntilInputsChange() throws {
+        let client = Client.shared
+        let entry = ChannelFileEntry(name: "file.txt", size: 42, timestamp: 0, directory: false, icon: "file-text")
+        let target = ChannelFileTarget(server: "fixture", channel: 7, path: "/")
+        let button = UIButton(type: .system)
+        let coordinator = ChannelFileRowMenu.Coordinator()
+        var selected: ChannelFileEntry?
+
+        coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: entry, target: target, language: .english) {
+            XCTFail("The menu should call the latest selection handler")
+        })
+        let initial = try XCTUnwrap(button.menu)
+        let actions = initial.children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(actions.map(\.title), [L10n.string("files_download"), L10n.string("files_info")])
+        XCTAssertEqual(button.accessibilityLabel, L10n.string("files_info") + ": " + entry.name)
+
+        coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: entry, target: target, language: .english) {
+            selected = entry
+        })
+        XCTAssertTrue(button.menu === initial)
+        let info = try XCTUnwrap(actions.last)
+        button.sendAction(info)
+        XCTAssertEqual(selected, entry)
+
+        var downloaded = entry
+        downloaded.localPath = "/fixture/downloaded.txt"
+        coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: downloaded, target: target, language: .english) {
+            selected = downloaded
+        })
+        XCTAssertTrue(button.menu === initial)
+        button.sendAction(info)
+        XCTAssertEqual(selected, downloaded)
+
+        let otherTarget = ChannelFileTarget(server: target.server, channel: target.channel, path: "/folder")
+        coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: entry, target: otherTarget, language: .english) {
+            selected = entry
+        })
+        XCTAssertFalse(button.menu === initial)
+        selected = nil
+        button.sendAction(info)
+        XCTAssertNil(selected)
+
+        coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: entry, target: target, language: .english) {
+            selected = entry
+        })
+        button.sendAction(info)
+        XCTAssertNil(selected)
+    }
+
     @MainActor func testIconAssetsKeepTemplateTintAndOffOriginalColors() throws {
         let names = "afk avatar-placeholder channel-chat channel-reorder-handle channels checkmark chevron-right chevrons-up-down error headphones lock members mic-off mic-on more off pencil plus trash send settings speaker-off speaker-on waveform folder file file-text file-image file-audio file-archive upload download sort refresh info share".split(separator: " ")
         for name in names {
@@ -3317,6 +3366,47 @@ extension ClientTests {
 }
 
 final class BridgeContractTests: XCTestCase {
+    @MainActor func testChannelFormChoiceKeepsMenuUntilChoicesChange() throws {
+        #if targetEnvironment(simulator)
+        let library = try XCTUnwrap(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
+        let automation = unsafeBitCast(try XCTUnwrap(dlsym(library, "_AXSSetAutomationEnabled")), to: (@convention(c) (Bool) -> Void).self)
+        let enabled = unsafeBitCast(try XCTUnwrap(dlsym(library, "_AXSAutomationEnabled")), to: (@convention(c) () -> Bool).self)()
+        automation(true)
+        defer { automation(enabled); dlclose(library) }
+        #endif
+        let label = ChannelFormChoiceMenu.Label(title: "Position", value: "Bottom")
+        let options = [ChannelFormChoiceMenu.Option(value: "top", title: "Top"), .init(value: "bottom", title: "Bottom")]
+        let controller = ChannelFormChoiceMenu.Controller(label: label)
+        let button = controller.button
+        var selected: String?
+        controller.update(label: label, selection: "bottom", options: options, enabled: true) { _ in
+            XCTFail("The menu should call the current selection handler")
+        }
+        let initial = try XCTUnwrap(button.menu)
+        let actions = initial.children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(actions.map(\.title), ["Top", "Bottom"])
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(actions.map { $0.accessibilityTraits.contains(.selected) }, [false, true])
+        #endif
+        let top = try XCTUnwrap(actions.first)
+
+        controller.update(label: label, selection: "bottom", options: options, enabled: true) { selected = $0 }
+        XCTAssertTrue(button.menu === initial)
+        button.sendAction(top)
+        XCTAssertEqual(selected, "top")
+
+        let updated = ChannelFormChoiceMenu.Label(title: label.title, value: "Top")
+        controller.update(label: updated, selection: "top", options: options, enabled: true) { selected = $0 }
+        XCTAssertFalse(button.menu === initial)
+        XCTAssertEqual(button.accessibilityValue, "Top")
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(button.menu?.children.first?.accessibilityTraits.contains(.selected), true)
+        #endif
+        selected = nil
+        button.sendAction(top)
+        XCTAssertNil(selected)
+    }
+
     @MainActor func testChannelManagementMenuKeepsNativeMenuDuringSnapshotUpdates() throws {
         let button = UIButton(type: .system)
         let coordinator = ChannelManagementMenu.Coordinator()
@@ -3462,8 +3552,9 @@ final class BridgeContractTests: XCTestCase {
         let form = elements(editor)
         XCTAssertTrue(form.contains { $0.accessibilityLabel == L10n.string("channel_edit_name") && $0.accessibilityValue == channel.name })
         XCTAssertTrue(form.contains { $0.accessibilityLabel == L10n.string("channel_edit_topic") && $0.accessibilityValue == "周末闲聊" })
-        XCTAssertTrue(form.contains { $0.accessibilityLabel == L10n.string("channel_edit_max_clients") &&
-            $0.accessibilityValue == L10n.string("channel_edit_limited") })
+        let limitChoice = try XCTUnwrap(form.first { $0.accessibilityLabel == L10n.string("channel_edit_max_clients") })
+        XCTAssertEqual(limitChoice.accessibilityValue, L10n.string("channel_edit_limited"))
+        XCTAssertGreaterThanOrEqual(limitChoice.accessibilityFrame.height, 44 - 0.5)
         XCTAssertTrue(form.contains { $0.accessibilityLabel == L10n.string("action_save") && $0.accessibilityTraits.contains(.notEnabled) })
         let cancelEditor = try XCTUnwrap(form.first { $0.accessibilityLabel == L10n.string("action_cancel") && $0.accessibilityTraits.contains(.button) })
         XCTAssertTrue(cancelEditor.accessibilityActivate())

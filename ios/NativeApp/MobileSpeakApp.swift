@@ -2345,41 +2345,113 @@ private struct ChannelFormChoice: View {
     @Binding var selection: String
     let options: [String]
 
-    private static let checkmark = UIImage(named: "Icon-checkmark").map { source in
-        let size = CGSize(width: 18, height: 18)
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            source.withRenderingMode(.alwaysOriginal).draw(in: CGRect(origin: .zero, size: size))
+    var body: some View {
+        let label = ChannelFormChoiceMenu.Label(title: L10n.string(title), value: L10n.string(prefix + selection))
+        label.hidden().overlay {
+            ChannelFormChoiceMenu(label: label, selection: selection,
+                options: options.map { .init(value: $0, title: L10n.string(prefix + $0)) }) { selection = $0 }
+                .frame(minHeight: 44)
+        }
+    }
+}
+
+struct ChannelFormChoiceMenu: UIViewControllerRepresentable {
+    struct Label: View, Equatable {
+        let title: String
+        let value: String
+
+        var body: some View {
+            HStack(spacing: 6) {
+                Text(title).foregroundStyle(Palette.text)
+                Spacer(minLength: 12)
+                Text(value).multilineTextAlignment(.trailing)
+                AppIcon(name: "chevrons-up-down", size: 14)
+            }.foregroundStyle(Palette.accent).frame(minHeight: 22)
         }
     }
 
-    var body: some View {
-        Menu {
-            ForEach(options, id: \.self) { option in
-                let label = L10n.string(prefix + option)
-                let selected = option == selection
-                Button { selection = option } label: {
-                    Label { Text(label) } icon: {
-                        if let image = Self.checkmark {
-                            Image(uiImage: image.withTintColor(selected ? UIColor(Palette.text) : .clear,
-                                                               renderingMode: .alwaysOriginal))
-                        }
-                    }
-                }.accessibilityAddTraits(selected ? .isSelected : [])
+    struct Option: Equatable {
+        let value: String
+        let title: String
+    }
+
+    let label: Label
+    let selection: String
+    let options: [Option]
+    let onSelect: (String) -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller(label: label) }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.update(label: label, selection: selection, options: options,
+                          enabled: context.environment.isEnabled, onSelect: onSelect)
+    }
+
+    final class Controller: UIViewController {
+        let button = UIButton(type: .system)
+        private let labelHost: UIHostingController<Label>
+        private var selection: String?
+        private var options: [Option] = []
+        private var onSelect: ((String) -> Void)?
+        private static let checkmark = UIImage(named: "Icon-checkmark").map { source in
+            let size = CGSize(width: 18, height: 18)
+            return UIGraphicsImageRenderer(size: size).image { _ in
+                source.withRenderingMode(.alwaysOriginal).draw(in: CGRect(origin: .zero, size: size))
             }
-        } label: {
-            HStack(spacing: 6) {
-                Text(L10n.string(title)).foregroundStyle(Palette.text)
-                Spacer(minLength: 12)
-                Text(L10n.string(prefix + selection)).multilineTextAlignment(.trailing)
-                AppIcon(name: "chevrons-up-down", size: 14).accessibilityHidden(true)
-            }
-            .foregroundStyle(Palette.accent)
-            .frame(minHeight: 22)
-            .contentShape(Rectangle())
         }
-        .menuIndicator(.hidden)
-        .accessibilityLabel(L10n.string(title))
-        .accessibilityValue(L10n.string(prefix + selection))
+
+        init(label: Label) {
+            labelHost = UIHostingController(rootView: label)
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func loadView() {
+            view = button
+            button.showsMenuAsPrimaryAction = true
+            if #available(iOS 16.0, *) { button.preferredMenuElementOrder = .fixed }
+            button.isAccessibilityElement = true
+
+            addChild(labelHost)
+            let content = labelHost.view!
+            content.frame = button.bounds
+            content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            content.backgroundColor = .clear
+            content.isUserInteractionEnabled = false
+            content.accessibilityElementsHidden = true
+            button.addSubview(content)
+            labelHost.didMove(toParent: self)
+            button.configurationUpdateHandler = { [weak content] button in
+                content?.alpha = button.isEnabled ? (button.isHighlighted ? 0.75 : 1) : 0.5
+            }
+        }
+
+        func update(label: Label, selection: String, options: [Option], enabled: Bool, onSelect: @escaping (String) -> Void) {
+            loadViewIfNeeded()
+            self.onSelect = onSelect
+            if button.isEnabled != enabled { button.isEnabled = enabled }
+            if labelHost.rootView != label || button.accessibilityLabel == nil {
+                labelHost.rootView = label
+                button.accessibilityLabel = label.title
+                button.accessibilityValue = label.value
+            }
+
+            // Keep the visible native actions through unrelated Client updates.
+            guard self.selection != selection || self.options != options else { return }
+            self.selection = selection
+            self.options = options
+            button.menu = UIMenu(children: options.map { option in
+                let selected = option.value == selection
+                let image = Self.checkmark?.withTintColor(selected ? UIColor(Palette.text) : .clear, renderingMode: .alwaysOriginal)
+                let action = UIAction(title: option.title, image: image) { [weak self] _ in
+                    guard let self, self.button.isEnabled, self.options == options, self.selection == selection else { return }
+                    self.onSelect?(option.value)
+                }
+                if selected { action.accessibilityTraits.insert(.selected) }
+                return action
+            })
+        }
     }
 }
 
