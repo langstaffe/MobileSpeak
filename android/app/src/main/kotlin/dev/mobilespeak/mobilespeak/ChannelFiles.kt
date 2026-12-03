@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.material3.*
@@ -27,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +51,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -113,17 +119,53 @@ data class ChannelFileTransfer(val id: Long, val server: String, val channel: Lo
     val upload: Boolean, val size: Long, val transferred: Long, val status: String, val error: String?, val localPath: String?)
 data class ChannelFilesState(val open: Boolean = false, val server: String? = null, val channel: Long? = null,
     val channelName: String? = null, val path: String = "/", val sort: String = "name", val status: String = "idle",
-    val error: String? = null, val entries: List<ChannelFileEntry> = emptyList(), val transfers: List<ChannelFileTransfer> = emptyList()) {
+    val error: String? = null, val entries: List<ChannelFileEntry> = emptyList(), val transfers: List<ChannelFileTransfer> = emptyList(),
+    val directoryToken: Long? = null, val mutationPending: Boolean = false, val mutationError: ChannelFileMutationError? = null,
+    val mutationBlockedNames: Set<String> = emptySet(),
+    val canCreateDirectory: Boolean? = null, val canRename: Boolean? = null, val canDelete: Boolean? = null) {
     fun transfer(name: String) = transfers.lastOrNull { it.path == path && it.name == name }
+    fun denies(operation: ChannelFileMutation) = when (operation) {
+        ChannelFileMutation.CreateDirectory -> canCreateDirectory == false
+        ChannelFileMutation.Rename -> canRename == false
+        ChannelFileMutation.Delete -> canDelete == false
+    }
+    fun allows(operation: ChannelFileMutation, name: String? = null) =
+        !mutationPending && name !in mutationBlockedNames && (status == "ready" || denies(operation))
 }
-data class ChannelFileTarget(val server: String, val channel: Long, val path: String) {
+data class ChannelFileMutationError(val id: Long, val code: String)
+data class ChannelFileTarget(val server: String, val channel: Long, val path: String, val directoryToken: Long? = null) {
     fun command() = JSONObject().put("server", server).put("channel", channel).put("path", path).put("directory", path)
+        .put("directoryToken", directoryToken)
 }
+enum class ChannelFileMutation(val wireName: String, val title: Int, val denied: String) {
+    CreateDirectory("create_directory", R.string.files_create_folder, "files_create_denied"),
+    Rename("rename", R.string.files_rename, "files_rename_denied"),
+    Delete("delete", R.string.action_delete, "files_delete_denied")
+}
+private data class ChannelFileMutationPrompt(
+    val target: ChannelFileTarget, val operation: ChannelFileMutation, val entry: ChannelFileEntry?
+)
+internal val SessionUiState.channelFileTarget: ChannelFileTarget?
+    get() = channelFiles.run {
+        if (snapshot.status == "connected" && server != null && channel != null)
+            ChannelFileTarget(server, channel, path, directoryToken)
+        else null
+    }
+
 internal fun JSONObject.channelFiles() = ChannelFilesState(
     getBoolean("open"), stringOrNull("server"), if (isNull("channel")) null else getLong("channel"), stringOrNull("channelName"),
     getString("path"), getString("sort"), getString("status"), stringOrNull("error"),
     getJSONArray("entries").objects().map { ChannelFileEntry(it.getString("name"), it.getLong("size"), it.getLong("timestamp"), it.getBoolean("directory"), it.getString("icon"), it.stringOrNull("localPath")) },
     getJSONArray("transfers").objects().map { ChannelFileTransfer(it.getLong("id"), it.getString("server"), it.getLong("channel"), it.getString("path"), it.getString("name"), it.getBoolean("upload"), it.getLong("size"), it.getLong("transferred"), it.getString("status"), it.stringOrNull("error"), it.stringOrNull("localPath")) },
+    directoryToken = if (isNull("directoryToken")) null else getLong("directoryToken"),
+    mutationPending = optBoolean("mutationPending"),
+    mutationError = optJSONObject("mutationError")?.let { ChannelFileMutationError(it.getLong("id"), it.getString("code")) },
+    mutationBlockedNames = optJSONArray("mutationBlockedNames")?.let { names ->
+        (0 until names.length()).map(names::getString).toSet()
+    }.orEmpty(),
+    canCreateDirectory = if (isNull("canCreateDirectory")) null else getBoolean("canCreateDirectory"),
+    canRename = if (isNull("canRename")) null else getBoolean("canRename"),
+    canDelete = if (isNull("canDelete")) null else getBoolean("canDelete"),
 )
 
 @Composable private fun fileIcon(name: String): ImageVector = when(name) {
@@ -149,6 +191,12 @@ internal fun fileErrorSource(value: String): LocalizedMessage? = when (value) {
     "files_changed" -> LocalizedMessage(R.string.files_changed)
     "files_incomplete" -> LocalizedMessage(R.string.files_incomplete)
     "files_exists" -> LocalizedMessage(R.string.files_exists)
+    "files_create_denied" -> LocalizedMessage(R.string.files_create_denied)
+    "files_rename_denied" -> LocalizedMessage(R.string.files_rename_denied)
+    "files_delete_denied" -> LocalizedMessage(R.string.files_delete_denied)
+    "files_mutation_busy" -> LocalizedMessage(R.string.files_mutation_busy)
+    "files_mutation_exists" -> LocalizedMessage(R.string.files_mutation_exists)
+    "files_mutation_transfer" -> LocalizedMessage(R.string.files_mutation_transfer)
     else -> null
 }
 internal fun android.content.Context.fileError(value: String): String =
@@ -295,7 +343,7 @@ private enum class DrawerPage { Home, Volumes, Files }
 @Composable internal fun ChannelFilesDrawer(ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true) {
     val files = ui.channelFiles
     val context = LocalContext.current
-    val target = if (files.server != null && files.channel != null) ChannelFileTarget(files.server, files.channel, files.path) else null
+    val target = ui.channelFileTarget
     val canRefresh = target != null && files.status != "loading" && ui.snapshot.status == "connected"
     fun command(type: String, fields: JSONObject = JSONObject()) {
         if (!active) return
@@ -304,8 +352,27 @@ private enum class DrawerPage { Home, Volumes, Files }
         ClientSession.fileCommand(type, bound)
     }
     val scope = rememberCoroutineScope()
-    var info by remember(files.server, files.channel, files.path, files.open) { mutableStateOf<ChannelFileEntry?>(null) }
-    var sortMenu by remember { mutableStateOf(false) }
+    var info by remember(target, files.open) { mutableStateOf<ChannelFileEntry?>(null) }
+    var prompt by remember(target, active) { mutableStateOf<ChannelFileMutationPrompt?>(null) }
+    var mutationName by remember(target, active) { mutableStateOf("") }
+    var notice by remember(target, active) { mutableStateOf<String?>(null) }
+    var lastError by remember(target, active) { mutableStateOf(files.mutationError?.id) }
+    LaunchedEffect(files.mutationError) {
+        val error = files.mutationError
+        if (active && files.open && error != null && error.id != lastError) {
+            lastError = error.id
+            notice = error.code
+        }
+    }
+    fun beginMutation(operation: ChannelFileMutation, entry: ChannelFileEntry? = null) {
+        if (!active || !files.open || target?.directoryToken == null || !files.allows(operation, entry?.name)) return
+        if (files.denies(operation)) {
+            notice = operation.denied
+        } else {
+            mutationName = entry?.name.orEmpty()
+            prompt = ChannelFileMutationPrompt(target, operation, entry)
+        }
+    }
     var preparing by remember { mutableStateOf(false) }
     var uploadTarget by remember { mutableStateOf<ChannelFileTarget?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -313,9 +380,10 @@ private enum class DrawerPage { Home, Volumes, Files }
         if (uri != null && target != null) scope.launch { preparing = true; ClientSession.uploadChannelFile(uri, target); preparing = false }
     }
     val upload = {
-        if (active) files.server?.let { server -> files.channel?.let { channel ->
-            uploadTarget = ChannelFileTarget(server, channel, files.path); picker.launch(arrayOf("*/*"))
-        } }
+        if (active && target != null) {
+            uploadTarget = target
+            picker.launch(arrayOf("*/*"))
+        }
         Unit
     }
     val back: () -> Unit = { if (active) { if (info != null) info = null else command("files_back") } }
@@ -327,33 +395,10 @@ private enum class DrawerPage { Home, Volumes, Files }
             DrawerPageHeader(stringResource(R.string.files_title), files.channelName.orEmpty(), back, upload,
                 files.status == "ready" && !preparing && ui.snapshot.status == "connected")
             CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1.4f))) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(UiIcons.Folder, null, Modifier.size(18.dp), tint = Palette.muted)
-                    Text(files.path, Modifier.weight(1f).padding(horizontal = 6.dp), color = Palette.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                        TextButton(interactionSource = source, onClick = { command("files_list") }, enabled = canRefresh,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("files-refresh").then(feedback),
-                            colors = ButtonDefaults.textButtonColors(contentColor = Palette.accent), contentPadding = PaddingValues(8.dp)) {
-                            Icon(UiIcons.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.files_reload), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Box {
-                        PressFeedback(null) { source, _, _ ->
-                            TextButton(interactionSource = source, onClick = { sortMenu = true }, modifier = Modifier.heightIn(min = 48.dp).testTag("files-sort"),
-                                colors = ButtonDefaults.textButtonColors(contentColor = Palette.accent), contentPadding = PaddingValues(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
-                                Icon(UiIcons.Sort, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-                                Text(stringResource(if (files.sort == "newest") R.string.files_sort_newest else R.string.files_sort_name), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
-                        }
-                        DropdownMenu(expanded = sortMenu && active, onDismissRequest = { sortMenu = false }) {
-                            for ((key, newest) in listOf(R.string.files_sort_name to false, R.string.files_sort_newest to true)) {
-                                DropdownMenuItem(text = { Text(stringResource(key)) }, onClick = { sortMenu = false; command("files_sort", JSONObject().put("newest", newest)) })
-                            }
-                        }
-                    }
-                }
+                ChannelFileDirectoryToolbar(files, active, target?.directoryToken != null, canRefresh,
+                    create = { beginMutation(ChannelFileMutation.CreateDirectory) },
+                    refresh = { command("files_list") },
+                    sort = { command("files_sort", JSONObject().put("newest", it)) })
             }
             HorizontalDivider(color = Palette.border)
         }
@@ -397,9 +442,10 @@ private enum class DrawerPage { Home, Volumes, Files }
                     } }
                 }
                 items(files.entries, key = { "entry:${it.name}" }) { entry ->
-                    var menu by remember { mutableStateOf(false) }
+                    var menu by remember(target) { mutableStateOf(false) }
                     Column {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(Modifier.weight(1f).clickable(interactionSource = null, indication = RowPressFeedback) {
                                 if (entry.directory) command("files_list", JSONObject().put("path", if (files.path == "/") "/${entry.name}" else "${files.path}/${entry.name}")) else info = entry
                             }.heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -410,13 +456,31 @@ private enum class DrawerPage { Home, Volumes, Files }
                                 }
                                 if (entry.directory) Icon(UiIcons.ChevronRight, null, Modifier.size(18.dp), tint = Palette.muted)
                             }
-                            if (!entry.directory) Box {
+                            Box {
                                 PressFeedback(null) { source, _, _ ->
-                                    IconButton(interactionSource = source, onClick = { menu = true }) { Icon(UiIcons.More, stringResource(R.string.files_info) + ": " + entry.name, tint = Palette.text) }
+                                    IconButton(interactionSource = source, onClick = { menu = true }) {
+                                        Icon(UiIcons.More, stringResource(R.string.files_actions_for, entry.name), Modifier.size(22.dp), tint = Palette.text)
+                                    }
                                 }
                                 DropdownMenu(menu && active, { menu = false }) {
-                                    DropdownMenuItem(text = { Text(stringResource(R.string.files_download)) }, leadingIcon = { Icon(UiIcons.Download, null) }, onClick = { menu = false; if (active) target?.let { ClientSession.downloadChannelFile(entry.name, it) } })
-                                    DropdownMenuItem(text = { Text(stringResource(R.string.files_info)) }, leadingIcon = { Icon(UiIcons.Info, null) }, onClick = { menu = false; info = entry })
+                                    if (!entry.directory) {
+                                        ChannelFileMenuItem(R.string.files_download, UiIcons.Download) {
+                                            menu = false
+                                            if (active) target?.let { ClientSession.downloadChannelFile(entry.name, it) }
+                                        }
+                                        ChannelFileMenuItem(R.string.files_info, UiIcons.Info) { menu = false; info = entry }
+                                    }
+                                    ChannelFileMenuItem(R.string.files_rename, UiIcons.Pencil,
+                                        enabled = target?.directoryToken != null && files.allows(ChannelFileMutation.Rename, entry.name)) {
+                                        menu = false
+                                        beginMutation(ChannelFileMutation.Rename, entry)
+                                    }
+                                    ChannelFileMenuItem(R.string.action_delete, UiIcons.Trash,
+                                        enabled = target?.directoryToken != null && files.allows(ChannelFileMutation.Delete, entry.name),
+                                        destructive = true) {
+                                        menu = false
+                                        beginMutation(ChannelFileMutation.Delete, entry)
+                                    }
                                 }
                             }
                         }
@@ -428,6 +492,127 @@ private enum class DrawerPage { Home, Volumes, Files }
             }
         }
     }
+    prompt?.takeIf { active && files.open && it.target == target }?.let { draft ->
+        val deleting = draft.operation == ChannelFileMutation.Delete
+        AlertDialog(
+            onDismissRequest = { prompt = null },
+            title = { Text(stringResource(draft.operation.title)) },
+            text = {
+                if (deleting) {
+                    Text(stringResource(R.string.files_delete_confirm, draft.entry!!.name), Modifier.verticalScroll(rememberScrollState()))
+                } else {
+                    val focus = remember { FocusRequester() }
+                    LaunchedEffect(focus) { focus.requestFocus() }
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (draft.operation == ChannelFileMutation.Rename && draft.entry?.directory == false) {
+                            Text(stringResource(R.string.files_rename_concurrent))
+                        }
+                        OutlinedTextField(mutationName, { mutationName = it }, modifier = Modifier.focusRequester(focus), singleLine = true,
+                            label = { Text(stringResource(R.string.files_name)) },
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = deleting || mutationName.isNotEmpty(), onClick = {
+                    prompt = null
+                    ClientSession.mutateChannelFile(draft.target, draft.operation, draft.entry?.name ?: mutationName, mutationName)
+                }) {
+                    Text(stringResource(if (draft.operation == ChannelFileMutation.Rename) R.string.action_save else draft.operation.title),
+                        color = if (deleting) Palette.disconnect else Color.Unspecified)
+                }
+            },
+            dismissButton = { TextButton(onClick = { prompt = null }) { Text(stringResource(R.string.action_cancel)) } },
+            containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text
+        )
+    }
+    notice?.takeIf { active && files.open }?.let { code ->
+        val message = fileErrorSource(code)?.let { stringResource(it.id) } ?: code
+        AlertDialog(onDismissRequest = { notice = null },
+            title = { Text(stringResource(R.string.files_title)) }, text = { Text(message) },
+            confirmButton = { TextButton(onClick = { notice = null }) { Text(stringResource(R.string.action_close)) } },
+            containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text)
+    }
+}
+
+@Composable private fun ChannelFileDirectoryToolbar(
+    files: ChannelFilesState, active: Boolean, hasTarget: Boolean, canRefresh: Boolean,
+    create: () -> Unit, refresh: () -> Unit, sort: (Boolean) -> Unit
+) {
+    val createLabel = stringResource(R.string.files_create_folder)
+    val refreshLabel = stringResource(R.string.files_reload)
+    val sortLabel = stringResource(if (files.sort == "newest") R.string.files_sort_newest else R.string.files_sort_name)
+    val textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 14.sp, letterSpacing = 0.sp)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val oneLineWidth = with(density) {
+        listOf(createLabel, refreshLabel, sortLabel).fold(66.dp) { width, label ->
+            width + maxOf(48.dp, measurer.measure(AnnotatedString(label), textStyle, maxLines = 1).size.width.toDp() + 32.dp)
+        }
+    }
+    var sortMenu by remember(active) { mutableStateOf(false) }
+    val path: @Composable (Modifier) -> Unit = { modifier ->
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(UiIcons.Folder, null, Modifier.size(18.dp), tint = Palette.muted)
+            Text(files.path, color = Palette.text, style = textStyle, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        }
+    }
+    val actions: @Composable (Boolean) -> Unit = { compact ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val item = if (compact) Modifier.weight(1f) else Modifier
+            ChannelFileToolbarButton(createLabel, UiIcons.Plus, "files-create-folder", active && hasTarget && files.allows(ChannelFileMutation.CreateDirectory),
+                textStyle, item, create)
+            ChannelFileToolbarButton(refreshLabel, UiIcons.Refresh, "files-refresh", active && canRefresh, textStyle, item, refresh)
+            Box(item) {
+                ChannelFileToolbarButton(sortLabel, UiIcons.Sort, "files-sort", active, textStyle,
+                    if (compact) Modifier.fillMaxWidth() else Modifier, { sortMenu = true }, menu = true)
+                DropdownMenu(expanded = sortMenu && active, onDismissRequest = { sortMenu = false }) {
+                    for ((key, newest) in listOf(R.string.files_sort_name to false, R.string.files_sort_newest to true)) {
+                        DropdownMenuItem(text = { Text(stringResource(key)) }, onClick = { sortMenu = false; sort(newest) })
+                    }
+                }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+        if (maxWidth >= oneLineWidth) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                path(Modifier.weight(1f))
+                actions(false)
+            }
+        } else {
+            Column {
+                path(Modifier.fillMaxWidth())
+                actions(true)
+            }
+        }
+    }
+}
+
+@Composable private fun ChannelFileToolbarButton(
+    label: String, icon: ImageVector, tag: String, enabled: Boolean,
+    textStyle: androidx.compose.ui.text.TextStyle, modifier: Modifier, onClick: () -> Unit, menu: Boolean = false
+) {
+    PressFeedback(if (menu) null else ToolbarPressFeedback) { source, feedback, _ ->
+        TextButton(interactionSource = source, onClick = onClick, enabled = enabled,
+            modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(tag).then(feedback),
+            colors = ButtonDefaults.textButtonColors(contentColor = Palette.accent, disabledContentColor = Palette.accent.copy(alpha = .4f)),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
+            Icon(icon, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(label, style = textStyle)
+        }
+    }
+}
+
+@Composable private fun ChannelFileMenuItem(
+    title: Int, icon: ImageVector, enabled: Boolean = true, destructive: Boolean = false, onClick: () -> Unit
+) {
+    DropdownMenuItem(text = { Text(stringResource(title)) }, leadingIcon = { Icon(icon, null) },
+        enabled = enabled, onClick = onClick,
+        colors = MenuDefaults.itemColors(
+            textColor = if (destructive) Palette.disconnect else Palette.text,
+            leadingIconColor = if (destructive) Palette.disconnect else Palette.accent))
 }
 @Composable private fun ChannelFileName(name: String) {
     val dot = name.lastIndexOf('.')

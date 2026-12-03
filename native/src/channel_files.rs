@@ -1,6 +1,6 @@
 //! Current-channel UI policy above tsclientlib's unchanged, general file API.
 use crate::{server_id, Command, Output, PendingOperation};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::HashMap,
@@ -13,9 +13,11 @@ use tokio::{
     sync::mpsc,
     time::Instant,
 };
-use tsclientlib::{ChannelId, Connection, FiletransferHandle, MessageHandle, OutCommandExt};
+use tsclientlib::{
+    ChannelId, ChannelPermissionHint, Connection, FiletransferHandle, MessageHandle, OutCommandExt,
+};
 
-use tsclientlib::messages::s2c::InMessage;
+use tsclientlib::messages::{c2s::OutFileInfoRequestPart, s2c::InMessage};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -54,6 +56,8 @@ struct Context {
     server: String,
     channel: u64,
     channel_name: String,
+    #[serde(skip)]
+    permissions: Option<ChannelPermissionHint>,
 }
 fn context(con: &Connection) -> Option<Context> {
     let state = con.get_state().ok()?;
@@ -63,6 +67,7 @@ fn context(con: &Connection) -> Option<Context> {
         server: server_id(con)?,
         channel: channel.id.0,
         channel_name: channel.name.clone(),
+        permissions: channel.permission_hints,
     })
 }
 fn same_channel(a: &Context, b: &Context) -> bool {
@@ -79,6 +84,92 @@ fn command_error(error: &tsclientlib::CommandError) -> String {
         _ if error.missing_permission.is_some() => "files_permission_denied".into(),
         _ => format!("{:?} (0x{:04x})", error.error, error.error as u32),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutationTarget {
+    server: String,
+    channel: u64,
+    path: String,
+    directory_token: u64,
+}
+
+impl MutationTarget {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.server.is_empty()
+            || self.server.len() > 256
+            || self.channel == 0
+            || !valid_path(&self.path)
+            || self.directory_token == 0
+        {
+            return Err("Invalid file context");
+        }
+        Ok(())
+    }
+
+    fn matches_channel(&self, ctx: &Context) -> bool {
+        self.server == ctx.server && self.channel == ctx.channel
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum Mutation {
+    CreateDirectory { name: String },
+    Rename { name: String, new_name: String },
+    Delete { name: String },
+}
+
+impl Mutation {
+    fn permission(&self) -> ChannelPermissionHint {
+        match self {
+            Self::CreateDirectory { .. } => ChannelPermissionHint::FILE_DIRECTORY_CREATE,
+            Self::Rename { .. } => ChannelPermissionHint::FILE_RENAME,
+            Self::Delete { .. } => ChannelPermissionHint::FILE_DELETE,
+        }
+    }
+
+    fn denied(&self) -> &'static str {
+        match self {
+            Self::CreateDirectory { .. } => "files_create_denied",
+            Self::Rename { .. } => "files_rename_denied",
+            Self::Delete { .. } => "files_delete_denied",
+        }
+    }
+}
+
+struct PendingMutation {
+    target: MutationTarget,
+    action: Mutation,
+    phase: MutationPhase,
+    path: String,
+    new_path: Option<String>,
+    deadline: Option<Instant>,
+}
+
+enum MutationPhase {
+    CheckDirectory,
+    CheckName,
+    NameResult(MessageHandle),
+    WriteResult(MessageHandle),
+}
+
+#[derive(Serialize)]
+struct MutationError {
+    id: u64,
+    code: String,
+}
+
+fn covers(path: &str, item: &str) -> bool {
+    item == path
+        || item
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -141,6 +232,7 @@ struct Listing {
     ctx: Context,
     path: String,
     generation: u64,
+    rename_check: bool,
     entries: HashMap<String, Entry>,
     invalid: bool,
     finished: bool,
@@ -270,6 +362,10 @@ pub struct Files {
     path: String,
     newest: bool,
     generation: u64,
+    directory_token: u64,
+    mutation: Option<PendingMutation>,
+    mutation_error: Option<MutationError>,
+    mutation_error_id: u64,
     status: &'static str,
     error: Option<String>,
     entries: Vec<Entry>,
@@ -284,6 +380,30 @@ pub struct Files {
     cache: Cache,
 }
 impl Files {
+    #[cfg(test)]
+    pub fn publish_contract_fixture(out: &Arc<Mutex<Output>>) {
+        let files = Self {
+            ctx: Some(Context {
+                server: "fixture-server".into(),
+                channel: 1,
+                channel_name: "Lobby".into(),
+                permissions: Some(
+                    ChannelPermissionHint::FILE_RENAME | ChannelPermissionHint::FILE_DELETE,
+                ),
+            }),
+            open: true,
+            path: "/".into(),
+            status: "ready",
+            directory_token: 3,
+            mutation_error: Some(MutationError {
+                id: 1,
+                code: "files_create_denied".into(),
+            }),
+            ..Self::default()
+        };
+        files.publish(out);
+    }
+
     fn busy(&self) -> bool {
         self.transfers.iter().any(|task| task.status == "running")
     }
@@ -340,9 +460,21 @@ impl Files {
                         || self.entries.iter().any(|e| task_matches(t, e)))
             })
             .collect();
+        let permissions = self.ctx.as_ref().and_then(|ctx| ctx.permissions);
+        let blocked_names: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| self.transferring(&child(&self.path, &e.name)))
+            .map(|e| &e.name)
+            .collect();
         let value = json!({"open":self.open,"server":self.ctx.as_ref().map(|c| &c.server),"channel":self.ctx.as_ref().map(|c| c.channel),
             "channelName":self.ctx.as_ref().map(|c| &c.channel_name),"path":if self.path.is_empty(){"/"}else{&self.path},
-            "sort":if self.newest{"newest"}else{"name"},"status":if self.status.is_empty(){"idle"}else{self.status},"error":self.error,"entries":self.entries,"transfers":transfers});
+            "sort":if self.newest{"newest"}else{"name"},"status":if self.status.is_empty(){"idle"}else{self.status},"error":self.error,"entries":self.entries,"transfers":transfers,
+            "directoryToken":self.directory_token, "mutationPending":self.mutation.is_some(), "mutationError":self.mutation_error,
+            "mutationBlockedNames":blocked_names,
+            "canCreateDirectory":permissions.map(|p| p.contains(ChannelPermissionHint::FILE_DIRECTORY_CREATE)),
+            "canRename":permissions.map(|p| p.contains(ChannelPermissionHint::FILE_RENAME)),
+            "canDelete":permissions.map(|p| p.contains(ChannelPermissionHint::FILE_DELETE))});
         let mut out = out.lock().unwrap();
         if out.channel_files != value {
             out.channel_files = value;
@@ -383,6 +515,7 @@ impl Files {
             self.error = None;
             self.queued = false;
             self.generation += 1;
+            self.invalidate_directory();
         }
         self.publish(out);
     }
@@ -393,6 +526,7 @@ impl Files {
         self.jobs.clear();
         self.handles.clear();
         self.listing = None;
+        self.mutation = None;
         self.queued = false;
         for t in &mut self.transfers {
             if t.status == "running" {
@@ -406,6 +540,7 @@ impl Files {
         self.entries.clear();
         self.status = "idle";
         self.generation += 1;
+        self.invalidate_directory();
         self.publish(out);
         self.ctx = None;
     }
@@ -415,6 +550,242 @@ impl Files {
         self.error = None;
         self.entries.clear();
         self.queued = true;
+    }
+    fn invalidate_directory(&mut self) {
+        self.directory_token += 1;
+        self.mutation_error = None;
+    }
+    fn mutation_current(&self, target: &MutationTarget) -> bool {
+        target.directory_token == self.directory_token
+            && self
+                .check(&target.server, target.channel, &target.path)
+                .is_ok()
+    }
+    fn transferring(&self, path: &str) -> bool {
+        self.ctx.as_ref().is_some_and(|ctx| {
+            self.transfers.iter().any(|task| {
+                task.status == "running"
+                    && task.server == ctx.server
+                    && task.channel == ctx.channel
+                    && covers(path, &child(&task.path, &task.name))
+            })
+        })
+    }
+    fn mutation_paths(&self, action: &Mutation) -> Result<(String, Option<String>), &'static str> {
+        if self.denies(action) {
+            return Err(action.denied());
+        }
+        if self.mutation.is_some() {
+            return Err("files_mutation_busy");
+        }
+        if self.status != "ready" {
+            return Err("files_mutation_busy");
+        }
+        if matches!(action, Mutation::Rename { .. })
+            && self.listing.as_ref().is_some_and(|l| l.expired)
+        {
+            return Err("files_timeout");
+        }
+        let (name, new_name, needs_entry) = match action {
+            Mutation::CreateDirectory { name } => (name, None, false),
+            Mutation::Rename { name, new_name } => (name, Some(new_name), true),
+            Mutation::Delete { name } => (name, None, true),
+        };
+        let remote = |name: &str| {
+            let path = child(&self.path, name);
+            if valid_name(name) && valid_path(&path) {
+                Ok(path)
+            } else {
+                Err("files_invalid_path")
+            }
+        };
+        let path = remote(name)?;
+        let new_path = new_name.map(|name| remote(name)).transpose()?;
+        let exists = |name: &str| self.entries.iter().any(|e| e.name == name);
+        if needs_entry && !exists(name) {
+            return Err("files_changed");
+        }
+        if (!needs_entry && exists(name)) || new_name.is_some_and(|name| exists(name)) {
+            return Err("files_mutation_exists");
+        }
+        if self.transferring(&path) || new_path.as_ref().is_some_and(|p| self.transferring(p)) {
+            return Err("files_mutation_transfer");
+        }
+        Ok((path, new_path))
+    }
+    fn set_mutation_error(&mut self, code: String) {
+        self.mutation_error_id += 1;
+        self.mutation_error = Some(MutationError {
+            id: self.mutation_error_id,
+            code,
+        });
+    }
+    pub fn mutate(
+        &mut self,
+        target: MutationTarget,
+        action: Mutation,
+        con: &mut Connection,
+        operations: &mut HashMap<MessageHandle, PendingOperation>,
+        out: &Arc<Mutex<Output>>,
+    ) {
+        self.observe(con, out);
+        if !self.mutation_current(&target) {
+            return;
+        }
+        match self.mutation_paths(&action) {
+            Ok((path, new_path)) => {
+                self.mutation_error = None;
+                let pending = PendingMutation {
+                    target,
+                    action,
+                    phase: MutationPhase::CheckDirectory,
+                    path,
+                    new_path,
+                    deadline: None,
+                };
+                if pending.new_path.is_some() {
+                    self.mutation = Some(pending);
+                    self.pump(con, operations, out);
+                } else {
+                    self.send_mutation(pending, false, con, operations);
+                }
+            }
+            Err(code) => self.set_mutation_error(code.into()),
+        }
+        self.publish(out);
+    }
+    fn denies(&self, action: &Mutation) -> bool {
+        self.ctx
+            .as_ref()
+            .and_then(|ctx| ctx.permissions)
+            .is_some_and(|permissions| !permissions.contains(action.permission()))
+    }
+    fn send_mutation(
+        &mut self,
+        mut pending: PendingMutation,
+        check_name: bool,
+        con: &mut Connection,
+        operations: &mut HashMap<MessageHandle, PendingOperation>,
+    ) {
+        if !self.mutation_current(&pending.target) {
+            return;
+        }
+        if self.denies(&pending.action) {
+            self.set_mutation_error(pending.action.denied().into());
+            return;
+        }
+        let result = (|| {
+            let state = con.get_state().map_err(|e| e.to_string())?;
+            let channel = state
+                .channels
+                .get(&ChannelId(pending.target.channel))
+                .ok_or("files_channel_changed")?;
+            let password = self
+                .passwords
+                .get(&pending.target.channel)
+                .map(String::as_str)
+                .unwrap_or("");
+            let path = &pending.path;
+            match &pending.action {
+                Mutation::CreateDirectory { .. } => channel
+                    .create_directory(password, path)
+                    .send_with_result(con),
+                Mutation::Delete { .. } => {
+                    channel.delete_file(password, path).send_with_result(con)
+                }
+                Mutation::Rename { .. } => {
+                    let rename =
+                        channel.rename_file(password, path, pending.new_path.as_deref().unwrap());
+                    if check_name {
+                        // Resolve aliases using the server's filesystem and the same channel password.
+                        OutFileInfoRequestPart {
+                            channel_id: rename.channel_id,
+                            channel_password: rename.channel_password,
+                            name: rename.new_name,
+                        }
+                        .send_with_result(con)
+                    } else {
+                        rename.send_with_result(con)
+                    }
+                }
+            }
+            .map_err(|e| e.to_string())
+        })();
+        match result {
+            Ok(handle) => {
+                operations.insert(handle, PendingOperation::FilesMutation);
+                pending.phase = if check_name {
+                    MutationPhase::NameResult(handle)
+                } else {
+                    MutationPhase::WriteResult(handle)
+                };
+                pending.deadline = Some(Instant::now() + TIMEOUT);
+                self.mutation = Some(pending);
+            }
+            Err(code) => self.set_mutation_error(code),
+        }
+    }
+    fn mutation_command_error(action: &Mutation, error: &tsclientlib::CommandError) -> String {
+        match command_error(error).as_str() {
+            "files_permission_denied" => action.denied().into(),
+            "files_exists" => "files_mutation_exists".into(),
+            _ if error.error == tsclientlib::TsError::FileNotFound => "files_changed".into(),
+            code => code.into(),
+        }
+    }
+    pub fn mutation_result(
+        &mut self,
+        handle: MessageHandle,
+        result: Result<(), tsclientlib::CommandError>,
+        con: &mut Connection,
+        operations: &mut HashMap<MessageHandle, PendingOperation>,
+        out: &Arc<Mutex<Output>>,
+    ) {
+        use tsclientlib::TsError;
+        let Some(pending) = self.mutation.as_ref() else {
+            return;
+        };
+        if !matches!(pending.phase, MutationPhase::NameResult(h) | MutationPhase::WriteResult(h) if h == handle)
+        {
+            return;
+        }
+        let pending = self.mutation.take().unwrap();
+        if self.mutation_current(&pending.target) {
+            if matches!(pending.phase, MutationPhase::NameResult(_)) {
+                match result {
+                    // With a completed directory check, FileIoError is the official macOS
+                    // server's response for a missing target. Existing directories return InvalidName.
+                    Err(e)
+                        if e.missing_permission.is_none()
+                            && matches!(e.error, TsError::FileNotFound | TsError::FileIoError) =>
+                    {
+                        self.send_mutation(pending, false, con, operations)
+                    }
+                    Ok(()) => self.set_mutation_error("files_mutation_exists".into()),
+                    Err(e)
+                        if e.error == TsError::FileInvalidName
+                            && e.missing_permission.is_none() =>
+                    {
+                        self.set_mutation_error("files_mutation_exists".into())
+                    }
+                    Err(e) => {
+                        self.set_mutation_error(Self::mutation_command_error(&pending.action, &e))
+                    }
+                }
+            } else {
+                match result {
+                    Ok(()) => {
+                        self.mutation_error = None;
+                        self.load();
+                    }
+                    Err(e) => {
+                        self.set_mutation_error(Self::mutation_command_error(&pending.action, &e))
+                    }
+                }
+            }
+        }
+        self.pump(con, operations, out);
+        self.publish(out);
     }
     pub fn command(
         &mut self,
@@ -434,7 +805,7 @@ impl Files {
         if let Err(error) = result {
             self.reject(source.as_deref(), root, error);
         }
-        self.pump(con, operations);
+        self.pump(con, operations, out);
         self.publish(out);
     }
     fn reject(&mut self, source: Option<&Path>, root: Option<&Path>, error: String) {
@@ -477,6 +848,7 @@ impl Files {
                 }
                 self.open = true;
                 self.path = "/".into();
+                self.invalidate_directory();
                 self.load();
             }
             Command::FilesBack {
@@ -485,6 +857,7 @@ impl Files {
                 directory,
             } => {
                 self.check(&server, channel, &directory)?;
+                self.invalidate_directory();
                 if self.path == "/" {
                     self.open = false;
                     self.entries.clear();
@@ -512,6 +885,9 @@ impl Files {
                         .any(|e| e.directory && child(&self.path, &e.name) == path)
                 {
                     return Err("files_invalid_path".into());
+                }
+                if path != self.path {
+                    self.invalidate_directory();
                 }
                 self.path = path;
                 self.load();
@@ -645,6 +1021,16 @@ impl Files {
         };
         let password = self.passwords.get(&ctx.channel).map(String::as_str);
         let remote = child(&path, &name);
+        if self.mutation.as_ref().is_some_and(|pending| {
+            pending.target.matches_channel(&ctx)
+                && (covers(&pending.path, &remote)
+                    || pending
+                        .new_path
+                        .as_ref()
+                        .is_some_and(|path| covers(path, &remote)))
+        }) {
+            return Err("files_mutation_busy".into());
+        }
         let handle = if upload {
             con.upload_file(
                 ChannelId(ctx.channel),
@@ -689,11 +1075,30 @@ impl Files {
         &mut self,
         con: &mut Connection,
         operations: &mut HashMap<MessageHandle, PendingOperation>,
+        out: &Arc<Mutex<Output>>,
     ) {
-        if self.listing.is_some() || !self.queued || !self.open {
+        if self
+            .mutation
+            .as_ref()
+            .is_some_and(|pending| matches!(pending.phase, MutationPhase::CheckName))
+        {
+            let pending = self.mutation.take().unwrap();
+            self.send_mutation(pending, true, con, operations);
+            self.publish(out);
+        }
+        if self.listing.is_some() || !self.open {
             return;
         }
-        self.queued = false;
+        let rename_check = self.mutation.as_ref().is_some_and(|pending| {
+            matches!(pending.phase, MutationPhase::CheckDirectory)
+                && self.mutation_current(&pending.target)
+        });
+        if !rename_check {
+            if !self.queued {
+                return;
+            }
+            self.queued = false;
+        }
         let Some(ctx) = self.ctx.clone() else { return };
         let result = (|| {
             let state = con.get_state().map_err(|e| e.to_string())?;
@@ -720,6 +1125,7 @@ impl Files {
                     ctx,
                     path: self.path.clone(),
                     generation: self.generation,
+                    rename_check,
                     entries: HashMap::new(),
                     invalid: false,
                     finished: false,
@@ -728,10 +1134,38 @@ impl Files {
                     expired: false,
                 });
             }
+            Err(e) if rename_check => self.finish_rename_check(Err(e)),
             Err(e) => {
                 self.status = "failed";
-                self.error = Some(e.to_string());
+                self.error = Some(e);
             }
+        }
+    }
+    fn finish_rename_check(&mut self, result: Result<HashMap<String, Entry>, String>) {
+        let Some(mut pending) = self.mutation.take() else {
+            return;
+        };
+        if !self.mutation_current(&pending.target) {
+            return;
+        }
+        let Mutation::Rename { name, new_name } = &pending.action else {
+            unreachable!()
+        };
+        match result {
+            Ok(entries) if entries.contains_key(new_name) => {
+                self.set_mutation_error("files_mutation_exists".into())
+            }
+            Ok(entries) if !entries.contains_key(name) => {
+                self.set_mutation_error("files_changed".into())
+            }
+            Ok(_) => {
+                pending.phase = MutationPhase::CheckName;
+                self.mutation = Some(pending);
+            }
+            Err(code) if code == "files_permission_denied" => {
+                self.set_mutation_error(pending.action.denied().into())
+            }
+            Err(code) => self.set_mutation_error(code),
         }
     }
     fn listing_current(&self, l: &Listing) -> bool {
@@ -767,7 +1201,7 @@ impl Files {
                                 },
                                 local_path: None,
                             };
-                            if item.is_file {
+                            if item.is_file && !l.rename_check {
                                 if let Some(root) = root {
                                     let local = destination(root, &l.ctx, &l.path, &entry);
                                     if std::fs::metadata(&local)
@@ -825,7 +1259,9 @@ impl Files {
             }
             Err(e) => {
                 let l = self.listing.take().unwrap();
-                if self.listing_current(&l) {
+                if l.rename_check && !l.expired {
+                    self.finish_rename_check(Err(command_error(&e)));
+                } else if !l.rename_check && self.listing_current(&l) {
                     self.status = "failed";
                     self.error = Some(command_error(&e));
                 }
@@ -841,7 +1277,15 @@ impl Files {
             .is_some_and(|l| l.finished && l.acknowledged)
         {
             let l = self.listing.take().unwrap();
-            if self.listing_current(&l) && !l.expired {
+            if l.rename_check {
+                if !l.expired {
+                    self.finish_rename_check(if l.invalid {
+                        Err("files_invalid_path".into())
+                    } else {
+                        Ok(l.entries)
+                    });
+                }
+            } else if self.listing_current(&l) && !l.expired {
                 if l.invalid {
                     self.status = "failed";
                     self.error = Some("files_invalid_path".into());
@@ -860,14 +1304,35 @@ impl Files {
         operations: &mut HashMap<MessageHandle, PendingOperation>,
         out: &Arc<Mutex<Output>>,
     ) {
+        if self.mutation.as_ref().is_some_and(|pending| {
+            pending
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        }) {
+            let pending = self.mutation.as_mut().unwrap();
+            // Keep a sent write guarded until the command is acknowledged or the connection ends.
+            pending.deadline = None;
+            let current = pending.target.directory_token == self.directory_token;
+            if let MutationPhase::NameResult(handle) = pending.phase {
+                operations.remove(&handle);
+                self.mutation = None;
+            }
+            if current {
+                self.set_mutation_error("files_timeout".into());
+            }
+            self.publish(out);
+        }
         if self
             .listing
             .as_ref()
             .is_some_and(|l| !l.expired && Instant::now() >= l.deadline)
         {
-            let current = self.listing_current(self.listing.as_ref().unwrap());
-            self.listing.as_mut().unwrap().expired = true;
-            if current {
+            let l = self.listing.as_mut().unwrap();
+            l.expired = true;
+            if l.rename_check {
+                self.finish_rename_check(Err("files_timeout".into()));
+                self.publish(out);
+            } else if self.listing_current(self.listing.as_ref().unwrap()) {
                 self.status = "failed";
                 self.error = Some("files_timeout".into());
                 self.publish(out);
@@ -893,7 +1358,7 @@ impl Files {
             self.publish(out);
         }
         let queued = self.queued && self.listing.is_none();
-        self.pump(con, operations);
+        self.pump(con, operations, out);
         if queued {
             self.publish(out);
         }
@@ -1328,6 +1793,7 @@ mod tests {
             server: "server/../../".into(),
             channel: 42,
             channel_name: "test".into(),
+            permissions: None,
         };
         let a = destination(Path::new("/safe"), &ctx, "/a", &entries[1]);
         let b = destination(Path::new("/safe"), &ctx, "/b", &entries[1]);
@@ -1396,6 +1862,7 @@ mod flow_tests {
             server: "server".into(),
             channel,
             channel_name: format!("频道 {channel}"),
+            permissions: None,
         }
     }
     fn entry() -> Entry {
@@ -1414,6 +1881,7 @@ mod flow_tests {
             ctx: c,
             path: "/".into(),
             generation,
+            rename_check: false,
             entries: HashMap::new(),
             invalid: false,
             finished: false,
@@ -1431,6 +1899,155 @@ mod flow_tests {
         files.queued = false;
         files.listing = Some(listing(ctx(1), files.generation));
         (files, out)
+    }
+
+    #[test]
+    fn mutation_context_is_scoped_even_after_a_round_trip() {
+        let (mut files, out) = setup();
+        let command: Command = serde_json::from_value(json!({
+            "type":"files_mutate","operation":"rename","server":"server","channel":1,"path":"/",
+            "directoryToken":files.directory_token,"name":"old.txt","newName":"new.txt"
+        }))
+        .unwrap();
+        assert!(command.validate().is_ok());
+        let Command::FilesMutate {
+            target,
+            action: Mutation::Rename { new_name, .. },
+        } = command
+        else {
+            panic!("wrong file command")
+        };
+        assert_eq!(new_name, "new.txt");
+        assert!(files.mutation_current(&target));
+        files.load();
+        assert!(files.mutation_current(&target), "Refresh is not navigation");
+        files.apply_context(Some(ctx(2)), &out);
+        files.apply_context(Some(ctx(1)), &out);
+        files.open = true;
+        assert!(!files.mutation_current(&target));
+        files.disconnected(&out);
+        files.apply_context(Some(ctx(1)), &out);
+        files.open = true;
+        assert!(!files.mutation_current(&target));
+    }
+
+    #[test]
+    fn mutation_rechecks_names_permission_and_transfers_for_the_entire_subtree() {
+        let (mut files, _) = setup();
+        files.status = "ready";
+        let dir = Entry {
+            name: "dir".into(),
+            directory: true,
+            ..entry()
+        };
+        files.entries = vec![dir.clone(), entry()];
+        let rename = Mutation::Rename {
+            name: dir.name.clone(),
+            new_name: entry().name,
+        };
+        assert_eq!(files.mutation_paths(&rename), Err("files_mutation_exists"));
+        assert_eq!(
+            files.mutation_paths(&Mutation::CreateDirectory {
+                name: "../bad".into()
+            }),
+            Err("files_invalid_path")
+        );
+        let delete = Mutation::Delete {
+            name: dir.name.clone(),
+        };
+        files.ctx.as_mut().unwrap().permissions = Some(ChannelPermissionHint::empty());
+        assert_eq!(files.mutation_paths(&delete), Err("files_delete_denied"));
+        files.ctx.as_mut().unwrap().permissions = None;
+        let mut upload = task(1);
+        upload.upload = true;
+        upload.path = "/dir/subdir".into();
+        upload.status = "running";
+        files.transfers.push(upload);
+        assert_eq!(
+            files.mutation_paths(&delete),
+            Err("files_mutation_transfer")
+        );
+        files.transfers[0].path = "/dir-other".into();
+        assert!(files.mutation_paths(&delete).is_ok());
+        files.transfers[0].path = "/dir".into();
+        files.transfers[0].status = "complete";
+        assert!(files.mutation_paths(&delete).is_ok());
+        let denied = tsclientlib::CommandError {
+            error: tsclientlib::TsError::FileInvalidPermissions,
+            missing_permission: None,
+        };
+        assert_eq!(
+            Files::mutation_command_error(&rename, &denied),
+            "files_rename_denied"
+        );
+    }
+
+    #[test]
+    fn rename_retry_does_not_queue_behind_an_expired_listing() {
+        let (mut files, out) = setup();
+        files.status = "ready";
+        files.entries = vec![entry()];
+        let listing = files.listing.as_mut().unwrap();
+        listing.rename_check = true;
+        listing.expired = true;
+        let action = Mutation::Rename {
+            name: entry().name,
+            new_name: "new.pdf".into(),
+        };
+
+        assert_eq!(files.mutation_paths(&action), Err("files_timeout"));
+        files.message(&msg("notifyfilelistfinished cid=1 path=\\/"), None, &out);
+        files.list_result(MessageHandle(9), Ok(()), &out);
+        assert!(files.mutation_paths(&action).is_ok());
+    }
+
+    #[test]
+    fn rename_preflight_rejects_a_name_added_since_the_visible_listing() {
+        let (mut files, out) = setup();
+        files.status = "ready";
+        files.entries = vec![entry()];
+        let target = MutationTarget {
+            server: "server".into(),
+            channel: 1,
+            path: "/".into(),
+            directory_token: files.directory_token,
+        };
+        let entry = entry();
+        files.mutation = Some(PendingMutation {
+            target,
+            action: Mutation::Rename {
+                name: entry.name.clone(),
+                new_name: "new.pdf".into(),
+            },
+            phase: MutationPhase::CheckDirectory,
+            path: child("/", &entry.name),
+            new_path: Some("/new.pdf".into()),
+            deadline: None,
+        });
+        assert_eq!(
+            files.mutation_paths(&Mutation::Delete {
+                name: entry.name.clone()
+            }),
+            Err("files_mutation_busy")
+        );
+        files.listing.as_mut().unwrap().rename_check = true;
+        files.message(&msg("notifyfilelist cid=1 path=\\/ name=中文.pdf size=0 datetime=1700000000 type=1|cid=1 path=\\/ name=new.pdf size=1 datetime=1700000001 type=1"), None, &out);
+        files.message(&msg("notifyfilelistfinished cid=1 path=\\/"), None, &out);
+        assert!(
+            files.mutation.is_some(),
+            "wait for the list acknowledgement"
+        );
+        files.list_result(MessageHandle(9), Ok(()), &out);
+        assert_eq!(
+            files.mutation_error.as_ref().unwrap().code,
+            "files_mutation_exists"
+        );
+        assert!(files.mutation.is_none());
+        assert_eq!(
+            files.entries.len(),
+            1,
+            "preflight leaves the visible list alone"
+        );
     }
     #[test]
     fn list_collects_zero_bytes_finishes_and_never_treats_permission_failure_as_empty() {

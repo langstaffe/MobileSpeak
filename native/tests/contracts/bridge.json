@@ -66,7 +66,28 @@
     }
   },
   {
-    "channelFiles": null,
+    "channelFiles": {
+      "canCreateDirectory": false,
+      "canDelete": true,
+      "canRename": true,
+      "channel": 1,
+      "channelName": "Lobby",
+      "directoryToken": 3,
+      "entries": [],
+      "error": null,
+      "mutationBlockedNames": [],
+      "mutationError": {
+        "code": "files_create_denied",
+        "id": 1
+      },
+      "mutationPending": false,
+      "open": true,
+      "path": "/",
+      "server": "fixture-server",
+      "sort": "name",
+      "status": "ready",
+      "transfers": []
+    },
     "chats": [
       {
         "avatarPath": null,
@@ -134,7 +155,13 @@
         "type": "audio_processing"
       }
     ],
-    "fileCache": null,
+    "fileCache": {
+      "busy": false,
+      "bytes": null,
+      "error": null,
+      "items": 0,
+      "status": "idle"
+    },
     "profile": {
       "detail": null,
       "error": null,
@@ -218,7 +245,13 @@
         "type": "audio_processing"
       }
     ],
-    "fileCache": null,
+    "fileCache": {
+      "busy": false,
+      "bytes": null,
+      "error": null,
+      "items": 0,
+      "status": "idle"
+    },
     "profile": {
       "detail": null,
       "error": null,
@@ -274,7 +307,13 @@
         "type": "audio_processing"
       }
     ],
-    "fileCache": null,
+    "fileCache": {
+      "busy": false,
+      "bytes": null,
+      "error": null,
+      "items": 0,
+      "status": "idle"
+    },
     "profile": {
       "detail": null,
       "error": null,

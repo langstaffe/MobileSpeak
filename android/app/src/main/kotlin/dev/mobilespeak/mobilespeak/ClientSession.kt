@@ -638,6 +638,13 @@ internal object ClientSession {
     fun downloadChannelFile(name: String, target: ChannelFileTarget) {
         fileCommand("files_download", target.command().put("name", name))
     }
+    fun mutateChannelFile(target: ChannelFileTarget, operation: ChannelFileMutation, name: String, newName: String) {
+        val ui = state.value
+        if (!ui.channelFiles.open || target != ui.channelFileTarget) return
+        val command = target.command().put("operation", operation.wireName).put("name", name)
+        if (operation == ChannelFileMutation.Rename) command.put("newName", newName)
+        fileCommand("files_mutate", command)
+    }
     suspend fun uploadChannelFile(uri: android.net.Uri, target: ChannelFileTarget) {
         val importing = synchronized(fileCacheLock) {
             val ui = state.value

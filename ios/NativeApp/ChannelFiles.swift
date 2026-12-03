@@ -44,13 +44,174 @@ struct ChannelFilesState: Decodable, Equatable {
     var error: String?
     var entries: [ChannelFileEntry] = []
     var transfers: [ChannelFileTransfer] = []
+    var directoryToken: UInt64?
+    var mutationPending: Bool?
+    var mutationError: ChannelFileMutationError?
+    var mutationBlockedNames: [String]?
+    var canCreateDirectory: Bool?
+    var canRename: Bool?
+    var canDelete: Bool?
     func transfer(_ name: String) -> ChannelFileTransfer? { transfers.last { $0.path == path && $0.name == name } }
+    func denies(_ operation: ChannelFileMutation) -> Bool {
+        switch operation {
+        case .createDirectory: canCreateDirectory == false
+        case .rename: canRename == false
+        case .delete: canDelete == false
+        }
+    }
+    func allows(_ operation: ChannelFileMutation, name: String? = nil) -> Bool {
+        mutationPending != true && name.map { mutationBlockedNames?.contains($0) != true } != false &&
+            (status == "ready" || denies(operation))
+    }
+}
+struct ChannelFileMutationError: Decodable, Equatable {
+    let id: UInt64
+    let code: String
 }
 struct ChannelFileTarget: Equatable {
     let server: String
     let channel: UInt64
     let path: String
-    var command: [String: Any] { ["server": server, "channel": channel, "path": path, "directory": path] }
+    var directoryToken: UInt64? = nil
+    var command: [String: Any] {
+        var fields: [String: Any] = ["server": server, "channel": channel, "path": path, "directory": path]
+        fields["directoryToken"] = directoryToken
+        return fields
+    }
+}
+enum ChannelFileMutation: String {
+    case createDirectory = "create_directory", rename, delete
+    var title: String {
+        switch self {
+        case .createDirectory: "files_create_folder"
+        case .rename: "files_rename"
+        case .delete: "action_delete"
+        }
+    }
+    var denied: String {
+        switch self {
+        case .createDirectory: "files_create_denied"
+        case .rename: "files_rename_denied"
+        case .delete: "files_delete_denied"
+        }
+    }
+}
+private struct ChannelFileMutationPrompt: Equatable {
+    let id = UUID()
+    let target: ChannelFileTarget
+    let operation: ChannelFileMutation
+    let entry: ChannelFileEntry?
+}
+private struct ChannelFileAlerts: UIViewControllerRepresentable {
+    enum Content: Equatable {
+        case prompt(ChannelFileMutationPrompt)
+        case notice(String)
+    }
+    let content: Content?
+    let onClose: (Content, String?) -> Void
+
+    func makeUIViewController(context: Context) -> Presenter { Presenter() }
+
+    func updateUIViewController(_ controller: Presenter, context: Context) {
+        controller.request = content
+        controller.onClose = onClose
+        controller.schedule()
+    }
+
+    static func dismantleUIViewController(_ controller: Presenter, coordinator: ()) {
+        controller.request = nil
+        controller.alert?.dismiss(animated: false)
+    }
+
+    @MainActor final class Presenter: UIViewController {
+        var request: Content?
+        var onClose: ((Content, String?) -> Void)?
+        weak var alert: UIAlertController?
+        private var displayed: Content?
+        private var dismissing = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            updateAlert()
+        }
+
+        func schedule() {
+            DispatchQueue.main.async { [weak self] in self?.updateAlert() }
+        }
+
+        private func updateAlert() {
+            guard !dismissing, request != displayed, viewIfLoaded?.window != nil else { return }
+            if let alert, alert.presentingViewController != nil {
+                dismissing = true
+                let finished = { [weak self] in
+                    guard let self else { return }
+                    self.displayed = nil
+                    self.dismissing = false
+                    self.updateAlert()
+                }
+                if alert.isBeingDismissed, let transition = alert.transitionCoordinator {
+                    if transition.animate(alongsideTransition: nil, completion: { _ in finished() }) { return }
+                }
+                alert.view.endEditing(true)
+                alert.dismiss(animated: false, completion: finished)
+                return
+            }
+            displayed = nil
+            guard let request else { return }
+            let controller: UIAlertController
+            switch request {
+            case .notice(let code):
+                controller = UIAlertController(title: L10n.string("files_title"), message: fileError(code), preferredStyle: .alert)
+                controller.addAction(UIAlertAction(title: L10n.string("action_close"), style: .cancel) { [weak self] _ in
+                    self?.finish(request, input: nil)
+                })
+            case .prompt(let prompt):
+                let deleting = prompt.operation == .delete
+                let message: String? = if deleting, let entry = prompt.entry {
+                    L10n.format("files_delete_confirm", entry.name)
+                } else if prompt.operation == .rename, prompt.entry?.directory == false {
+                    L10n.string("files_rename_concurrent")
+                } else {
+                    nil
+                }
+                controller = UIAlertController(title: L10n.string(prompt.operation.title), message: message, preferredStyle: .alert)
+                let confirm = UIAlertAction(title: L10n.string(prompt.operation == .rename ? "action_save" : prompt.operation.title),
+                    style: deleting ? .destructive : .default) { [weak self, weak controller] _ in
+                    self?.finish(request, input: deleting ? "" : controller?.textFields?.first?.text)
+                }
+                if !deleting {
+                    let original = prompt.entry?.name ?? ""
+                    confirm.isEnabled = !original.isEmpty
+                    controller.addTextField { [confirm] field in
+                        field.text = original
+                        field.placeholder = L10n.string("files_name")
+                        field.autocorrectionType = .no
+                        field.autocapitalizationType = .none
+                        field.addAction(UIAction { [weak field, weak confirm] _ in
+                            confirm?.isEnabled = field?.text?.isEmpty == false
+                        }, for: .editingChanged)
+                    }
+                }
+                controller.addAction(UIAlertAction(title: L10n.string("action_cancel"), style: .cancel) { [weak self] _ in
+                    self?.finish(request, input: nil)
+                })
+                controller.addAction(confirm)
+            }
+            alert = controller
+            displayed = request
+            present(controller, animated: true)
+        }
+
+        private func finish(_ content: Content, input: String?) {
+            guard request == content else { return }
+            onClose?(content, input)
+        }
+    }
+}
+
+private struct ChannelFileToolbarWidth: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 // Live voice and network snapshots must not rebuild an open system menu.
 struct ChannelFileSortMenu: View, Equatable {
@@ -59,10 +220,11 @@ struct ChannelFileSortMenu: View, Equatable {
     let sort: String
     let chromeSize: CGFloat
     let language: AppLanguage
+    var compact = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.client === rhs.client && lhs.target == rhs.target && lhs.sort == rhs.sort &&
-            lhs.chromeSize == rhs.chromeSize && lhs.language == rhs.language
+            lhs.chromeSize == rhs.chromeSize && lhs.language == rhs.language && lhs.compact == rhs.compact
     }
 
     var body: some View {
@@ -70,8 +232,12 @@ struct ChannelFileSortMenu: View, Equatable {
             Button(L10n.string("files_sort_name")) { client.fileCommand("files_sort", fields: (target?.command ?? [:]).merging(["newest": false]) { _, new in new }) }
             Button(L10n.string("files_sort_newest")) { client.fileCommand("files_sort", fields: (target?.command ?? [:]).merging(["newest": true]) { _, new in new }) }
         } label: {
-            HStack(spacing: 5) { AppIcon(name: "sort", size: 18); Text(L10n.string(sort == "newest" ? "files_sort_newest" : "files_sort_name")).font(.system(size: min(chromeSize, 18))) }.frame(minHeight: 44).foregroundStyle(Palette.accent)
-        }.fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 5) {
+                AppIcon(name: "sort", size: 18)
+                Text(L10n.string(sort == "newest" ? "files_sort_newest" : "files_sort_name")).font(.system(size: min(chromeSize, 18)))
+                    .fixedSize(horizontal: !compact, vertical: true)
+            }.frame(minWidth: 44, maxWidth: compact ? .infinity : nil, minHeight: 44).foregroundStyle(Palette.accent)
+        }.fixedSize(horizontal: !compact, vertical: false)
         .accessibilityIdentifier("files-sort")
     }
 }
@@ -80,10 +246,13 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
     let entry: ChannelFileEntry
     let target: ChannelFileTarget?
     let language: AppLanguage
+    var allowsRename = true
+    var allowsDelete = true
+    var manage: (ChannelFileMutation, ChannelFileEntry, ChannelFileTarget?) -> Void = { _, _, _ in }
     let showInfo: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.client === rhs.client && lhs.entry == rhs.entry && lhs.target == rhs.target && lhs.language == rhs.language
+        lhs.entry.localPath == rhs.entry.localPath && lhs.hasSameActions(as: rhs)
     }
 
     private func hasSameActions(as other: Self) -> Bool {
@@ -91,6 +260,7 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
         entryWithoutCacheChange.localPath = other.entry.localPath
         return client === other.client && entryWithoutCacheChange == other.entry
             && target == other.target && language == other.language
+            && allowsRename == other.allowsRename && allowsDelete == other.allowsDelete
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -123,25 +293,32 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
             guard previous?.hasSameActions(as: menu) != true else { return }
             menuGeneration += 1
             let generation = menuGeneration
-            button.accessibilityLabel = L10n.string("files_info") + ": " + menu.entry.name
-            func action(_ title: String, _ name: String, perform: @escaping (ChannelFileRowMenu) -> Void) -> UIAction {
-                let image = UIImage(named: "Icon-" + name)?.withTintColor(UIColor(Palette.accent), renderingMode: .alwaysOriginal)
-                return UIAction(title: L10n.string(title), image: image) { [weak self] _ in
+            button.accessibilityLabel = L10n.format("files_actions_for", menu.entry.name)
+            func action(_ title: String, _ name: String, enabled: Bool = true, destructive: Bool = false,
+                        perform: @escaping (ChannelFileRowMenu) -> Void) -> UIAction {
+                var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
+                if !enabled { attributes.insert(.disabled) }
+                let tint = destructive ? Palette.disconnect : Palette.accent
+                let image = UIImage(named: "Icon-" + name)?.withTintColor(UIColor(enabled ? tint : Palette.muted), renderingMode: .alwaysOriginal)
+                return UIAction(title: L10n.string(title), image: image, attributes: attributes) { [weak self] _ in
                     guard let self, self.menuGeneration == generation, let displayed = self.displayed else { return }
                     perform(displayed)
                 }
             }
-            button.menu = UIMenu(children: [
+            var actions = menu.entry.directory ? [] : [
                 action("files_download", "download") { $0.client.downloadChannelFile($0.entry, to: $0.target) },
                 action("files_info", "info") { $0.showInfo() }
-            ])
+            ]
+            actions.append(action("files_rename", "pencil", enabled: menu.allowsRename) { $0.manage(.rename, $0.entry, $0.target) })
+            actions.append(action("action_delete", "trash", enabled: menu.allowsDelete, destructive: true) { $0.manage(.delete, $0.entry, $0.target) })
+            button.menu = UIMenu(children: actions)
         }
     }
 }
 extension Client {
     var channelFileTarget: ChannelFileTarget? {
         guard connected, let server = channelFiles.server, let channel = channelFiles.channel else { return nil }
-        return ChannelFileTarget(server: server, channel: channel, path: channelFiles.path)
+        return ChannelFileTarget(server: server, channel: channel, path: channelFiles.path, directoryToken: channelFiles.directoryToken)
     }
     @discardableResult func fileCommand(_ type: String, fields: [String: Any] = [:]) -> Bool {
         guard connected else { showFileError(.key("files_disconnected")); return false }
@@ -273,13 +450,18 @@ struct ChannelFilesDrawer: View {
     @State private var uploadTarget: ChannelFileTarget?
     @State private var preparing = false
     @State private var fileAction: ChannelFileAction?
+    @State private var mutationPrompt: ChannelFileMutationPrompt?
+    @State private var mutationNotice: String?
+    @State private var directoryWidth: CGFloat = 0
     @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 17
     @ScaledMetric(relativeTo: .callout) private var actionSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var chromeSize: CGFloat = 12
     private var files: ChannelFilesState { presentation ?? client.channelFiles }
     var body: some View {
         let language = AppLanguage.resolve(L10n.language)
-        let target = client.connected ? files.server.flatMap { server in files.channel.map { ChannelFileTarget(server: server, channel: $0, path: files.path) } } : nil
+        let target = client.connected ? files.server.flatMap { server in files.channel.map {
+            ChannelFileTarget(server: server, channel: $0, path: files.path, directoryToken: files.directoryToken)
+        } } : nil
         let canRefresh = target != nil && files.status != "loading" && client.connected
         let back = Button {
             if info != nil { info = nil } else { client.fileCommand("files_back", fields: target?.command ?? [:]) }
@@ -307,17 +489,22 @@ struct ChannelFilesDrawer: View {
                     HStack(spacing: 4) { back; title; upload }
                 }
             }.font(.system(size: min(actionSize, 20))).padding(.horizontal, 8)
-            HStack(spacing: 6) {
-                AppIcon(name: "folder", size: 18).foregroundStyle(Palette.muted)
-                Text(files.path).font(.system(size: min(chromeSize, 18))).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                Button { client.fileCommand("files_list", fields: target?.command ?? [:]) } label: {
-                    HStack(spacing: 5) { AppIcon(name: "refresh", size: 18); Text(L10n.string("files_reload")).font(.system(size: min(chromeSize, 18))) }
-                        .frame(minWidth: 44, minHeight: 44).padding(.horizontal, 4).foregroundStyle(Palette.accent)
-                }.fixedSize(horizontal: true, vertical: false).disabled(!canRefresh)
-                .accessibilityIdentifier("files-refresh")
-                ChannelFileSortMenu(client: client, target: target, sort: files.sort, chromeSize: chromeSize, language: language)
-                    .equatable()
-            }.padding(.horizontal, 14)
+            Group {
+                if directoryWidth >= directoryToolbarMinimumWidth {
+                    HStack(spacing: 6) {
+                        directoryPath.frame(minWidth: 48)
+                        directoryActions(target: target, canRefresh: canRefresh, language: language, compact: false)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        directoryPath
+                        directoryActions(target: target, canRefresh: canRefresh, language: language, compact: true)
+                    }
+                }
+            }.background(GeometryReader { proxy in
+                Color.clear.preference(key: ChannelFileToolbarWidth.self, value: proxy.size.width)
+            }).onPreferenceChange(ChannelFileToolbarWidth.self) { directoryWidth = $0 }
+                .padding(.horizontal, 14)
             Divider().overlay(Palette.border)
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -348,10 +535,20 @@ struct ChannelFilesDrawer: View {
                 }
             }.accessibilityIdentifier("channel-files-list")
         }
-        .onChange(of: files.path) { _ in info = nil }
-        .onChange(of: files.channel) { _ in info = nil }
-        .onChange(of: files.server) { _ in info = nil }
-        .onChange(of: files.open) { _ in info = nil }
+        .onChange(of: target) { _ in info = nil; mutationPrompt = nil; mutationNotice = nil }
+        .onChange(of: files.open) { _ in info = nil; mutationPrompt = nil; mutationNotice = nil }
+        .onChange(of: files.mutationError) { error in
+            if let error, files.open, target == client.channelFileTarget { mutationNotice = error.code }
+        }
+        .background(ChannelFileAlerts(content: visibleFileAlert) { content, input in
+            switch content {
+            case .notice:
+                mutationNotice = nil
+            case .prompt(let prompt):
+                mutationPrompt = nil
+                if let input { submitMutation(prompt, name: input) }
+            }
+        }.frame(width: 0, height: 0).accessibilityHidden(true))
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
             guard let target = uploadTarget else { return }
             switch result {
@@ -363,6 +560,66 @@ struct ChannelFilesDrawer: View {
             if action.share { ChannelFileShare(url: action.url, onClose: { fileAction = nil }) }
             else { ChannelFileOpen(url: action.url, onFailure: { client.showFileError(.key("files_choose_failed")) }, onClose: { fileAction = nil }) }
         }
+    }
+    private var visibleFileAlert: ChannelFileAlerts.Content? {
+        if let mutationNotice { return .notice(mutationNotice) }
+        if let mutationPrompt, files.open, mutationPrompt.target == client.channelFileTarget {
+            return .prompt(mutationPrompt)
+        }
+        return nil
+    }
+    private var directoryToolbarMinimumWidth: CGFloat {
+        let font = UIFont.systemFont(ofSize: min(chromeSize, 18))
+        let labels = ["files_create_folder", "files_reload", files.sort == "newest" ? "files_sort_newest" : "files_sort_name"]
+        return labels.reduce(66) { width, key in
+            width + max(48, ceil((L10n.string(key) as NSString).size(withAttributes: [.font: font]).width) + 32)
+        }
+    }
+    private var directoryPath: some View {
+        HStack(spacing: 6) {
+            AppIcon(name: "folder", size: 18).foregroundStyle(Palette.muted)
+            Text(files.path).font(.system(size: min(chromeSize, 18))).lineLimit(1)
+                .truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    private func directoryActions(target: ChannelFileTarget?, canRefresh: Bool, language: AppLanguage, compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button { beginMutation(.createDirectory, entry: nil, target: target) } label: {
+                directoryActionLabel("files_create_folder", icon: "plus", compact: compact)
+            }.fixedSize(horizontal: !compact, vertical: false)
+                .disabled(target?.directoryToken == nil || !files.open || !files.allows(.createDirectory))
+                .accessibilityIdentifier("files-create-folder")
+            Button { client.fileCommand("files_list", fields: target?.command ?? [:]) } label: {
+                directoryActionLabel("files_reload", icon: "refresh", compact: compact)
+            }.fixedSize(horizontal: !compact, vertical: false).disabled(!canRefresh).accessibilityIdentifier("files-refresh")
+            ChannelFileSortMenu(client: client, target: target, sort: files.sort, chromeSize: chromeSize, language: language, compact: compact)
+                .equatable()
+        }
+    }
+    private func directoryActionLabel(_ title: String, icon: String, compact: Bool) -> some View {
+        HStack(spacing: 5) {
+            AppIcon(name: icon, size: 18)
+            Text(L10n.string(title)).font(.system(size: min(chromeSize, 18)))
+                .fixedSize(horizontal: !compact, vertical: true)
+        }.frame(minWidth: 44, maxWidth: compact ? .infinity : nil, minHeight: 44)
+            .padding(.horizontal, 4).foregroundStyle(Palette.accent).contentShape(Rectangle())
+    }
+    private func beginMutation(_ operation: ChannelFileMutation, entry: ChannelFileEntry?, target: ChannelFileTarget?) {
+        guard let target, target.directoryToken != nil, target == client.channelFileTarget,
+              client.channelFiles.open, client.channelFiles.allows(operation, name: entry?.name) else { return }
+        if client.channelFiles.denies(operation) {
+            mutationNotice = operation.denied
+        } else {
+            mutationPrompt = ChannelFileMutationPrompt(target: target, operation: operation, entry: entry)
+        }
+    }
+    private func submitMutation(_ prompt: ChannelFileMutationPrompt, name: String) {
+        guard client.channelFiles.open, prompt.target == client.channelFileTarget else { return }
+        var fields = prompt.target.command
+        fields["operation"] = prompt.operation.rawValue
+        fields["name"] = prompt.entry?.name ?? name
+        if prompt.operation == .rename { fields["newName"] = name }
+        client.fileCommand("files_mutate", fields: fields)
     }
     @ViewBuilder private func row(_ entry: ChannelFileEntry, target: ChannelFileTarget?, language: AppLanguage) -> some View {
         HStack(spacing: 12) {
@@ -380,11 +637,12 @@ struct ChannelFilesDrawer: View {
                     if entry.directory { AppIcon(name: "chevron-right", size: 18).foregroundStyle(Palette.muted) }
                 }.frame(minHeight: 64).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel((entry.directory ? L10n.string("files_folder") + ": " : "") + entry.name)
-            if !entry.directory {
-                ChannelFileRowMenu(client: client, entry: entry, target: target, language: language) { [selection = $info] in
-                    selection.wrappedValue = entry
-                }.equatable().frame(width: 44, height: 44)
-            }
+            ChannelFileRowMenu(client: client, entry: entry, target: target, language: language,
+                allowsRename: target?.directoryToken != nil && files.allows(.rename, name: entry.name),
+                allowsDelete: target?.directoryToken != nil && files.allows(.delete, name: entry.name),
+                manage: { beginMutation($0, entry: $1, target: $2) }) { [selection = $info] in
+                selection.wrappedValue = entry
+            }.equatable().frame(width: 44, height: 44)
         }.padding(.horizontal, 14)
         .overlay(alignment: .bottom) { Divider().overlay(Palette.border) }
         if let task = files.transfer(entry.name) { transferStatus(task).padding(.horizontal, 14).padding(.vertical, 5) }

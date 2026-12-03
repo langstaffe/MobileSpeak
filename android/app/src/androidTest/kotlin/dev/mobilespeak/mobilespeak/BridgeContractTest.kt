@@ -241,6 +241,13 @@ class BridgeContractTest {
                 assertEquals(null, decoded.channels.last().description)
                 assertEquals(null, decoded.channels.last().canEdit)
                 assertEquals(null, decoded.channels.last().canDelete)
+                val files = envelope.getJSONObject("channelFiles").channelFiles()
+                assertEquals(3L, files.directoryToken)
+                assertFalse(files.mutationPending)
+                assertEquals(false, files.canCreateDirectory)
+                assertEquals(true, files.canRename)
+                assertEquals(true, files.canDelete)
+                assertEquals(ChannelFileMutationError(1L, "files_create_denied"), files.mutationError)
             }
             assertEquals(if (i == 2) 3L else 0L, envelope.getJSONObject("unread").unread().serverCount)
             if (i > 0) assertEquals(ProfileState(), envelope.getJSONObject("profile").profile())

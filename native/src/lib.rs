@@ -203,6 +203,12 @@ pub enum Command {
     FilesRetry {
         id: u64,
     },
+    FilesMutate {
+        #[serde(flatten)]
+        target: channel_files::MutationTarget,
+        #[serde(flatten)]
+        action: channel_files::Mutation,
+    },
     FileCacheInspect {
         request_id: u64,
     },
@@ -351,6 +357,7 @@ impl Command {
             Self::FilesList { path, .. } if !channel_files::valid_path(path) => {
                 Err("Invalid file path")
             }
+            Self::FilesMutate { target, .. } => target.validate(),
             Self::FilesBack {
                 server,
                 channel,
@@ -1123,6 +1130,7 @@ enum PendingOperation {
     Chat { id: String, kind: ChatKind },
     Channel(channel_edit::Pending),
     FilesList,
+    FilesMutation,
     Avatar(avatar::Token),
     AvatarInfo(avatar::Token),
     AvatarDelete(avatar::Token),
@@ -1806,7 +1814,11 @@ async fn session(
                         nickname_application.result(token, profile, result.map_err(|error| error.to_string()), out);
                         apply_nickname(&mut con, profile, &mut nickname_application, &mut operations, out);
                     },
-                    Some(PendingOperation::FilesList) => { files.list_result(handle, result, out); files.pump(&mut con, &mut operations); },
+                    Some(PendingOperation::FilesList) => { files.list_result(handle, result, out); files.pump(&mut con, &mut operations, out); },
+                    Some(PendingOperation::FilesMutation) => {
+                        files.observe(&con, out);
+                        files.mutation_result(handle, result, &mut con, &mut operations, out);
+                    },
                     Some(PendingOperation::Chat { id, kind }) => {
                         match result {
                             Ok(()) => chats.finish(&id, ChatStatus::Sent, None),
@@ -1860,7 +1872,7 @@ async fn session(
                     }
                     avatar.observe(avatar_store, out);
                     files.message(&msg, storage.as_deref(), out);
-                    files.pump(&mut con, &mut operations);
+                    files.pump(&mut con, &mut operations, out);
                     avatar.info(&msg, &mut con, out);
                     if subscribed { avatar.check(&mut con, storage.as_deref(), &avatar_tx, &mut operations, out); }
                 },
@@ -1944,7 +1956,7 @@ async fn session(
                 schedule_media(&mut con, storage.as_deref(), downloads);
                 schedule_badges(&con, storage.as_deref(), downloads, &media_tx);
             },
-            Some(update) = files_rx.recv() => { files.update(update, out); files.pump(&mut con, &mut operations); },
+            Some(update) = files_rx.recv() => { files.update(update, out); files.pump(&mut con, &mut operations, out); },
             Some(completion) = avatar_rx.recv() => {
                 avatar.observe(avatar_store, out);
                 avatar.completed(completion, &mut con, &mut operations, out);
@@ -1975,6 +1987,9 @@ async fn session(
                 },
                 Some(Command::FileCacheInspect { request_id }) => { files.cache_command(request_id, false, storage.as_deref(), files_tx, out); },
                 Some(Command::FileCacheClear { request_id }) => { files.cache_command(request_id, true, storage.as_deref(), files_tx, out); },
+                Some(Command::FilesMutate { target, action }) => {
+                    files.mutate(target, action, &mut con, &mut operations, out);
+                },
                 Some(command @ (Command::FilesOpen { .. } | Command::FilesBack { .. } | Command::FilesList { .. } | Command::FilesSort { .. } | Command::FilesDownload { .. } | Command::FilesUpload { .. } | Command::FilesRetry { .. })) => {
                     files.command(command, &mut con, storage.as_deref(), &mut operations, out);
                 },
@@ -2397,6 +2412,7 @@ impl Bridge {
                         }
                         Command::FileCacheInspect { request_id } => files.cache_command(request_id, false, storage.as_deref(), &files_tx, &worker_output),
                         Command::FileCacheClear { request_id } => files.cache_command(request_id, true, storage.as_deref(), &files_tx, &worker_output),
+                        Command::FilesMutate { .. } => {}, // A dialog from the ended session has no live target.
                         command @ (Command::FilesOpen { .. } | Command::FilesBack { .. } | Command::FilesList { .. } | Command::FilesSort { .. } | Command::FilesDownload { .. } | Command::FilesUpload { .. } | Command::FilesRetry { .. }) => {
                             files.offline(&command, storage.as_deref(), &worker_output);
                         }
@@ -3452,6 +3468,7 @@ mod contract_regressions {
             out.speech = json!({"mode":"push_to_talk","token":"fixture-speech","available":status=="connected","transmitting":false});
             out.profile = profile::Profile::default().snapshot();
             out.set_chats(json!([]));
+            out.channel_files = Value::Null;
             if status == "connected" {
                 out.set_snapshot(json!({"status":status,"server":"Fixture","serverId":"fixture-server","clients":[],
                     "channels":[
@@ -3474,6 +3491,7 @@ mod contract_regressions {
             }
             if status == "disconnected" { out.event(json!({"type":"error","code":"core_error","detail":"fixture failure"})); }
             drop(out);
+            if status == "connected" { channel_files::Files::publish_contract_fixture(&output); }
             let mut processing = AudioProcessingState::default();
             processing.requested.noise = NoiseSuppressionMode::Dpdfnet2;
             processing.publish(&output, "switching", None);

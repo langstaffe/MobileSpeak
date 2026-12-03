@@ -1811,7 +1811,7 @@ final class ClientTests: XCTestCase {
                     ("/empty", "ready", "name", true), ("/文档", "loading", "newest", true), ("/文档", "failed", "newest", true), ("/文档", "failed", "name", false)].enumerated() {
                     let (path, status, sort, connected) = fixture
                     client.state = Snapshot(status: connected ? "connected" : "disconnected")
-                    client.channelFiles = ChannelFilesState(open: true, server: "fixture", channel: 7, channelName: "频道 Channel", path: path, sort: sort, status: status)
+                    client.channelFiles = ChannelFilesState(open: true, server: "fixture", channel: 7, channelName: "频道 Channel", path: path, sort: sort, status: status, directoryToken: 3)
                     if index < 2 { client.channelFiles.entries = [ChannelFileEntry(name: "folder", size: 0, timestamp: 0, directory: true, icon: "folder")] }
                     host.rootView = AnyView(ChannelFilesDrawer(client: client).foregroundStyle(.white).background(Palette.bottom)
                         .environment(\.sizeCategory, category).environment(\.locale, Locale(identifier: language)))
@@ -1826,18 +1826,22 @@ final class ClientTests: XCTestCase {
                     XCTAssertEqual(uploads.first?.accessibilityTraits.contains(.notEnabled), !connected || status != "ready")
                     if index == 2 { XCTAssertTrue(all.contains { $0.accessibilityLabel == L10n.string("files_empty") }) }
                     let refresh = try XCTUnwrap(all.first { $0.accessibilityTraits.contains(.button) && $0.accessibilityLabel == L10n.string("files_reload") })
+                    let create = try XCTUnwrap(all.first { $0.accessibilityTraits.contains(.button) && $0.accessibilityLabel == L10n.string("files_create_folder") })
                     let sorting = try XCTUnwrap(all.first { $0.accessibilityTraits.contains(.button) && $0.accessibilityLabel == L10n.string(sort == "newest" ? "files_sort_newest" : "files_sort_name") })
                     XCTAssertEqual(refresh.accessibilityLabel, L10n.string("files_reload"))
                     XCTAssertEqual(sorting.accessibilityLabel, L10n.string(sort == "newest" ? "files_sort_newest" : "files_sort_name"))
                     XCTAssertEqual(refresh.accessibilityTraits.contains(.notEnabled), !connected || status == "loading")
-                    for button in [refresh, sorting] {
+                    XCTAssertEqual(create.accessibilityTraits.contains(.notEnabled), !connected || status != "ready")
+                    for button in [create, refresh, sorting] {
                         XCTAssertGreaterThanOrEqual(button.accessibilityFrame.height, 44 - 0.5)
                         XCTAssertGreaterThanOrEqual(button.accessibilityFrame.minX, window.frame.minX)
                         XCTAssertLessThanOrEqual(button.accessibilityFrame.maxX, window.frame.maxX)
                     }
+                    XCTAssertLessThanOrEqual(create.accessibilityFrame.maxX, refresh.accessibilityFrame.minX)
                     XCTAssertLessThanOrEqual(refresh.accessibilityFrame.maxX, sorting.accessibilityFrame.minX)
                     let pathElement = try XCTUnwrap(all.first { $0.accessibilityLabel == path })
-                    XCTAssertLessThanOrEqual(pathElement.accessibilityFrame.maxX, refresh.accessibilityFrame.minX)
+                    XCTAssertTrue(pathElement.accessibilityFrame.maxX <= create.accessibilityFrame.minX ||
+                        pathElement.accessibilityFrame.maxY <= create.accessibilityFrame.minY)
                     if connected {
                         let command = try XCTUnwrap(client.channelFileTarget).command
                         XCTAssertEqual(command["server"] as? String, "fixture"); XCTAssertEqual(command["channel"] as? UInt64, 7)
@@ -1861,6 +1865,86 @@ final class ClientTests: XCTestCase {
             XCTAssertTrue(elements(host.view).contains { $0.accessibilityLabel == rawFileError },
                           "External file errors that match a core key must remain verbatim")
         }
+        UserDefaults.standard.set(AppLanguage.simplifiedChinese.rawValue, forKey: AppLanguage.preferenceKey)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let oldKeyWindow = scene?.windows.first(where: \.isKeyWindow)
+        if let scene {
+            window.windowScene = scene
+            window.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
+            window.makeKeyAndVisible()
+        }
+        defer { oldKeyWindow?.makeKey() }
+        client.channelFilesLocalError = nil
+        client.state = Snapshot(status: "connected")
+        client.channelFiles = ChannelFilesState(open: true, server: "fixture", channel: 7, channelName: "频道",
+            status: "ready", entries: [
+                ChannelFileEntry(name: "UI Folder", size: 0, timestamp: 0, directory: true, icon: "folder"),
+                ChannelFileEntry(name: "UI File.txt", size: 12, timestamp: 0, directory: false, icon: "file-text")
+            ], directoryToken: 5)
+        host.rootView = AnyView(ChannelFilesDrawer(client: client).foregroundStyle(.white).background(Palette.bottom)
+            .environment(\.locale, Locale(identifier: "zh-Hans")))
+        func activate(_ key: String) throws {
+            let item = try XCTUnwrap(elements(window).first {
+                $0.accessibilityTraits.contains(.button) && $0.accessibilityLabel == L10n.string(key)
+            }, key)
+            XCTAssertTrue(item.accessibilityActivate())
+        }
+        func screenshot(_ name: String) {
+            let image = UIGraphicsImageRenderer(size: window.bounds.size).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+        }
+        func nextDirectory() async throws {
+            client.channelFiles.directoryToken = (client.channelFiles.directoryToken ?? 0) + 1
+            for _ in 0..<20 {
+                if host.presentedViewController == nil { return }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            XCTAssertNil(host.presentedViewController)
+        }
+        func activateMenu(for name: String, key: String, screenshotName: String) async throws {
+            let label = L10n.format("files_actions_for", name)
+            func findButton(_ view: UIView) -> UIButton? {
+                if let button = view as? UIButton, button.accessibilityLabel == label { return button }
+                return view.subviews.lazy.compactMap(findButton).first
+            }
+            let button = try XCTUnwrap(findButton(host.view))
+            let action = try XCTUnwrap(button.menu?.children.compactMap { $0 as? UIAction }
+                .first { $0.title == L10n.string(key) })
+            if #available(iOS 17.4, *) {
+                button.performPrimaryAction()
+                try await Task.sleep(nanoseconds: 450_000_000)
+                screenshot(screenshotName)
+                button.contextMenuInteraction?.dismissMenu()
+                try await Task.sleep(nanoseconds: 350_000_000)
+            }
+            button.sendAction(action)
+        }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        screenshot("ios-file-management-toolbar")
+        try activate("files_create_folder")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(elements(window).contains { $0.accessibilityLabel == L10n.string("files_name") })
+        screenshot("ios-file-management-create")
+        try await nextDirectory()
+        client.channelFiles.canCreateDirectory = false
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try activate("files_create_folder")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(elements(window).contains { $0.accessibilityLabel == L10n.string("files_create_denied") })
+        screenshot("ios-file-management-permission")
+        try await nextDirectory()
+        try await activateMenu(for: "UI File.txt", key: "files_rename", screenshotName: "ios-file-management-file-menu")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(elements(window).contains { $0.accessibilityValue == "UI File.txt" })
+        screenshot("ios-file-management-rename")
+        try await nextDirectory()
+        try await activateMenu(for: "UI Folder", key: "action_delete", screenshotName: "ios-file-management-folder-menu")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(elements(window).contains { $0.accessibilityLabel == L10n.format("files_delete_confirm", "UI Folder") })
+        screenshot("ios-file-management-delete")
+        try await nextDirectory()
     }
 
     @MainActor func testChannelFileSortMenuUpdatesForVisibleInputs() {
@@ -1887,14 +1971,15 @@ final class ClientTests: XCTestCase {
         })
         let initial = try XCTUnwrap(button.menu)
         let actions = initial.children.compactMap { $0 as? UIAction }
-        XCTAssertEqual(actions.map(\.title), [L10n.string("files_download"), L10n.string("files_info")])
-        XCTAssertEqual(button.accessibilityLabel, L10n.string("files_info") + ": " + entry.name)
+        XCTAssertEqual(actions.map(\.title), ["files_download", "files_info", "files_rename", "action_delete"].map(L10n.string))
+        XCTAssertEqual(button.accessibilityLabel, L10n.format("files_actions_for", entry.name))
+        XCTAssertTrue(try XCTUnwrap(actions.last).attributes.contains(.destructive))
 
         coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: entry, target: target, language: .english) {
             selected = entry
         })
         XCTAssertTrue(button.menu === initial)
-        let info = try XCTUnwrap(actions.last)
+        let info = actions[1]
         button.sendAction(info)
         XCTAssertEqual(selected, entry)
 
@@ -1915,6 +2000,13 @@ final class ClientTests: XCTestCase {
         selected = nil
         button.sendAction(info)
         XCTAssertNil(selected)
+
+        let folder = ChannelFileEntry(name: "folder", size: 0, timestamp: 0, directory: true, icon: "folder")
+        coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: folder, target: target, language: .english,
+            allowsRename: false, allowsDelete: false) {})
+        let folderActions = try XCTUnwrap(button.menu).children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(folderActions.map(\.title), [L10n.string("files_rename"), L10n.string("action_delete")])
+        XCTAssertTrue(folderActions.allSatisfy { $0.attributes.contains(.disabled) && $0.image != nil })
 
         coordinator.update(button, menu: ChannelFileRowMenu(client: client, entry: entry, target: target, language: .english) {
             selected = entry
@@ -3664,6 +3756,21 @@ final class BridgeContractTests: XCTestCase {
                 XCTAssertNil(decoded.channels.last?.description)
                 XCTAssertNil(decoded.channels.last?.canEdit)
                 XCTAssertNil(decoded.channels.last?.canDelete)
+                let files = try JSONDecoder().decode(ChannelFilesState.self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(envelope["channelFiles"])))
+                XCTAssertEqual(files.directoryToken, 3)
+                XCTAssertEqual(files.mutationPending, false)
+                XCTAssertEqual(files.canCreateDirectory, false)
+                XCTAssertEqual(files.canRename, true)
+                XCTAssertEqual(files.canDelete, true)
+                XCTAssertEqual(files.mutationError, ChannelFileMutationError(id: 1, code: "files_create_denied"))
+                var blocked = files
+                XCTAssertTrue(blocked.allows(.createDirectory))
+                blocked.mutationPending = true
+                XCTAssertFalse(blocked.allows(.createDirectory))
+                blocked.mutationPending = false
+                blocked.canRename = false
+                blocked.mutationBlockedNames = ["file.pdf"]
+                XCTAssertFalse(blocked.allows(.rename, name: "file.pdf"))
             }
             let unread = try XCTUnwrap(envelope["unread"])
             let decodedUnread = try JSONDecoder().decode(UnreadSnapshot.self, from: JSONSerialization.data(withJSONObject: unread))

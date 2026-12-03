@@ -44,6 +44,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChannelFilesTest {
+    @Test fun mutationConflictsUseLocalizedMessagesAndDisableBlockedActions() {
+        val files = ChannelFilesState(status = "ready", canRename = false)
+        val rename = ChannelFileMutation.Rename
+        assertTrue(files.allows(rename, "file.pdf"))
+        assertFalse(files.copy(mutationPending = true).allows(rename, "file.pdf"))
+        assertFalse(files.copy(mutationBlockedNames = setOf("file.pdf")).allows(rename, "file.pdf"))
+        assertEquals(LocalizedMessage(R.string.files_mutation_exists), fileErrorSource("files_mutation_exists"))
+        assertEquals(LocalizedMessage(R.string.files_mutation_transfer), fileErrorSource("files_mutation_transfer"))
+    }
+
     @Test fun fullStateDecodesZeroBytesAndKeepsTransferContext() {
         val json = JSONObject("""{"open":true,"server":"fixture","channel":7,"channelName":"当前频道","path":"/文档","sort":"name","status":"ready","error":null,"entries":[{"name":"很长的中文文件名称.pdf","size":0,"timestamp":1700000000,"directory":false,"icon":"file-text","localPath":null}],"transfers":[{"id":1,"server":"fixture","channel":7,"path":"/文档","name":"很长的中文文件名称.pdf","upload":false,"size":0,"transferred":0,"status":"failed","error":"files_disconnected","localPath":null}]}""")
         val files = json.channelFiles()
@@ -61,16 +71,10 @@ class ChannelFilesTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         org.junit.Assume.assumeFalse(context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)
-        val files = ChannelFilesState(open = true, server = "fixture", channel = 7, channelName = "当前实际加入的频道", path = "/文档/a very long folder path/子目录", status = "ready",
+        val files = ChannelFilesState(open = true, server = "fixture", channel = 7, channelName = "当前实际加入的频道", path = "/文档/a very long folder path/子目录", status = "ready", directoryToken = 3,
             entries = (0..40).map { ChannelFileEntry("很长的中文文件名称用于保留扩展名-$it.pdf", 1_234_567, 1700000000, false, "file-text", null) })
-        for (language in AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.map { it.code }) for (font in listOf(1f, 2f)) ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            val original = AppCompatDelegate.getApplicationLocales()
-            try {
-                instrumentation.runOnMainSync { AppLanguage.select(AppLanguage.fromCode(language)) }
-                instrumentation.waitForIdleSync()
-                scenario.recreate()
-                instrumentation.waitForIdleSync()
-                assertEquals(AppLanguage.fromCode(language), AppLanguage.selected())
+        for (language in AppLanguage.entries.filter { it != AppLanguage.SYSTEM }.map { it.code }) {
+            for (font in listOf(1f, 2f)) ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var activity: MainActivity
                 val configuration = android.content.res.Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.forLanguageTag(language)) }
                 val localized = context.createConfigurationContext(configuration)
@@ -109,10 +113,14 @@ class ChannelFilesTest {
                     return requireNotNull(found) { "Missing $label at $language/$font" }
                 }
                 val refresh = button(localized.getString(R.string.files_reload))
+                val create = button(localized.getString(R.string.files_create_folder))
                 val sorting = button(localized.getString(R.string.files_sort_name))
                 val refreshBounds = refresh.boundsInRoot
                 val sortBounds = sorting.boundsInRoot
                 assertTrue(enabled(refresh))
+                assertTrue(enabled(create))
+                assertTrue(create.boundsInRoot.right <= refreshBounds.left)
+                assertTrue(create.boundsInRoot.height >= 48 * density - 1)
                 assertTrue(refreshBounds.right <= sortBounds.left)
                 assertTrue(sortBounds.right <= 320 * density)
                 assertTrue(refreshBounds.height >= 48 * density - 1)
@@ -136,14 +144,15 @@ class ChannelFilesTest {
                     assertEquals(uploadBounds.left - backBounds.right - 8 * density, heading.width, density)
                 }
                 assertTrue(semantics().any { texts(it).any { text -> text.contains(".pdf") } })
-                val locale = java.util.Locale.forLanguageTag(language)
+                val formattingContext = localized.languageContext()
+                val locale = formattingContext.resources.configuration.locales[0]
                 val expectedDate = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT, locale)
                     .format(java.util.Date(files.entries.first().timestamp * 1000))
-                val expectedSize = android.text.format.Formatter.formatFileSize(localized, files.entries.first().size)
+                val expectedSize = android.text.format.Formatter.formatFileSize(formattingContext, files.entries.first().size)
                 assertTrue("$language date and size follow the selected locale", semantics().any { node ->
                     texts(node).any { text -> "$expectedSize · $expectedDate" in text }
                 })
-                if (language == "en") assertFalse("English date must not keep Chinese day-period text", expectedDate.contains("上午"))
+                if (locale.language == "en") assertFalse("English date must not keep Chinese day-period text", expectedDate.contains("上午"))
                 val scroll = semantics().first { it.config.contains(SemanticsProperties.VerticalScrollAxisRange) }
                 scenario.onActivity { assertTrue(scroll.config[SemanticsActions.ScrollBy].action!!(0f, 200 * density)) }
                 android.os.SystemClock.sleep(300)
@@ -165,6 +174,7 @@ class ChannelFilesTest {
                     val refreshes = buttons(localized.getString(R.string.files_reload))
                     assertEquals(if (status == "failed") 2 else 1, refreshes.size)
                     assertTrue(refreshes.all { enabled(it) == (connected && status != "loading") })
+                    assertEquals(connected && status == "ready", enabled(button(localized.getString(R.string.files_create_folder))))
                     assertTrue(enabled(button(localized.getString(R.string.files_sort_newest))))
                     val uploads = buttons(localized.getString(R.string.files_upload))
                     assertEquals("Only the header offers upload, including an empty directory", 1, uploads.size)
@@ -184,8 +194,6 @@ class ChannelFilesTest {
                         shot.recycle()
                     }
                 }
-            } finally {
-                instrumentation.runOnMainSync { AppCompatDelegate.setApplicationLocales(original) }
             }
         }
     }
@@ -215,7 +223,7 @@ class ChannelFilesTest {
             instrumentation.runOnMainSync { AppLanguage.select(AppLanguage.SIMPLIFIED_CHINESE) }
             ClientSession.setMicrophonePermission(false)
             for (font in listOf(1f, 2f)) ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                val files = ChannelFilesState(open = true, server = "fixture", channel = 7, channelName = "Scroll channel 20", path = "/", status = "ready",
+                val files = ChannelFilesState(open = true, server = "fixture", channel = 7, channelName = "Scroll channel 20", path = "/", status = "ready", directoryToken = 5,
                     entries = (0..40).map { ChannelFileEntry("File %02d.pdf".format(it), 0, 1700000000, false, "file-text", null) })
                 var ui by mutableStateOf(SessionUiState(snapshot = Snapshot(status = "connected", ownClient = 1,
                     channels = listOf(Channel(7, 0, 0, "Scroll channel 20", false, true, "fixture", null)),
@@ -325,7 +333,7 @@ class ChannelFilesTest {
                     assertEquals(originalTop, top(), density)
                     assertEquals(launches, pickerLaunches.get())
                 }
-                for (resource in listOf(R.string.voice_enable_microphone, R.string.action_back, R.string.files_upload, R.string.files_reload, R.string.files_sort_name)) {
+                for (resource in listOf(R.string.voice_enable_microphone, R.string.action_back, R.string.files_upload, R.string.files_create_folder, R.string.files_reload, R.string.files_sort_name)) {
                     val frame = bounds(node(resource))
                     checkDrag(frame.exactCenterX(), frame.exactCenterY())
                 }
@@ -426,6 +434,56 @@ class ChannelFilesTest {
                 }
                 assertFalse(node(R.string.voice_drawer_expand).isEnabled)
                 assertEquals(beforeOpeningDrag, pickerLaunches.get())
+                if (font == 1f) {
+                    val folder = ChannelFileEntry("UI Folder", 0, 0, true, "folder", null)
+                    val file = ChannelFileEntry("UI File.txt", 12, 0, false, "file-text", null)
+                    instrumentation.runOnMainSync {
+                        ui = ui.copy(snapshot = ui.snapshot.copy(status = "connected"),
+                            channelFiles = files.copy(entries = listOf(folder, file), directoryToken = 6))
+                        expanded = true
+                    }
+                    settle()
+                    fun shot(name: String) {
+                        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                        java.io.File(context.getExternalFilesDir(null), "android-file-management-$name.png")
+                            .outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                        bitmap.recycle()
+                    }
+                    fun tapLabel(value: String) {
+                        val control = bounds(requireNotNull(nodes().firstOrNull { label(it) == value }) {
+                            "Missing $value: ${nodes().map(::label)}"
+                        })
+                        touch(control.exactCenterX(), control.exactCenterY())
+                    }
+                    fun tapResource(id: Int) = tapLabel(localized.getString(id))
+                    shot("toolbar")
+                    tapResource(R.string.files_create_folder)
+                    assertTrue(nodes().any { label(it) == localized.getString(R.string.files_name) })
+                    shot("create")
+                    tapResource(R.string.action_cancel)
+                    val actionLabel = { entry: ChannelFileEntry -> localized.getString(R.string.files_actions_for, entry.name) }
+                    tapLabel(actionLabel(file))
+                    val ordered = listOf(R.string.files_download, R.string.files_info, R.string.files_rename, R.string.action_delete)
+                    assertEquals(ordered.map { bounds(node(it)).top }.sorted(), ordered.map { bounds(node(it)).top })
+                    shot("file-menu")
+                    tapResource(R.string.files_rename)
+                    assertTrue(nodes().any { it.isEditable && it.text?.toString() == file.name })
+                    shot("rename")
+                    tapResource(R.string.action_cancel)
+                    tapLabel(actionLabel(folder))
+                    assertFalse(nodes().any { label(it) == localized.getString(R.string.files_download) })
+                    shot("folder-menu")
+                    tapResource(R.string.action_delete)
+                    assertTrue(nodes().any { label(it) == localized.getString(R.string.files_delete_confirm, folder.name) })
+                    shot("delete")
+                    tapResource(R.string.action_cancel)
+                    instrumentation.runOnMainSync { ui = ui.copy(channelFiles = ui.channelFiles.copy(canCreateDirectory = false)) }
+                    settle()
+                    tapResource(R.string.files_create_folder)
+                    assertNotNull(node(R.string.files_create_denied))
+                    shot("permission")
+                    tapResource(R.string.action_close)
+                }
             }
         } finally {
             androidx.test.runner.intent.IntentStubberRegistry.reset()
