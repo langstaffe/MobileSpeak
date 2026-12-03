@@ -1,6 +1,8 @@
 package dev.mobilespeak.mobilespeak
 
 import android.app.KeyguardManager
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
@@ -21,6 +23,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -85,12 +89,16 @@ class HomeScrollStateTest {
             } else if (cancel) SystemClock.sleep(180)
             touch(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, x, finishY, down)
         }
-        fun shot(name: String) {
+        fun shot(name: String, verify: (Bitmap) -> Unit = {}) {
             val bitmap = requireNotNull(automation.takeScreenshot())
-            java.io.File(context.getExternalFilesDir(null), "channel-private-$name.png").outputStream().use {
-                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            try {
+                java.io.File(context.getExternalFilesDir(null), "channel-private-$name.png").outputStream().use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                verify(bitmap)
+            } finally {
+                bitmap.recycle()
             }
-            bitmap.recycle()
         }
         try {
             NativeCore.setNotifier(handle, Runnable {})
@@ -116,7 +124,28 @@ class HomeScrollStateTest {
                     assertNotNull(find(join))
                 }
                 val botRow = Rect().also { requireNotNull(actionable(requireNotNull(find(bot.name)))).getBoundsInScreen(it) }
-                shot("sheet")
+                shot("sheet") { bitmap ->
+                    val insets = onMain { requireNotNull(ViewCompat.getRootWindowInsets(activity.window.decorView)) }
+                    val status = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+                    val navigation = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+                    val navigationButtons = if (Build.VERSION.SDK_INT >= 29) insets.getInsets(WindowInsetsCompat.Type.tappableElement()).bottom else navigation
+                    val density = context.resources.displayMetrics.density
+                    val gap = (8 * density).toInt()
+                    val tolerance = (2 * density).toInt()
+                    fun assertDimmed(message: String, y: Int, x: Int = bitmap.width / 4) {
+                        val background = bitmap.getPixel(x, y)
+                        assertTrue(message, Color.red(background) < 35 && Color.green(background) < 35 && Color.blue(background) < 35)
+                    }
+                    if (status > 0) assertDimmed("The modal scrim covers the status bar background", status / 2)
+                    val sheetBottom = bitmap.height - navigationButtons - gap
+                    assertDimmed("The 8 dp outer gap is visible below the card", sheetBottom + tolerance)
+                    assertTrue("The sheet reaches the 8 dp outer gap",
+                        Color.red(bitmap.getPixel(bitmap.width / 4, sheetBottom - tolerance)) >= 35)
+                    if (navigationButtons > 0) {
+                        assertDimmed("The navigation buttons stay outside the card", bitmap.height - navigationButtons / 2, x = bitmap.width / 8)
+                    }
+                    assertTrue("The join button stays above the navigation bar", bounds(join).bottom < bitmap.height - navigation)
+                }
                 gesture(botRow, x = botRow.left + botRow.width() / 6, cancel = true)
                 assertNotNull(find(join))
                 gesture(botRow, x = botRow.right - botRow.width() / 5)

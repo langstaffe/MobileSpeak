@@ -352,6 +352,41 @@ mod tests {
         std::env::temp_dir().join(format!("mobilespeak-chat-{}", crate::received_id()))
     }
     #[test]
+    fn channel_history_keeps_unverified_rows_when_a_new_channel_uses_the_same_numeric_id() {
+        let root = root();
+        let mut empty = message("legacy-empty", ChatStatus::Received);
+        empty.conversation = "channel:".into();
+        empty.target_id.clear();
+        let mut temporary = message("temporary", ChatStatus::Received);
+        temporary.target_id = crate::ChannelKeys::temporary_key();
+        temporary.conversation = format!("channel:{}", temporary.target_id);
+        let path = chat_path(&root, "server");
+        let archived = ChatStore {
+            messages: vec![message("legacy-numeric", ChatStatus::Received), empty, temporary],
+        };
+        atomic_write(&path, &serde_json::to_vec(&archived).unwrap()).unwrap();
+        {
+            let out = Arc::new(Mutex::new(Output::default()));
+            let worker = Worker::new(out.clone());
+            let mut session = worker.session();
+            session.select(Some(root.clone()), Some("server".into()));
+            let mut replacement = message("replacement", ChatStatus::Received);
+            replacement.target_id = "replacement-guid".into();
+            replacement.conversation = "channel:replacement-guid".into();
+            session.add(vec![replacement]);
+            worker.barrier();
+            let messages = load_chat(&root, "server").unwrap().messages;
+            assert_eq!(serde_json::to_value(&messages[..3]).unwrap(), serde_json::to_value(&archived.messages).unwrap());
+            assert_eq!(messages.len(), 4);
+            let out = out.lock().unwrap();
+            let rows = out.chat_snapshot.as_ref().unwrap().as_array().unwrap();
+            let current: Vec<_> = rows.iter().filter(|row| row["conversation"] == "channel:replacement-guid").collect();
+            assert_eq!(current.len(), 1);
+            assert_eq!(current[0]["id"], "replacement");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn ordered_load_updates_restart_and_stale_publication() {
         let root = root();
         let out = Arc::new(Mutex::new(Output::default()));

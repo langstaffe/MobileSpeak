@@ -657,6 +657,53 @@ struct Avatar: View {
             .accessibilityLabel(member?.accessibilityLabel ?? name)
     }
 }
+struct ChannelCard<ChatDestination: View>: View {
+    let channel: Channel
+    let members: [Member]
+    let selected: Bool
+    let unread: Int
+    let onDetails: () -> Void
+    let chatDestination: () -> ChatDestination
+
+    var body: some View {
+        let unreadLabel = unread > 0 ? L10n.format("server_chat_unread", unread) : ""
+        let chatIcon = AppIcon(name: "channel-chat", size: 28).frame(width: 48, height: 48)
+            .background(Palette.bottom).clipShape(RoundedRectangle(cornerRadius: 10))
+            .foregroundStyle(selected ? Color.white : Palette.muted.opacity(0.45))
+            .overlay(alignment: .topTrailing) {
+                UnreadBadge(count: unread).offset(x: 5, y: -5).accessibilityHidden(true)
+            }
+
+        ZStack(alignment: .topTrailing) {
+            Button(action: onDetails) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 11) {
+                        ChannelIcon(channel: channel)
+                        Text(channel.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }.frame(minHeight: 48)
+                        .padding(.trailing, selected || unread > 0 ? 56 : 0)
+                    if !members.isEmpty {
+                        ChannelMemberPreview(members: members, summary: L10n.channelMembers(count: members.count)).padding(.leading, 30)
+                    }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityValue(selected ? "" : unreadLabel)
+
+            if selected {
+                NavigationLink(destination: chatDestination()) { chatIcon }
+                    .accessibilityLabel(L10n.format("channel_chat_open", channel.name))
+                    .accessibilityValue(unreadLabel)
+            } else if unread > 0 {
+                chatIcon.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }.padding(10).padding(.leading, 4)
+            .background(selected ? Palette.selected : Palette.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? Palette.accent : Palette.border, lineWidth: selected ? 2 : 1))
+    }
+}
+
 struct ChannelMemberPreview: View {
     let members: [Member]
     let summary: String
@@ -1800,36 +1847,13 @@ struct HomeView: View {
                             .accessibilityLabel(spacer.text).accessibilityHidden(spacer.text.isEmpty)
                             .allowsHitTesting(false)
                     } else {
-                        let members = client.state.clients.filter { $0.channel == channel.id }
-                        let selected = client.currentChannel == channel.id
-                        HStack(spacing: 8) {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                showChannel(channel)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: 11) {
-                                        ChannelIcon(channel: channel)
-                                        Text(channel.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                                        Spacer(minLength: 0)
-                                    }.frame(minHeight: 48)
-                                    if !members.isEmpty {
-                                        ChannelMemberPreview(members: members, summary: L10n.channelMembers(count: members.count)).padding(.leading, 30)
-                                    }
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            NavigationLink(destination: ChannelChatView(client: client, channel: channel)) {
-                                AppIcon(name: "channel-chat", size: 28).frame(width: 48, height: 48)
-                                    .background(Palette.bottom).clipShape(RoundedRectangle(cornerRadius: 10))
-                                    .foregroundStyle(selected ? Color.white : Palette.muted.opacity(0.45))
-                                    .overlay(alignment: .topTrailing) {
-                                        if selected { UnreadBadge(count: client.currentChannelUnread).offset(x: 5, y: -5) }
-                                    }
-                            }.disabled(!selected).accessibilityLabel(L10n.format("channel_chat_open", channel.name))
-                        }.padding(10).padding(.leading, 4)
-                            .background(selected ? Palette.selected : Palette.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? Palette.accent : Palette.border, lineWidth: selected ? 2 : 1))
+                        ChannelCard(channel: channel, members: client.state.clients.filter { $0.channel == channel.id },
+                                    selected: client.currentChannel == channel.id, unread: client.channelUnread(channel)) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            showChannel(channel)
+                        } chatDestination: {
+                            ChannelChatView(client: client, channel: channel)
+                        }
                             .padding(.leading, CGFloat(min(entry.depth, 4)) * 10)
                     }
                 }
@@ -2198,7 +2222,7 @@ struct HomeView: View {
             VStack(spacing: 5) {
                 AppIcon(name: icon, size: 22)
                     .overlay(alignment: .topTrailing) {
-                        UnreadBadge(count: index == 0 ? client.currentChannelUnread : index == 1 ? client.privateUnreadTotal : 0)
+                        UnreadBadge(count: index == 0 ? client.channelUnreadTotal : index == 1 ? client.privateUnreadTotal : 0)
                             .offset(x: 8, y: -7)
                     }
                 Text(title).font(.system(size: 12, weight: .bold))
@@ -3049,6 +3073,7 @@ struct ChatView: View {
     @State private var text = ""
     @State private var chatToken = UUID()
     @State private var openedServer: String?
+    @State private var openedConnection: String?
     @State private var serverMessageRequests: Set<String> = []
     @State private var showServerPermissionAlert = false
     @Environment(\.dismiss) private var dismiss
@@ -3057,7 +3082,7 @@ struct ChatView: View {
     private var available: Bool {
         guard client.connected else { return false }
         if let serverChat { return client.state.serverChatTarget == serverChat }
-        if let channel { return client.currentChannel == channel.id }
+        if channel != nil { return client.state.currentChannelConversation == conversation }
         if let uid = member?.uid { return client.state.clients.contains { $0.uid == uid } }
         return false
     }
@@ -3123,21 +3148,22 @@ struct ChatView: View {
             if showsSenderName && !available { dismiss(); return }
             guard available, let server = client.state.serverId else { return }
             openedServer = server
-            client.setChatVisible(server: server, conversation: conversation, token: chatToken, visible: true, connectionId: serverChat?.connectionId)
+            openedConnection = serverChat?.connectionId ?? (channel == nil ? nil : client.state.connectionId)
+            client.setChatVisible(server: server, conversation: conversation, token: chatToken, visible: true, connectionId: openedConnection)
         }
         .onDisappear {
             serverMessageRequests.removeAll()
             showServerPermissionAlert = false
             if let openedServer {
-                client.setChatVisible(server: openedServer, conversation: conversation, token: chatToken, visible: false, connectionId: serverChat?.connectionId)
+                client.setChatVisible(server: openedServer, conversation: conversation, token: chatToken, visible: false, connectionId: openedConnection)
             }
         }
         .onChange(of: client.connected) { connected in if !connected { dismiss() } }
         .onChange(of: client.state.serverChatTarget) { target in
             if let serverChat, target != serverChat { dismiss() }
         }
-        .onChange(of: client.currentChannel) { current in
-            if let channel, current != channel.id { dismiss() }
+        .onChange(of: available) { available in
+            if channel != nil && !available { dismiss() }
         }
     }
     private var currentMember: Member? {

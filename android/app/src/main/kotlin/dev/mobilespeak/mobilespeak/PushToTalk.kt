@@ -93,7 +93,7 @@ internal fun PushToTalkButton(
     val shade by animateFloatAsState(if (pressed) .18f else 0f,
         tween(if (pressed) 80 else 200), label = "Push to talk feedback")
     val background = if (!enabled) Color(0xFF424448) else if (ui.speech.transmitting) Palette.green else Palette.accent
-    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).clip(RoundedCornerShape(14.dp)).background(background)
+    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(RoundedCornerShape(14.dp)).background(background)
         .drawWithContent { drawContent(); if (shade > 0f) drawRect(Color.White.copy(alpha = shade)) }
         .testTag("push-to-talk")
         .clearAndSetSemantics {

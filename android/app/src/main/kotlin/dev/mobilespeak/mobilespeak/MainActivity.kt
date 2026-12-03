@@ -335,13 +335,13 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         }
     }
 
-    val currentChannel = ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }?.channel
-    LaunchedEffect(ui.snapshot.status, ui.snapshot.serverChatTarget, currentChannel) {
+    val currentChannelConversation = ui.snapshot.currentChannelConversation
+    LaunchedEffect(ui.snapshot.status, ui.snapshot.serverChatTarget, currentChannelConversation) {
         if (ui.snapshot.status != "connected") {
             drawerExpanded = false
             selectedChannel = null
             closeChat()
-        } else if (chat?.channel?.let { it.id != currentChannel } == true ||
+        } else if (chat?.conversation?.let { it.startsWith("channel:") && it != currentChannelConversation } == true ||
             chat?.serverChat?.let { it != ui.snapshot.serverChatTarget } == true) {
             closeChat()
         }
@@ -396,7 +396,8 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 active = page.key == "home" && !navigation.isRunning && !settingsModal &&
                                     editingBookmark == null && !showNewBookmark && deletingBookmark == null && selectedChannel == null)
                             Row(Modifier.padding(top = 10.dp, bottom = 8.dp)) {
-                                NavigationItem(stringResource(R.string.tab_channels), UiIcons.Number, tab == 0, ui.unread.channelCount) { tab = 0 }
+                                NavigationItem(stringResource(R.string.tab_channels), UiIcons.Number, tab == 0,
+                                    minOf(ui.unread.channelUnreadTotal(ui.snapshot), 100L).toInt()) { tab = 0 }
                                 NavigationItem(stringResource(R.string.tab_members), UiIcons.People, tab == 1, ui.unread.privateCounts.values.sum()) { tab = 1 }
                                 NavigationItem(stringResource(R.string.tab_settings), UiIcons.Gear, tab == 2, 0) { tab = 2 }
                             }
@@ -444,12 +445,10 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     }
                 }
             }
-            if (target.key == "home") {
-                // Draw in Home's window so removing the dialog cannot expose a bright frame.
+            if (target.key == "home" && page.chat != null) {
+                // Carry the dialog's dimming onto the outgoing Home during the chat transition.
                 Canvas(Modifier.matchParentSize()) {
-                    val alpha = if (page.chat != null) outgoingChannelScrimAlpha
-                        else if (channelSheet != null) channelScrimAlpha.value else null
-                    if (alpha != null) drawRect(ChannelDetailScrim, alpha = alpha.coerceIn(0f, 1f))
+                    outgoingChannelScrimAlpha?.let { drawRect(ChannelDetailScrim, alpha = it.coerceIn(0f, 1f)) }
                 }
             }
         }
@@ -498,7 +497,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }
             },
             sheetState = channelSheet,
-            scrimColor = Color.Transparent,
         )
     }
 }
@@ -795,22 +793,37 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
                 Text(text, card.padding(10.dp).padding(start = 4.dp).heightIn(min = 48.dp), fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                     textAlign = when { marker.startsWith("[c") -> TextAlign.Center; marker.startsWith("[r") -> TextAlign.End; else -> TextAlign.Start })
             } else {
-                Row(card.border(if (selected) 2.dp else 1.dp, if (selected) Palette.accent else Palette.border, shape).padding(10.dp).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f).clickable(interactionSource = null, indication = RowPressFeedback) {
+                val unread = ui.unread.channelUnread(ui.snapshot, channel, selected)
+                val unreadLabel = if (unread > 0) stringResource(R.string.server_chat_unread, unread) else null
+                val showsChat = selected || unread > 0
+                Box(card.border(if (selected) 2.dp else 1.dp, if (selected) Palette.accent else Palette.border, shape).padding(10.dp).padding(start = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = RowPressFeedback) {
                         haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                         onSelect(channel)
+                    }.semantics {
+                        if (!selected && unreadLabel != null) stateDescription = unreadLabel
                     }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(end = if (showsChat) 56.dp else 0.dp).heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                             ChannelIcon(channel)
                             Text(channel.name, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         ChannelMemberPreview(members, Modifier.padding(start = 30.dp))
                     }
-                    Box(Modifier.size(48.dp).clickable(interactionSource = null, indication = ToolbarPressFeedback, enabled = selected) { onChat(channel) }) {
-                        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(Palette.bottom), contentAlignment = Alignment.Center) {
-                            Icon(UiIcons.Chat, stringResource(R.string.channel_chat_open, channel.name), Modifier.size(28.dp), tint = if (selected) Color.White else Palette.muted.copy(alpha = .45f))
+                    if (showsChat) {
+                        val chatAction = if (selected) Modifier.clickable(interactionSource = null, indication = ToolbarPressFeedback) {
+                            onChat(channel)
+                        }.semantics {
+                            if (unreadLabel != null) stateDescription = unreadLabel
+                        } else Modifier
+                        Box(Modifier.align(Alignment.TopEnd).size(48.dp).then(chatAction)) {
+                            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(Palette.bottom), contentAlignment = Alignment.Center) {
+                                Icon(UiIcons.Chat, if (selected) stringResource(R.string.channel_chat_open, channel.name) else null,
+                                    Modifier.size(28.dp), tint = if (selected) Color.White else Palette.muted.copy(alpha = .45f))
+                            }
+                            UnreadBadge(minOf(unread, 100L).toInt(), Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp)
+                                .clearAndSetSemantics {})
                         }
-                        if (selected) UnreadBadge(ui.unread.channelCount, Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp))
                     }
                 }
             }
@@ -831,7 +844,6 @@ internal fun ChannelDialog(
     onDismiss: () -> Unit,
     onPrivateChat: (Member, ServerChatTarget) -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    scrimColor: Color = ChannelDetailScrim,
 ) {
     var passwordPrompt by remember(channel.id) { mutableStateOf(false) }
     var password by remember(channel.id) { mutableStateOf("") }
@@ -864,15 +876,24 @@ internal fun ChannelDialog(
         if (ui.snapshot.channels.none { it.id == channel.id }) onDismiss()
     }
     val canDismiss = deleteRequest == null
+    val navigationButtonInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElement else WindowInsets.navigationBars
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Palette.background, contentColor = Palette.text,
-        modifier = Modifier.padding(horizontal = 8.dp).padding(bottom = 8.dp),
-        shape = RoundedCornerShape(40.dp), dragHandle = null, scrimColor = scrimColor,
+        // Keep system buttons outside the card. Material's content insets keep controls above the gesture handle.
+        modifier = Modifier.windowInsetsPadding(navigationButtonInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+        shape = RoundedCornerShape(40.dp), dragHandle = null, scrimColor = ChannelDetailScrim,
         sheetGesturesEnabled = canDismiss,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismiss, shouldDismissOnClickOutside = canDismiss)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val listMaximum = (maxHeight * .78f - 172.dp).coerceAtLeast(52.dp)
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            val contentPadding = 20.dp
+            val spacing = 16.dp
+            val headerMinimum = 44.dp
+            val listMinimum = 52.dp
+            val joinMinimum = 68.dp
+            val minimumSheetHeight = headerMinimum + listMinimum + joinMinimum + (contentPadding + spacing) * 2
+            val sheetMaximum = (maxHeight * .78f).coerceAtLeast(minimumSheetHeight)
+            Column(Modifier.heightIn(max = sheetMaximum).padding(contentPadding), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                Row(Modifier.heightIn(min = headerMinimum), verticalAlignment = Alignment.CenterVertically) {
                     ChannelIcon(current, 28)
                     Spacer(Modifier.width(8.dp))
                     Text(current.name, Modifier.weight(1f), fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -913,7 +934,8 @@ internal fun ChannelDialog(
                         TextButton(interactionSource = source, modifier = feedback, onClick = onDismiss, enabled = deleteRequest == null) { Text(stringResource(R.string.action_close), fontSize = 17.sp, lineHeight = 20.sp) }
                     }
                 }
-                Column(Modifier.fillMaxWidth().heightIn(min = 52.dp, max = listMaximum).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                // Reserve the measured header and button heights before sizing the scrolling area.
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = listMinimum).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     current.description?.takeIf { it.isNotBlank() }?.let { description ->
                         Text(description, modifier = Modifier.fillMaxWidth(), fontSize = 15.sp, lineHeight = 20.sp, color = Palette.muted)
                     }
@@ -932,7 +954,7 @@ internal fun ChannelDialog(
                     if (current.password) passwordPrompt = true
                     else { ClientSession.join(current, ""); onDismiss() }
                 }, enabled = ui.snapshot.status == "connected" && ownChannel != current.id && deleteRequest == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = joinMinimum), shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.accent, contentColor = Palette.text, disabledContainerColor = Color(0xFF050608), disabledContentColor = Palette.card)) {
                     Text(stringResource(R.string.channel_join), fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -1464,7 +1486,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
     val showsSenderName = target.channel != null || target.serverChat != null
     val available = ui.snapshot.status == "connected" && when {
         target.serverChat != null -> target.serverChat == ui.snapshot.serverChatTarget
-        target.channel != null -> ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }?.channel == target.channel.id
+        target.channel != null -> ui.snapshot.currentChannelConversation == target.conversation
         else -> target.member?.uid?.let { uid -> ui.snapshot.clients.any { it.uid == uid } } == true
     }
     val valid = active && available && input.trim().isNotEmpty() && input.toByteArray().size <= 8192
@@ -1485,10 +1507,11 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         confirmButton = { TextButton(onClick = { showServerPermissionAlert = false }) { Text(stringResource(R.string.action_close)) } },
         containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text,
     )
-    val visibleServer = if (active && (target.serverChat == null || available)) ui.snapshot.serverId else null
-    DisposableEffect(target, visibleServer) {
-        if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, true, target.serverChat?.connectionId)
-        onDispose { if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, false, target.serverChat?.connectionId) }
+    val visibleServer = if (active && (available || (target.channel == null && target.serverChat == null))) ui.snapshot.serverId else null
+    val visibleConnection = target.serverChat?.connectionId ?: ui.snapshot.connectionId.takeIf { target.channel != null }
+    DisposableEffect(target, visibleServer, visibleConnection) {
+        if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, true, visibleConnection)
+        onDispose { if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, false, visibleConnection) }
     }
     val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(messages.size, keyboardHeight) {

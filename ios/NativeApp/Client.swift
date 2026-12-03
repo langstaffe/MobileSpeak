@@ -120,6 +120,10 @@ struct Snapshot: Decodable, Equatable {
         guard status == "connected", let serverId, let connectionId else { return nil }
         return ServerChatTarget(serverId: serverId, connectionId: connectionId)
     }
+    var currentChannelConversation: String? {
+        guard let channelId = clients.first(where: { $0.id == ownClient })?.channel else { return nil }
+        return channels.first(where: { $0.id == channelId })?.conversation
+    }
     func onlineMember(uid: String?) -> Member? {
         guard status == "connected", let uid, !uid.isEmpty else { return nil }
         return clients.first { $0.uid == uid }
@@ -211,10 +215,17 @@ struct UnreadSnapshot: Decodable, Equatable {
     var serverCount: Int { serverCountValue ?? 0 }
     var channel: String?
     var channelCount = 0
+    var channelCounts: [String: Int]?
     var privateCounts: [String: Int] = [:]
 
+    var countsByChannel: [String: Int] {
+        if let channelCounts { return channelCounts }
+        if let channel, channelCount > 0 { return [channel: channelCount] }
+        return [:]
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case serverId, channel, channelCount, privateCounts
+        case serverId, channel, channelCount, channelCounts, privateCounts
         case serverCountValue = "serverCount"
     }
 }
@@ -493,11 +504,14 @@ private func coreChanged(_ context: Int) {
         guard connected, unread.serverId == state.serverId else { return 0 }
         return unread.serverCount
     }
-    var currentChannelUnread: Int {
-        guard connected, unread.serverId == state.serverId,
-              let channel = state.channels.first(where: { $0.id == currentChannel }),
-              unread.channel == channel.conversation else { return 0 }
-        return unread.channelCount
+    func channelUnread(_ channel: Channel) -> Int {
+        guard connected, let server = state.serverId, server == unread.serverId else { return 0 }
+        if unread.channelCounts == nil && channel.id != currentChannel { return 0 }
+        return unread.countsByChannel[channel.conversation] ?? 0
+    }
+    var channelUnreadTotal: Int {
+        guard let server = unread.serverId, state.status == "reconnecting" || (connected && server == state.serverId) else { return 0 }
+        return unread.countsByChannel.values.reduce(0, +)
     }
     func privateUnread(_ member: Member) -> Int {
         guard connected, unread.serverId == state.serverId, let uid = member.uid else { return 0 }
@@ -939,7 +953,7 @@ private func coreChanged(_ context: Int) {
     @discardableResult func sendChannelMessage(_ text: String, channel: Channel) -> Bool {
         do {
             try send(["type": "send_channel_message", "request_id": UUID().uuidString,
-                      "channel": channel.id, "message": text])
+                      "channel": channel.id, "conversation": channel.conversation, "message": text])
             return true
         } catch { self.error = localized(error, for: .error); return false }
     }

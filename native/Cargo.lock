@@ -1301,6 +1301,7 @@ dependencies = [
  "tsclientlib",
  "tsproto",
  "tsproto-packets",
+ "uuid",
 ]
 
 [[package]]

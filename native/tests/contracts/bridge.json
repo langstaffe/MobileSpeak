@@ -60,6 +60,7 @@
     "unread": {
       "channel": null,
       "channelCount": 0,
+      "channelCounts": {},
       "privateCounts": {},
       "serverCount": 0,
       "serverId": null
@@ -91,7 +92,7 @@
     "chats": [
       {
         "avatarPath": null,
-        "conversation": "channel:id:1",
+        "conversation": "channel:unverified:00000000-0000-4000-8000-000000000001",
         "error": null,
         "id": "fixture-message",
         "kind": "channel",
@@ -100,7 +101,7 @@
         "senderName": "Speaker",
         "senderUid": "uid",
         "status": "sent",
-        "targetId": "id:1",
+        "targetId": "unverified:00000000-0000-4000-8000-000000000001",
         "targetName": "Lobby",
         "text": "contract",
         "timestamp": 1
@@ -181,7 +182,7 @@
           "icon": null,
           "iconPath": null,
           "id": 1,
-          "key": "id:1",
+          "key": "unverified:00000000-0000-4000-8000-000000000001",
           "maxClients": {
             "mode": "limited",
             "value": 0
@@ -197,7 +198,7 @@
           "icon": null,
           "iconPath": null,
           "id": 2,
-          "key": "id:2",
+          "key": "fixture-channel-guid",
           "name": "Legacy",
           "order": 1,
           "parent": 0,
@@ -220,8 +221,12 @@
       "transmitting": false
     },
     "unread": {
-      "channel": null,
-      "channelCount": 0,
+      "channel": "channel:unverified:00000000-0000-4000-8000-000000000001",
+      "channelCount": 3,
+      "channelCounts": {
+        "channel:fixture-channel-guid": 2,
+        "channel:unverified:00000000-0000-4000-8000-000000000001": 3
+      },
       "privateCounts": {},
       "serverCount": 3,
       "serverId": "fixture-server"
@@ -278,6 +283,7 @@
     "unread": {
       "channel": null,
       "channelCount": 0,
+      "channelCounts": {},
       "privateCounts": {},
       "serverCount": 0,
       "serverId": null
@@ -340,6 +346,7 @@
     "unread": {
       "channel": null,
       "channelCount": 0,
+      "channelCounts": {},
       "privateCounts": {},
       "serverCount": 0,
       "serverId": null

@@ -139,6 +139,7 @@ pub enum Command {
     SendChannelMessage {
         request_id: String,
         channel: u64,
+        conversation: String,
         message: String,
     },
     SendPrivateMessage {
@@ -324,8 +325,12 @@ impl Command {
             Self::SendChannelMessage {
                 request_id,
                 channel,
+                conversation,
                 message,
-            } if *channel == 0 || !valid_message(request_id, message) => Err("Invalid message"),
+            } if *channel == 0
+                || conversation.len() > 512
+                || !conversation.strip_prefix("channel:").is_some_and(|key| !key.is_empty())
+                || !valid_message(request_id, message) => Err("Invalid message"),
             Self::SendPrivateMessage {
                 request_id,
                 client,
@@ -474,11 +479,39 @@ impl ChatStore {
 }
 
 #[derive(Default)]
+struct ChannelKeys {
+    temporary: HashMap<ChannelId, String>,
+}
+impl ChannelKeys {
+    fn key<'a>(&'a mut self, channel: &'a tsclientlib::data::Channel) -> &'a str {
+        // Keep an assigned key for the lifetime of this channel in the live connection.
+        // A numeric ID alone cannot identify it in the next connection's channel list.
+        if let Some(guid) = Self::guid(channel) {
+            return self.temporary.get(&channel.id).map_or(guid, String::as_str);
+        }
+        self.temporary.entry(channel.id).or_insert_with(Self::temporary_key)
+    }
+    fn conversation(&mut self, channel: &tsclientlib::data::Channel) -> String {
+        format!("channel:{}", self.key(channel))
+    }
+    fn remove(&mut self, channel: &tsclientlib::data::Channel) -> Option<String> {
+        let key = self.temporary.remove(&channel.id);
+        key.as_deref().or_else(|| Self::guid(channel)).map(|key| format!("channel:{key}"))
+    }
+    fn guid(channel: &tsclientlib::data::Channel) -> Option<&str> {
+        channel.guid.as_deref().filter(|guid| !guid.is_empty())
+    }
+    fn temporary_key() -> String {
+        format!("unverified:{}", uuid::Uuid::new_v4())
+    }
+}
+
+#[derive(Default)]
 struct UnreadState {
     server: Option<String>,
     server_count: u32,
     channel: Option<String>,
-    channel_count: u32,
+    channel_counts: HashMap<String, u32>,
     private_counts: HashMap<String, u32>,
     visible: Option<(String, String)>,
     app_active: bool,
@@ -494,7 +527,7 @@ impl UnreadState {
             self.private_counts.clear();
             self.visible = None;
             self.channel = None;
-            self.channel_count = 0;
+            self.channel_counts.clear();
         }
         if self.channel != channel {
             if self
@@ -505,8 +538,20 @@ impl UnreadState {
                 self.visible = None;
             }
             self.channel = channel;
-            self.channel_count = 0;
         }
+    }
+    fn reconnecting(&mut self) {
+        self.channel = None;
+        self.visible = None;
+    }
+    fn retain_channels(&mut self, channels: impl Iterator<Item = String>) {
+        if !self.channel_counts.is_empty() {
+            let channels: HashSet<_> = channels.collect();
+            self.channel_counts.retain(|conversation, _| channels.contains(conversation));
+        }
+    }
+    fn channel_count(&self) -> u32 {
+        self.channel.as_ref().and_then(|channel| self.channel_counts.get(channel)).copied().unwrap_or_default()
     }
     fn is_server_chat(&self, conversation: &str) -> bool {
         conversation.strip_prefix("server:").is_some_and(|id| self.server.as_deref() == Some(id))
@@ -533,19 +578,17 @@ impl UnreadState {
         if !self.should_notify(message) { return; }
         match message.kind {
             ChatKind::Server => self.server_count = self.server_count.saturating_add(1),
-            ChatKind::Channel if self.channel.as_deref() == Some(message.conversation.as_str()) => {
-                self.channel_count = self.channel_count.saturating_add(1);
+            ChatKind::Channel => {
+                let count = self.channel_counts.entry(message.conversation.clone()).or_default();
+                *count = count.saturating_add(1);
             }
-            ChatKind::Private
-                if message.conversation == format!("client:{}", message.target_id) =>
-            {
+            ChatKind::Private => {
                 let count = self
                     .private_counts
                     .entry(message.target_id.clone())
                     .or_default();
                 *count = count.saturating_add(1);
             }
-            _ => {}
         }
     }
     fn set_visible(&mut self, server: &str, conversation: &str, token: &str, visible: bool) {
@@ -586,13 +629,13 @@ impl UnreadState {
         if self.is_server_chat(conversation) {
             self.server_count = 0;
         } else if self.channel.as_deref() == Some(conversation.as_str()) {
-            self.channel_count = 0;
+            self.channel_counts.remove(conversation);
         } else if let Some(uid) = conversation.strip_prefix("client:") {
             self.private_counts.remove(uid);
         }
     }
     fn snapshot(&self) -> Value {
-        json!({"serverId":self.server,"serverCount":self.server_count,"channel":self.channel,"channelCount":self.channel_count,"privateCounts":self.private_counts})
+        json!({"serverId":self.server,"serverCount":self.server_count,"channel":self.channel,"channelCount":self.channel_count(),"channelCounts":self.channel_counts,"privateCounts":self.private_counts})
     }
 }
 
@@ -724,17 +767,10 @@ fn server_id(con: &Connection) -> Option<String> {
         .ok()
         .map(|state| state.server.public_key.get_uid())
 }
-fn current_channel_conversation(con: &Connection) -> Option<String> {
+fn current_channel(con: &Connection) -> Option<&tsclientlib::data::Channel> {
     let state = con.get_state().ok()?;
     let me = state.clients.get(&state.own_client)?;
-    let channel = state.channels.get(&me.channel)?;
-    Some(format!("channel:{}", channel_key(channel)))
-}
-fn channel_key(channel: &tsclientlib::data::Channel) -> String {
-    channel
-        .guid
-        .clone()
-        .unwrap_or_else(|| format!("id:{}", channel.id.0))
+    state.channels.get(&me.channel)
 }
 fn avatar_path(root: &Path, server: &str, uid: &str, hash: &str) -> PathBuf {
     root.join("media")
@@ -877,6 +913,7 @@ fn snapshot(
     sending: bool,
     storage: Option<&Path>,
     receive: &receive_audio::Session,
+    channel_keys: &mut ChannelKeys,
 ) {
     let Ok(state) = con.get_state() else { return };
     // initserver arrives before our client and channel lists. Keep connecting
@@ -906,7 +943,7 @@ fn snapshot(
                 "maxClients":channel.max_clients.and_then(channel_edit::limit),
                 "canEdit":channel.permission_hints.map(|hints| hints.contains(tsclientlib::ChannelPermissionHint::MODIFY)),
                 "canDelete":channel.permission_hints.map(|hints| hints.contains(tsclientlib::ChannelPermissionHint::DELETE)),
-                "key":channel_key(channel),"icon":icon,"iconPath":icon_path
+                "key":channel_keys.key(channel),"icon":icon,"iconPath":icon_path
             })
         })
         .collect();
@@ -1181,11 +1218,26 @@ fn server_message_context(
     Ok(())
 }
 
+fn channel_chat_target(
+    state: &tsclientlib::data::Connection,
+    channel_keys: &mut ChannelKeys,
+    id: u64,
+    conversation: &str,
+) -> Result<(ChatKind, String, String, String), &'static str> {
+    let channel = state.channels.get(&ChannelId(id)).ok_or("channel_unavailable")?;
+    let key = channel_keys.key(channel);
+    if conversation.strip_prefix("channel:") != Some(key) {
+        return Err("message_wrong_channel");
+    }
+    Ok((ChatKind::Channel, key.to_owned(), channel.name.clone(), conversation.to_owned()))
+}
+
 fn outgoing_message(
     con: &Connection,
+    channel_keys: &mut ChannelKeys,
     request_id: String,
     target: MessageTarget,
-    expected_channel: Option<u64>,
+    expected_channel: Option<(u64, &str)>,
     expected_uid: Option<&str>,
     text: String,
 ) -> Result<ChatMessage, &'static str> {
@@ -1202,21 +1254,11 @@ fn outgoing_message(
     let (kind, target_id, target_name, conversation) = match target {
         MessageTarget::Server => server_chat_target(state),
         MessageTarget::Channel => {
-            let expected = expected_channel.ok_or("channel_unavailable")?;
+            let (expected, conversation) = expected_channel.ok_or("channel_unavailable")?;
             if own.channel.0 != expected {
                 return Err("message_wrong_channel");
             }
-            let channel = state
-                .channels
-                .get(&own.channel)
-                .ok_or("channel_unavailable")?;
-            let key = channel_key(channel);
-            (
-                ChatKind::Channel,
-                key.clone(),
-                channel.name.clone(),
-                format!("channel:{key}"),
-            )
+            channel_chat_target(state, channel_keys, expected, conversation)?
         }
         MessageTarget::Client(client_id) => {
             let client = state.clients.get(&client_id).ok_or("user_offline")?;
@@ -1284,13 +1326,14 @@ fn chat_send_error(kind: ChatKind, error: &tsclientlib::CommandError) -> &'stati
 
 fn rejected_message(
     con: &Connection,
+    channel_keys: &mut ChannelKeys,
     request_id: String,
     target: MessageTarget,
-    expected_channel: Option<u64>,
+    expected_channel: Option<(u64, &str)>,
     expected_uid: Option<&str>,
     text: String,
     error: String,
-) -> ChatMessage {
+) -> Option<ChatMessage> {
     let state = con.get_state().ok();
     let own = state.and_then(|state| state.clients.get(&state.own_client));
     let sender_uid = own
@@ -1299,19 +1342,9 @@ fn rejected_message(
         .unwrap_or_default();
     let (kind, target_id, target_name, conversation) = match target {
         MessageTarget::Channel => {
-            let id = expected_channel.unwrap_or_default();
-            let channel = state.and_then(|state| state.channels.get(&ChannelId(id)));
-            let key = channel
-                .map(channel_key)
-                .unwrap_or_else(|| format!("id:{id}"));
-            (
-                ChatKind::Channel,
-                key.clone(),
-                channel
-                    .map(|channel| channel.name.clone())
-                    .unwrap_or_else(|| format!("#{id}")),
-                format!("channel:{key}"),
-            )
+            // A failure can be stored only when the original destination still exists.
+            let (id, conversation) = expected_channel?;
+            channel_chat_target(state?, channel_keys, id, conversation).ok()?
         }
         MessageTarget::Client(_) => {
             let uid = expected_uid.unwrap_or_default().to_owned();
@@ -1335,7 +1368,7 @@ fn rejected_message(
         }
         _ => unreachable!(),
     };
-    ChatMessage {
+    Some(ChatMessage {
         id: request_id,
         conversation,
         kind,
@@ -1351,9 +1384,9 @@ fn rejected_message(
         timestamp: timestamp(),
         status: ChatStatus::Failed,
         error: Some(error),
-    }
+    })
 }
-fn received_message(event: Event, state: &tsclientlib::data::Connection) -> Option<ChatMessage> {
+fn received_message(event: Event, state: &tsclientlib::data::Connection, channel_keys: &mut ChannelKeys) -> Option<ChatMessage> {
     let Event::Message { target, invoker, message } = event else { return None };
     if invoker.id == state.own_client || matches!(target, MessageTarget::Poke(_)) {
         return None;
@@ -1367,7 +1400,7 @@ fn received_message(event: Event, state: &tsclientlib::data::Connection) -> Opti
         MessageTarget::Server => server_chat_target(state),
         MessageTarget::Channel => {
             let channel = state.channels.get(&state.clients.get(&state.own_client)?.channel)?;
-            let key = channel_key(channel);
+            let key = channel_keys.key(channel).to_owned();
             (ChatKind::Channel, key.clone(), channel.name.clone(), format!("channel:{key}"))
         }
         MessageTarget::Client(_) if !sender_uid.is_empty() => (
@@ -1494,17 +1527,18 @@ async fn session(
     let connection_started = Instant::now();
     playback.stop_sound();
     diagnostic!("Connection startup phase=worker_begin");
-    {
-        let mut output = out.lock().unwrap();
-        output.connection_id = connection_id.clone();
-        output.status("connecting");
-    }
-    let mut chats = chat_worker.session();
     let mut unread = UnreadState {
         app_active: *app_active,
         ..Default::default()
     };
-    out.lock().unwrap().set_unread(unread.snapshot());
+    let mut channel_keys = ChannelKeys::default();
+    {
+        let mut output = out.lock().unwrap();
+        output.connection_id = connection_id.clone();
+        output.set_unread(unread.snapshot());
+        output.status("connecting");
+    }
+    let mut chats = chat_worker.session();
     while pcm.try_recv().is_ok() {}
     let identity = match identity {
         Some(value) => serde_json::from_value::<Identity>(value)?,
@@ -1582,7 +1616,7 @@ async fn session(
         if speech.available(available) && speech.mode == speech::Mode::PushToTalk {
             flush_capture(processor, capture_epoch);
             let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
-            snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+            snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
         }
         speech.publish(voice.speaking(), out);
         let voice_deadline = voice.deadline();
@@ -1626,7 +1660,7 @@ async fn session(
             } => {
                 let speaking = voice.speaking();
                 let result = voice.expire(Instant::now(), |codec, data| send_voice(&mut con, codec, data));
-                if speaking != voice.speaking() { snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive); }
+                if speaking != voice.speaking() { snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys); }
                 result?;
             },
             Ok(_) = refill.recv(&mut refill_byte) => {
@@ -1636,7 +1670,7 @@ async fn session(
                     playback_revision = revision;
                     last_refill = Instant::now();
                     audio.reset(); receive_traces.clear(); playback.clear();
-                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
                 }
                 if subscribed && !output_muted && playback.is_active() {
                     let started = Instant::now();
@@ -1657,7 +1691,7 @@ async fn session(
                                 trace.reordered_or_duplicate, trace.rejected);
                         }
                     }
-                    if !ended.is_empty() { snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive); }
+                    if !ended.is_empty() { snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys); }
                 }
             },
             _ = &mut deadline, if first_connection => return Err("Connection timed out after 30 seconds".into()),
@@ -1674,6 +1708,11 @@ async fn session(
                     #[cfg(feature = "network-diagnostics")]
                     if network_trace.is_none() { network_trace = network_diagnostics::Diagnostics::attach(&mut con); }
                     for event in &events {
+                        if let Event::PropertyRemoved { old: tsclientlib::events::PropertyValue::Channel(channel), .. } = event {
+                            if let Some(conversation) = channel_keys.remove(channel) {
+                                unread.channel_counts.remove(&conversation);
+                            }
+                        }
                         if let Event::PropertyAdded { id: tsclientlib::events::PropertyId::Channel(id), invoker: Some(invoker), .. } = event {
                             for operation in operations.values_mut() {
                                 if let PendingOperation::Channel(pending) = operation {
@@ -1720,7 +1759,7 @@ async fn session(
                         operations.insert(handle, PendingOperation::Other("channel_subscribe_failed"));
                         subscribed = true;
                     }
-                    let initial_connection = first_connection && current_channel_conversation(&con).is_some();
+                    let initial_connection = first_connection && current_channel(&con).is_some();
                     if initial_connection {
                         diagnostic!("Connection startup phase=protocol_ready total_ms={}", connection_started.elapsed().as_millis());
                         first_connection = false;
@@ -1732,15 +1771,18 @@ async fn session(
                         network = network_quality::History::new(Instant::now());
                         out.lock().unwrap().network_quality = None;
                         current_server = connected_server;
+                        channel_keys = ChannelKeys::default();
                         chats.select(storage.clone(), current_server.clone());
                     }
-                    unread.sync(current_server.clone(), current_channel_conversation(&con));
+                    unread.sync(current_server.clone(), current_channel(&con).map(|channel| channel_keys.conversation(channel)));
                     let mut received = Vec::new();
                     if let Ok(state) = con.get_state() {
                         let cues = sound_events.book(&events, state.own_client, |id| state.clients.get(&id).map(|client| client.channel));
                         for (event, cue) in events.into_iter().zip(cues) {
                             if !output_muted { if let Some(cue) = cue { playback.play_sound(cue); } }
-                            if let Some(message) = received_message(event, state) {
+                            // Book events are drained in protocol order. Channel text has no explicit
+                            // channel ID, so resolve it against our membership at this event.
+                            if let Some(message) = received_message(event, state, &mut channel_keys) {
                                 if !output_muted && unread.should_notify(&message) { playback.play_sound(sounds::Sound::Message); }
                                 unread.record(&message);
                                 received.push(message);
@@ -1749,7 +1791,7 @@ async fn session(
                     }
                     if !received.is_empty() { chats.add(received); }
                     out.lock().unwrap().set_unread(unread.snapshot());
-                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
                     if initial_connection {
                         diagnostic!("Connection startup phase=snapshot_published total_ms={}", connection_started.elapsed().as_millis());
                     }
@@ -1774,7 +1816,7 @@ async fn session(
                         tsclientlib::AudioEvent::CanReceiveAudio(false) => { audio.reset(); receive_traces.clear(); playback.clear(); playback.request(); },
                         _ => {},
                     }
-                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
                 },
                 Some(Ok(StreamItem::Audio(packet))) => {
                     if !output_muted && playback.is_active() {
@@ -1795,7 +1837,7 @@ async fn session(
                                     diagnostic!("Playback receive_start at_ms={} client={} sequence={}", audio_trace_start.elapsed().as_millis(), from.0, sequence);
                                 }
                                 if let Some(trace) = receive_traces.get_mut(&from) { trace.received(sequence, end_marker, now); }
-                                if started.is_some() { snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive); }
+                                if started.is_some() { snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys); }
                             },
                             Err(error) => {
                                 rejected_packets += 1; last_packet_error = error.to_string();
@@ -1860,6 +1902,10 @@ async fn session(
                 Some(Ok(StreamItem::MessageEvent(msg))) => {
                     if let Ok(state) = con.get_state() {
                         use tsclientlib::InMessage;
+                        if matches!(&msg, InMessage::ChannelListFinished(_)) {
+                            unread.retain_channels(state.channels.values().map(|channel| channel_keys.conversation(channel)));
+                            out.lock().unwrap().set_unread(unread.snapshot());
+                        }
                         let own = state.own_client;
                         let detail = match &msg {
                             InMessage::ClientMoved(parts) => parts.iter().find(|p| p.client_id == own && p.reason == tsclientlib::Reason::KickChannel)
@@ -1907,7 +1953,7 @@ async fn session(
                 Some(Ok(StreamItem::NetworkStatsUpdated)) => {
                     #[cfg(feature = "network-diagnostics")]
                     if let Some(trace) = &network_trace { trace.snapshot(&con); }
-                    let stats = if current_channel_conversation(&con).is_some() { con.get_network_stats().ok() } else { None };
+                    let stats = if current_channel(&con).is_some() { con.get_network_stats().ok() } else { None };
                     let quality = network.update(stats, Instant::now());
                     out.lock().unwrap().set_network_quality(quality);
                 },
@@ -1925,7 +1971,8 @@ async fn session(
                     avatar.observe(avatar_store, out);
                     chats.fail_pending("message_unconfirmed_after_reconnect");
                     operations.clear();
-                    unread.visible = None;
+                    unread.reconnecting();
+                    channel_keys = ChannelKeys::default();
                     if avatar.disconnected() {
                         out.lock().unwrap().event(json!({"type":"avatar_sync","status":"idle","detail":null}));
                     }
@@ -1936,7 +1983,9 @@ async fn session(
                     invalidate_capture(processor, capture_epoch, speech); let _ = voice.interrupt(|_, _| Ok(()));
                     voice_channel = None;
                     while pcm.try_recv().is_ok() {}
-                    out.lock().unwrap().status("reconnecting");
+                    let mut output = out.lock().unwrap();
+                    output.set_unread(unread.snapshot());
+                    output.status("reconnecting");
                 },
                 Some(Err(error)) => return Err(error.into()),
                 None => {
@@ -1950,7 +1999,7 @@ async fn session(
             Some(completion) = media_rx.recv() => {
                 if downloads.complete(completion) {
                     chats.refresh();
-                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
 
                 }
                 schedule_media(&mut con, storage.as_deref(), downloads);
@@ -2000,7 +2049,12 @@ async fn session(
                     for handle in downloads.cancel() { con.cancel_filetransfer(handle); }
                     avatar.disconnected();
                     invalidate_capture(processor, capture_epoch, speech); let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
-                    playback.clear(); out.lock().unwrap().status("disconnected");
+                    playback.clear();
+                    {
+                        let mut output = out.lock().unwrap();
+                        output.set_unread(UnreadState::default().snapshot());
+                        output.status("disconnected");
+                    }
                     // Only an established connection can send clientdisconnect.
                     // Drop pending handshakes; stop draining on errors so a failed
                     // handshake's completed future is never polled again.
@@ -2024,7 +2078,7 @@ async fn session(
                 },
                 Some(Command::SetChatVisible { server, connection_id: expected_connection, conversation, token, visible }) => {
                     if expected_connection.is_some() && expected_connection != connection_id { continue; }
-                    if visible && conversation.starts_with("server:") && current_channel_conversation(&con).is_none() {
+                    if visible && conversation.starts_with("server:") && current_channel(&con).is_none() {
                         continue;
                     }
                     unread.set_visible(&server, &conversation, &token, visible);
@@ -2038,7 +2092,7 @@ async fn session(
                     if !active && speech.mode == speech::Mode::PushToTalk {
                         invalidate_capture(processor, capture_epoch, speech);
                         let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
-                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                     }
                     *app_active = active;
                     if !active { receive_prefs.flush(storage.as_deref(), persist_tx, out, true); }
@@ -2055,7 +2109,7 @@ async fn session(
                     invalidate_capture(processor, capture_epoch, speech); let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
                     while pcm.try_recv().is_ok() {}
                     audio.reset(); receive_traces.clear(); playback.clear(); playback.request();
-                    snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                     let handle = request.send_with_result(&mut con)?;
                     operations.insert(handle, PendingOperation::Join);
                 },
@@ -2066,7 +2120,7 @@ async fn session(
                     if output_muted != output { audio.reset(); receive_traces.clear(); playback.clear(); playback.request(); }
                     input_muted = input; output_muted = output;
                     while pcm.try_recv().is_ok() {}
-                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
                     if subscribed {
                         let update = con.get_state()?.client_update()
                             .set_input_muted(input)
@@ -2083,14 +2137,14 @@ async fn session(
                     speech.capture_ready = false;
                     invalidate_capture(processor, capture_epoch, speech); let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
                     while pcm.try_recv().is_ok() {}
-                    snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                 },
                 Some(Command::SetCaptureReady { ready }) => {
                     speech.capture_ready = ready;
                     if !ready {
                         invalidate_capture(processor, capture_epoch, speech);
                         let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
-                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                     }
                 },
                 Some(Command::SetSpeechMode { mode }) => {
@@ -2098,7 +2152,7 @@ async fn session(
                         speech.set_mode(mode);
                         flush_capture(processor, capture_epoch);
                         let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
-                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                         receive_prefs.flush(storage.as_deref(), persist_tx, out, true);
                     }
                 },
@@ -2106,7 +2160,7 @@ async fn session(
                     if speech.press(pressed, &token) {
                         flush_capture(processor, capture_epoch);
                         let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
-                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                     }
                 },
                 Some(Command::SetReceiveAgc { enabled }) => { receive_prefs.set_agc(enabled, out); },
@@ -2114,60 +2168,51 @@ async fn session(
                     if !subscribed { report_code(out, "connection_recovering", None); continue; }
                     if let Err(code) = receive.set_volume(&server, client, uid.as_deref(), &token, percent, receive_prefs) { report_code(out, code, None); }
                     for (id, queue) in audio.get_mut_queues() { queue.volume = receive.fields(*id).0 as f32 / 100.; }
-                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive);
+                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
                 },
                 Some(Command::SetNoiseSuppression { mode, request_id }) => {
                     if speech.mode == speech::Mode::PushToTalk {
                         invalidate_capture(processor, capture_epoch, speech);
                         let _ = voice.interrupt(|codec, data| send_voice(&mut con, codec, data));
-                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive);
+                        snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                     }
                     processing.request_id=request_id; processing.requested.noise=mode; processing.request(processor,out);
                 },
                 Some(Command::SendServerMessage { request_id, connection_id: expected_connection, server, message }) => {
                     let result = server_message_context(
                         &expected_connection, &server, connection_id.as_deref(), current_server.as_deref(),
-                        subscribed && current_channel_conversation(&con).is_some(),
-                    ).and_then(|()| outgoing_message(&con, request_id, MessageTarget::Server, None, None, message));
+                        subscribed && current_channel(&con).is_some(),
+                    ).and_then(|()| outgoing_message(&con, &mut channel_keys, request_id, MessageTarget::Server, None, None, message));
                     match result {
                         Ok(chat) => submit_chat(&mut con, &chats, &mut operations, MessageTarget::Server, chat),
                         Err(error) => out.lock().unwrap().event(json!({"type":"error","code":error,"connectionId":expected_connection})),
                     }
                 },
-                Some(Command::SendChannelMessage { request_id, channel, message }) => {
+                Some(Command::SendChannelMessage { request_id, channel, conversation, message }) => {
                     let target = MessageTarget::Channel;
-                    match outgoing_message(&con, request_id.clone(), target, Some(channel), None, message.clone()) {
+                    let expected = Some((channel, conversation.as_str()));
+                    match outgoing_message(&con, &mut channel_keys, request_id.clone(), target, expected, None, message.clone()) {
                         Ok(chat) => submit_chat(&mut con, &chats, &mut operations, target, chat),
                         Err(error) => {
-                            chats.add(vec![rejected_message(
-                                &con,
-                                request_id,
-                                target,
-                                Some(channel),
-                                None,
-                                message,
-                                error.to_owned(),
-                            )]);
-
+                            if let Some(chat) = rejected_message(
+                                &con, &mut channel_keys, request_id, target, expected, None, message, error.to_owned(),
+                            ) {
+                                chats.add(vec![chat]);
+                            }
                             report_code(out, error, None);
                         }
                     }
                 },
                 Some(Command::SendPrivateMessage { request_id, client, uid, message }) => {
                     let target = MessageTarget::Client(tsclientlib::ClientId(client));
-                    match outgoing_message(&con, request_id.clone(), target, None, Some(&uid), message.clone()) {
+                    match outgoing_message(&con, &mut channel_keys, request_id.clone(), target, None, Some(&uid), message.clone()) {
                         Ok(chat) => submit_chat(&mut con, &chats, &mut operations, target, chat),
                         Err(error) => {
-                            chats.add(vec![rejected_message(
-                                &con,
-                                request_id,
-                                target,
-                                None,
-                                Some(&uid),
-                                message,
-                                error.to_owned(),
-                            )]);
-
+                            if let Some(chat) = rejected_message(
+                                &con, &mut channel_keys, request_id, target, None, Some(&uid), message, error.to_owned(),
+                            ) {
+                                chats.add(vec![chat]);
+                            }
                             report_code(out, error, None);
                         }
                     }
@@ -2197,7 +2242,7 @@ async fn session(
                             Some(tsclientlib::Codec::OpusMusic)=>CodecType::OpusMusic,
                             _=>{
                                 invalidate_capture(processor, capture_epoch, speech); let _=voice.interrupt(|codec,data|send_voice(&mut con,codec,data));
-                                input_muted=true;snapshot(&con,out,&audio,false,storage.as_deref(), &receive);report_audio_muted(out,"legacy_codec",None);continue
+                                input_muted=true;snapshot(&con,out,&audio,false,storage.as_deref(), &receive, &mut channel_keys);report_audio_muted(out,"legacy_codec",None);continue
                             }
                         };
                         let speaking=voice.speaking();
@@ -2206,13 +2251,13 @@ async fn session(
                         } else {
                             voice.process(frame,codec,Instant::now(),|codec,data|send_voice(&mut con,codec,data))?;
                         }
-                        if speaking!=voice.speaking(){snapshot(&con,out,&audio,voice.speaking(),storage.as_deref(), &receive);}
+                        if speaking!=voice.speaking(){snapshot(&con,out,&audio,voice.speaking(),storage.as_deref(), &receive, &mut channel_keys);}
                     },
                     audio_processing::Event::Gap{epoch}=>{
                         if epoch!=processor.epoch(){continue}
                         invalidate_capture(processor, capture_epoch, speech);
                         let _=voice.interrupt(|codec,data|send_voice(&mut con,codec,data));
-                        snapshot(&con,out,&audio,false,storage.as_deref(), &receive);
+                        snapshot(&con,out,&audio,false,storage.as_deref(), &receive, &mut channel_keys);
                     },
                     event=>{if matches!(event,audio_processing::Event::Applied{..}){voice.switched();}processing.completed(event,out);},
                 }
@@ -2399,13 +2444,13 @@ impl Bridge {
                             speech.capture_ready = false;
                             speech.available(false);
                             speech.publish(false, &worker_output);
-                            worker_output.lock().unwrap().status("disconnected");
+                            {
+                                let mut output = worker_output.lock().unwrap();
+                                output.set_unread(UnreadState::default().snapshot());
+                                output.status("disconnected");
+                            }
                             avatar::offline(&worker_avatar_store, &worker_output).await;
                             chat_worker.clear();
-                            worker_output
-                                .lock()
-                                .unwrap()
-                                .set_unread(UnreadState::default().snapshot());
                         }
                         Command::AvatarChanged => {
                             avatar::offline(&worker_avatar_store, &worker_output).await
@@ -3051,7 +3096,7 @@ mod tests {
         own.own = true;
         assert!(!unread.should_notify(&own));
         unread.record(&own);
-        assert_eq!(unread.channel_count, 1);
+        assert_eq!(unread.channel_count(), 1);
 
         unread.record(&message(ChatKind::Private, "alice"));
         unread.record(&message(ChatKind::Private, "bob"));
@@ -3076,17 +3121,48 @@ mod tests {
         let mut stored = message(ChatKind::Private, "bob");
         stored.status = ChatStatus::Sent;
         assert!(!unread.should_notify(&stored));
-        assert_eq!(unread.channel_count, 0);
+        assert_eq!(unread.channel_count(), 0);
         unread.set_visible("server-a", "channel:a", "stale", false);
         unread.record(&message(ChatKind::Channel, "a"));
-        assert_eq!(unread.channel_count, 0);
+        assert_eq!(unread.channel_count(), 0);
 
         unread.set_visible("server-a", "channel:a", "current", false);
         unread.record(&message(ChatKind::Channel, "a"));
+        unread.record(&message(ChatKind::Channel, "a"));
+        unread.record(&message(ChatKind::Channel, "a"));
         unread.sync(Some("server-a".into()), Some("channel:b".into()));
-        assert_eq!(unread.channel_count, 0);
+        assert_eq!(unread.channel_count(), 0);
+        assert_eq!(unread.channel_counts.get("channel:a"), Some(&3));
+        unread.record(&message(ChatKind::Channel, "a"));
+        unread.record(&message(ChatKind::Channel, "b"));
+        unread.set_visible("server-a", "channel:a", "wrong-channel", true);
+        assert_eq!(unread.channel_counts.get("channel:a"), Some(&3));
         assert_eq!(unread.private_counts.get("bob"), Some(&1));
+
+        unread.set_visible("server-a", "channel:b", "previous-page", true);
+        unread.set_visible("server-a", "channel:b", "previous-page", false);
+        unread.record(&message(ChatKind::Channel, "b"));
+        unread.set_app_active(false);
+        unread.set_visible("server-a", "channel:b", "background-page", true);
+        unread.reconnecting();
+        unread.set_app_active(true);
         unread.sync(None, None);
+        assert_eq!(unread.snapshot()["channel"], Value::Null);
+        assert_eq!(unread.snapshot()["channelCounts"], json!({"channel:a":3,"channel:b":1}));
+        unread.sync(Some("server-a".into()), Some("channel:b".into()));
+        // Only a completed channel list can prune missing channels.
+        assert_eq!(unread.channel_count(), 1);
+        unread.retain_channels(["channel:a".into(), "channel:b".into()].into_iter());
+        unread.sync(Some("server-a".into()), Some("channel:a".into()));
+        assert_eq!(unread.channel_count(), 3);
+        unread.set_app_active(false);
+        unread.set_visible("server-a", "channel:a", "new-page", true);
+        assert_eq!(unread.channel_count(), 3);
+        unread.set_visible("server-a", "channel:a", "stale-page", false);
+        unread.set_app_active(true);
+        assert_eq!(unread.snapshot()["channelCounts"], json!({"channel:b":1}));
+        unread.retain_channels(["channel:a".into()].into_iter());
+        assert!(unread.channel_counts.is_empty());
         assert_eq!(unread.private_counts.get("bob"), Some(&1));
 
         let server = message(ChatKind::Server, "server-a");
@@ -3099,7 +3175,7 @@ mod tests {
         assert_eq!(unread.server_count, 1);
         unread.set_visible("server-a", "server:server-a", "server-page", true);
         assert_eq!(unread.server_count, 0);
-        assert_eq!(unread.channel_count, 1);
+        assert_eq!(unread.channel_count(), 1);
         unread.sync(Some("server-a".into()), Some("channel:d".into()));
         unread.set_visible("server-a", "server:server-a", "stale", false);
         assert!(!unread.should_notify(&server));
@@ -3115,11 +3191,11 @@ mod tests {
         assert_eq!(unread.server_count, 0);
         assert!(!unread.should_notify(&server));
         assert!(unread.private_counts.is_empty());
+        assert!(unread.channel_counts.is_empty());
         unread.set_visible("server-a", "channel:a", "stale", true);
         assert!(unread.visible.is_none());
     }
-    #[test]
-    fn server_text_uses_the_protocol_invoker_and_ignores_echoes_and_pokes() {
+    fn chat_test_state() -> tsclientlib::data::Connection {
         use tsclientlib::InMessage;
         use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
 
@@ -3137,14 +3213,21 @@ mod tests {
             "client_talk_power=0 client_needed_serverquery_view_power=0"
         ).as_bytes()).unwrap();
         let InMessage::InitServer(init) = init else { panic!("fixture must be initserver") };
-        let key = Identity::create().key().to_pub();
-        let server = key.get_uid();
-        let mut state = tsclientlib::data::Connection::new(key, &init);
+        tsclientlib::data::Connection::new(Identity::create().key().to_pub(), &init)
+    }
+    #[test]
+    fn server_text_uses_the_protocol_invoker_and_ignores_echoes_and_pokes() {
+        use tsclientlib::InMessage;
+        use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
+
+        let mut state = chat_test_state();
+        let server = state.server.public_key.get_uid();
+        let mut channel_keys = ChannelKeys::default();
         let mut receive = |packet_type, wire: &str| {
             let packet = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), packet_type);
             let parsed = InMessage::new(&packet.header(), wire.as_bytes()).unwrap();
             let (events, _) = state.handle_command(&parsed).unwrap();
-            received_message(events.into_iter().next().unwrap(), &state)
+            received_message(events.into_iter().next().unwrap(), &state, &mut channel_keys)
         };
         for (wire, name) in [
             ("notifytextmessage targetmode=3 msg=hello invokerid=0 invokername=Server", "Server"),
@@ -3160,6 +3243,91 @@ mod tests {
         }
         assert!(receive(PacketType::Command, "notifytextmessage targetmode=3 msg=hello invokerid=1 invokername=Self").is_none());
         assert!(receive(PacketType::CommandLow, "notifyclientpoke msg=hello invokerid=7 invokername=Visitor").is_none());
+    }
+    fn chat_test_channel(id: u64, guid: Option<&str>) -> tsclientlib::data::Channel {
+        tsclientlib::data::Channel {
+            id: ChannelId(id),
+            guid: guid.map(str::to_owned),
+            parent: ChannelId(0),
+            name: "Lobby".into(),
+            topic: None,
+            codec: tsclientlib::Codec::OpusVoice,
+            codec_quality: None,
+            max_clients: None,
+            max_family_clients: None,
+            order: ChannelId(0),
+            channel_type: ChannelType::Permanent,
+            is_default: None,
+            has_password: None,
+            codec_latency_factor: None,
+            is_unencrypted: None,
+            delete_delay: None,
+            needed_talk_power: None,
+            forced_silence: false,
+            phonetic_name: None,
+            icon: None,
+            is_private: None,
+            storage_quota: None,
+            subscribed: true,
+            permission_hints: None,
+            optional_data: None,
+        }
+    }
+    #[test]
+    fn channel_id_reuse_does_not_inherit_unread_after_reconnect_or_deletion() {
+        let mut keys = ChannelKeys::default();
+        let mut unread = UnreadState::default();
+        let original = chat_test_channel(2, None);
+        let unidentified = chat_test_channel(4, Some(""));
+        let stable = chat_test_channel(1, Some("stable-guid"));
+        let old = keys.conversation(&original);
+        let old_unidentified = keys.conversation(&unidentified);
+        let mut renamed = original.clone();
+        renamed.name = "Renamed".into();
+        renamed.parent = ChannelId(3);
+        assert_eq!(keys.conversation(&renamed), old);
+        unread.sync(Some("server".into()), Some(old.clone()));
+        unread.channel_counts.extend([(old.clone(), 3), (old_unidentified.clone(), 1), (keys.conversation(&stable), 2)]);
+        assert_eq!(unread.channel_count(), 3);
+
+        unread.reconnecting();
+        let mut keys = ChannelKeys::default();
+        let replacement = chat_test_channel(2, Some("new-guid"));
+        let unidentified_key = keys.conversation(&unidentified);
+        assert_ne!(unidentified_key, old_unidentified);
+        unread.sync(Some("server".into()), Some(keys.conversation(&replacement)));
+        assert_eq!(unread.channel_count(), 0);
+        assert_eq!(unread.channel_counts.get(&old), Some(&3));
+        unread.retain_channels([&replacement, &unidentified, &stable].into_iter().map(|channel| keys.conversation(channel)));
+        assert_eq!(unread.snapshot()["channelCounts"], json!({"channel:stable-guid":2}));
+
+        assert_eq!(keys.remove(&unidentified), Some(unidentified_key.clone()));
+        assert_ne!(keys.conversation(&unidentified), unidentified_key);
+    }
+    #[test]
+    fn channel_send_rejects_stale_conversation_even_when_the_id_matches() {
+        let mut state = chat_test_state();
+        let mut keys = ChannelKeys::default();
+        let original = chat_test_channel(2, None);
+        let old_conversation = keys.conversation(&original);
+        state.channels.insert(original.id, original);
+        assert!(channel_chat_target(&state, &mut keys, 2, &old_conversation).is_ok());
+
+        let original = state.channels.remove(&ChannelId(2)).unwrap();
+        keys.remove(&original);
+        assert!(matches!(
+            channel_chat_target(&state, &mut keys, 2, &old_conversation),
+            Err("channel_unavailable")
+        ));
+        let replacement = chat_test_channel(2, Some("new-guid"));
+        state.channels.insert(replacement.id, replacement);
+        assert!(matches!(
+            channel_chat_target(&state, &mut keys, 2, &old_conversation),
+            Err("message_wrong_channel")
+        ));
+        let (_, key, _, conversation) = channel_chat_target(&state, &mut keys, 2, "channel:new-guid").unwrap();
+        assert_eq!(key, "new-guid");
+        assert_eq!(conversation, "channel:new-guid");
     }
     #[test]
     fn server_send_rejects_stale_connection_wrong_server_and_recovery() {
@@ -3274,7 +3442,7 @@ mod tests {
             .is_err());
         assert!(bridge.send(r#"{"type":"join","channel":0}"#).is_err());
         assert!(bridge
-            .send(r#"{"type":"send_channel_message","request_id":"1","channel":1,"message":" "}"#)
+            .send(r#"{"type":"send_channel_message","request_id":"1","channel":1,"conversation":"channel:guid","message":" "}"#)
             .is_err());
         assert!(bridge
             .send(r#"{"type":"join","channel":1,"password":"x | y\\z"}"#)
@@ -3289,11 +3457,14 @@ mod tests {
         assert!(bridge
             .send(r#"{"type":"set_noise_suppression","mode":"bad"}"#)
             .is_err());
-        assert!(bridge
-            .send(
-                r#"{"type":"send_channel_message","request_id":"uuid","channel":123,"message":"你好"}"#
-            )
-            .is_ok());
+        let mut command = json!({"type":"send_channel_message","request_id":"uuid","channel":123,"message":"你好"});
+        assert!(bridge.send(&command.to_string()).is_err());
+        for invalid in ["".to_owned(), "channel:".into(), "client:guid".into(), format!("channel:{}", "a".repeat(505))] {
+            command["conversation"] = json!(invalid);
+            assert!(bridge.send(&command.to_string()).is_err());
+        }
+        command["conversation"] = json!("channel:guid");
+        assert!(bridge.send(&command.to_string()).is_ok());
         assert_eq!(bridge.poll()["snapshot"]["status"], "disconnected");
     }
     #[test]
@@ -3473,18 +3644,22 @@ mod contract_regressions {
                 out.set_snapshot(json!({"status":status,"server":"Fixture","serverId":"fixture-server","clients":[],
                     "channels":[
                         {"id":1,"parent":0,"order":0,"name":"Lobby","password":true,"permanent":false,
-                         "key":"id:1","icon":null,"iconPath":null,"topic":"Fixture topic","description":"",
+                         "key":"unverified:00000000-0000-4000-8000-000000000001","icon":null,"iconPath":null,"topic":"Fixture topic","description":"",
                          "channelType":"semi_permanent","maxClients":{"mode":"limited","value":0},"canEdit":false,"canDelete":true},
                         {"id":2,"parent":0,"order":1,"name":"Legacy","password":false,"permanent":true,
-                         "key":"id:2","icon":null,"iconPath":null}
+                         "key":"fixture-channel-guid","icon":null,"iconPath":null}
                     ]}));
                 out.event(json!({"type":"channel_command_result","operation":"edit","requestId":"fixture-edit",
                     "error":"channel_permission_denied","detail":null,"channel":null}));
                 out.event(json!({"type":"channel_command_result","operation":"create","requestId":"fixture-create",
                     "error":null,"detail":null,"channel":2}));
-                out.set_unread(UnreadState { server: Some("fixture-server".into()), server_count: 3, ..Default::default() }.snapshot());
+                out.set_unread(UnreadState {
+                    server: Some("fixture-server".into()), server_count: 3, channel: Some("channel:unverified:00000000-0000-4000-8000-000000000001".into()),
+                    channel_counts: HashMap::from([("channel:unverified:00000000-0000-4000-8000-000000000001".into(), 3), ("channel:fixture-channel-guid".into(), 2)]),
+                    ..Default::default()
+                }.snapshot());
                 let store = ChatStore { messages: vec![
-                    ChatMessage { id:"fixture-message".into(), conversation:"channel:id:1".into(), kind:ChatKind::Channel, target_id:"id:1".into(), target_name:"Lobby".into(), sender_uid:"uid".into(), sender_name:"Speaker".into(), sender_avatar_hash:String::new(), own:true, text:"contract".into(), timestamp:1, status:ChatStatus::Sent, error:None },
+                    ChatMessage { id:"fixture-message".into(), conversation:"channel:unverified:00000000-0000-4000-8000-000000000001".into(), kind:ChatKind::Channel, target_id:"unverified:00000000-0000-4000-8000-000000000001".into(), target_name:"Lobby".into(), sender_uid:"uid".into(), sender_name:"Speaker".into(), sender_avatar_hash:String::new(), own:true, text:"contract".into(), timestamp:1, status:ChatStatus::Sent, error:None },
                     ChatMessage { id:"fixture-server-message".into(), conversation:"server:fixture-server".into(), kind:ChatKind::Server, target_id:"fixture-server".into(), target_name:"Fixture".into(), sender_uid:String::new(), sender_name:"Server".into(), sender_avatar_hash:String::new(), own:false, text:"broadcast".into(), timestamp:2, status:ChatStatus::Received, error:None },
                 ] };
                 out.set_chats(chat_snapshot(&store, None, None));

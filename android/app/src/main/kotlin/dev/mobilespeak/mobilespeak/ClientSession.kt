@@ -389,7 +389,7 @@ internal object ClientSession {
 
     fun sendChannelMessage(channel: Channel, text: String) =
         send(JSONObject().put("type", "send_channel_message").put("request_id", UUID.randomUUID().toString())
-            .put("channel", channel.id).put("message", text))
+            .put("channel", channel.id).put("conversation", channel.conversation).put("message", text))
 
     fun sendPrivateMessage(member: Member, text: String): Boolean {
         val uid = member.uid ?: return false.also { fail(LocalizedMessage(R.string.error_user_identity_unavailable)) }

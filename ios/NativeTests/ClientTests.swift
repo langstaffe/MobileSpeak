@@ -905,7 +905,7 @@ final class ClientTests: XCTestCase {
                         XCTAssertEqual(label.text, L10n.channelMembers(count: count))
                         let rect = label.convert(label.bounds, to: host.view)
                         let start = 58 + CGFloat(channel - 1) * 10
-                        let available = width - 138 - CGFloat(channel - 1) * 10
+                        let available = width - 82 - CGFloat(channel - 1) * 10
                         let expected = ChannelMemberPreview.avatarCount(width: available, textWidth: label.intrinsicContentSize.width, memberCount: count)
                         let member = members.first { $0.channel == UInt64(channel) }!
                         let nameMeasure = UILabel(); nameMeasure.font = label.font; nameMeasure.text = member.name
@@ -935,6 +935,91 @@ final class ClientTests: XCTestCase {
                 }
             }
         }
+    }
+    @MainActor func testChannelChatEntriesKeepUnreadAndOnlyOpenInCurrentChannel() async throws {
+        #if targetEnvironment(simulator)
+        let library = try XCTUnwrap(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
+        let automation = unsafeBitCast(try XCTUnwrap(dlsym(library, "_AXSSetAutomationEnabled")), to: (@convention(c) (Bool) -> Void).self)
+        let enabled = unsafeBitCast(try XCTUnwrap(dlsym(library, "_AXSAutomationEnabled")), to: (@convention(c) () -> Bool).self)()
+        automation(true)
+        defer { automation(enabled); dlclose(library) }
+        #endif
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        let window = UIWindow(windowScene: scene)
+        let language = UserDefaults.standard.object(forKey: AppLanguage.preferenceKey)
+        UserDefaults.standard.set("en", forKey: AppLanguage.preferenceKey)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; UserDefaults.standard.set(language, forKey: AppLanguage.preferenceKey) }
+        let channels = ["Current channel", "Ordinary channel", "Empty channel"].enumerated().map { index, name in
+            Channel(id: UInt64(index + 1), parent: UInt64(index), order: 0, name: name,
+                    password: false, permanent: true, key: "fixture-\(index + 1)", icon: nil, iconPath: nil)
+        }
+        let counts = [channels[0].conversation: 3, channels[1].conversation: 2]
+        var details: UInt64?
+        var opened: UInt64?
+        func elements() -> [NSObject] {
+            var visited = Set<ObjectIdentifier>()
+            func collect(_ object: NSObject) -> [NSObject] {
+                guard visited.insert(ObjectIdentifier(object)).inserted, !object.accessibilityElementsHidden else { return [] }
+                if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return [] }
+                let count = object.accessibilityElementCount()
+                let children = object.accessibilityElements as? [NSObject] ?? (count > 0 && count < 1000
+                    ? (0..<count).compactMap { object.accessibilityElement(at: $0) as? NSObject } : [])
+                let descendants = children.isEmpty ? ((object as? UIView)?.subviews ?? []).flatMap(collect) : children.flatMap(collect)
+                return (object.isAccessibilityElement ? [object] : []) + descendants
+            }
+            return collect(host.view)
+        }
+        func link(_ channel: Channel) -> NSObject? {
+            elements().first { $0.accessibilityLabel == L10n.format("channel_chat_open", channel.name) }
+        }
+        func show(current: UInt64, compact: Bool = false) async throws {
+            host.rootView = AnyView(NavigationView {
+                VStack(spacing: 9) {
+                    ForEach(channels) { channel in
+                        let members = (0..<(channel.id == 1 ? 1 : channel.id == 2 ? 5 : 0)).map { index in
+                            Member(id: UInt64(index), channel: channel.id, uid: "\(index)", name: "Member \(index)",
+                                   avatarHash: "", avatarPath: nil, badges: [], serverGroupIcons: [], channelGroupIcon: nil,
+                                   muted: false, deafened: false, speaking: false)
+                        }
+                        ChannelCard(channel: channel, members: members, selected: channel.id == current, unread: counts[channel.conversation] ?? 0) {
+                            details = channel.id
+                        } chatDestination: {
+                            Text("Chat for \(channel.name)").onAppear { opened = channel.id }
+                        }.padding(.leading, CGFloat(channel.parent) * 10)
+                    }
+                    Spacer()
+                }.padding(14).frame(width: compact ? 280 : nil).foregroundStyle(Palette.text).background(Palette.background)
+                    .navigationBarHidden(true)
+            }.navigationViewStyle(.stack).id(current).preferredColorScheme(.dark)
+                .dynamicTypeSize(compact ? .accessibility3 : .large))
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        try await show(current: 1)
+        let active = try XCTUnwrap(link(channels[0]))
+        XCTAssertEqual(active.accessibilityValue, L10n.format("server_chat_unread", 3))
+        XCTAssertNil(link(channels[1]))
+        XCTAssertNil(link(channels[2]))
+        let ordinary = try XCTUnwrap(elements().first { $0.accessibilityLabel?.hasPrefix(channels[1].name) == true && $0.accessibilityTraits.contains(.button) })
+        XCTAssertEqual(ordinary.accessibilityValue, L10n.format("server_chat_unread", 2))
+        XCTAssertTrue(ordinary.accessibilityActivate())
+        XCTAssertEqual(details, 2)
+        XCTAssertNil(opened)
+        XCTAssertEqual(active.accessibilityFrame.width, 48, accuracy: 1)
+        XCTAssertEqual(active.accessibilityFrame.height, 48, accuracy: 1)
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let attachment = XCTAttachment(image: image); attachment.name = "ios-channel-unread"; attachment.lifetime = .keepAlways; add(attachment)
+
+        try await show(current: 2, compact: true)
+        XCTAssertNil(link(channels[0]))
+        XCTAssertTrue(elements().contains { $0.accessibilityLabel?.hasPrefix(channels[0].name) == true && $0.accessibilityValue == L10n.format("server_chat_unread", 3) })
+        let newLink = try XCTUnwrap(link(channels[1]))
+        XCTAssertEqual(newLink.accessibilityValue, L10n.format("server_chat_unread", 2))
+        XCTAssertTrue(newLink.accessibilityActivate())
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(opened, 2)
     }
     func testUserVolumeBridgeDefaultsAndIdentityToken() throws {
         let old = #"{"id":7,"channel":9,"uid":"stable","name":"User","avatarHash":"","avatarPath":null,"badges":[],"serverGroupIcons":[],"channelGroupIcon":null,"muted":false,"deafened":false,"speaking":false}"#
@@ -3039,6 +3124,11 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(snapshot.clients.first?.away, true)
         XCTAssertEqual(snapshot.clients.first?.statusIcon, "afk")
         XCTAssertEqual(snapshot.channels.first?.conversation, "channel:id:2")
+        XCTAssertEqual(snapshot.currentChannelConversation, "channel:id:2")
+        var replacement = snapshot
+        replacement.channels = [Channel(id: 2, parent: 0, order: 0, name: "New channel",
+                                        password: false, permanent: true, key: "new-guid", icon: nil, iconPath: nil)]
+        XCTAssertEqual(replacement.currentChannelConversation, "channel:new-guid")
         XCTAssertEqual(snapshot.clients.first?.conversation, "client:client-uid")
         XCTAssertEqual(snapshot.clients.first?.badges.first?.name, "Badge")
         XCTAssertEqual(snapshot.clients.first?.serverGroupIcons.first?.builtinLabel, "S")
@@ -3050,6 +3140,7 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(messages.first?.status, .sent)
         let unread = try JSONDecoder().decode(UnreadSnapshot.self, from: Data(#"{"serverId":"server-uid","channel":"channel:id:2","channelCount":3,"privateCounts":{"client-uid":2}}"#.utf8))
         XCTAssertEqual(unread.channelCount, 3)
+        XCTAssertEqual(unread.countsByChannel, ["channel:id:2": 3])
         XCTAssertEqual(unread.privateCounts["client-uid"], 2)
     }
     @MainActor func testTemporaryReconnectIsBusyWithoutPretendingToBeConnected() {
@@ -3747,6 +3838,8 @@ final class BridgeContractTests: XCTestCase {
             XCTAssertEqual(decoded.serverChatTarget, index == 2 ? ServerChatTarget(serverId: "fixture-server", connectionId: "fixture-connection") : nil)
             if index == 2 {
                 let edited = try XCTUnwrap(decoded.channels.first)
+                XCTAssertEqual(edited.key, "unverified:00000000-0000-4000-8000-000000000001")
+                XCTAssertEqual(decoded.channels.last?.key, "fixture-channel-guid")
                 XCTAssertEqual(edited.topic, "Fixture topic")
                 XCTAssertEqual(edited.description, "")
                 XCTAssertEqual(edited.channelType, "semi_permanent")
@@ -3775,6 +3868,14 @@ final class BridgeContractTests: XCTestCase {
             let unread = try XCTUnwrap(envelope["unread"])
             let decodedUnread = try JSONDecoder().decode(UnreadSnapshot.self, from: JSONSerialization.data(withJSONObject: unread))
             XCTAssertEqual(decodedUnread.serverCount, index == 2 ? 3 : 0)
+            XCTAssertEqual(decodedUnread.channelCount, index == 2 ? 3 : 0)
+            if index == 2 {
+                let current = try XCTUnwrap(decoded.channels.first).conversation
+                let other = try XCTUnwrap(decoded.channels.last).conversation
+                XCTAssertEqual(decodedUnread.countsByChannel, [current: 3, other: 2])
+            } else {
+                XCTAssertTrue(decodedUnread.countsByChannel.isEmpty)
+            }
             let speech: SpeechState
             if let value = envelope["speech"], !(value is NSNull) {
                 speech = try JSONDecoder().decode(SpeechState.self, from: JSONSerialization.data(withJSONObject: value))
@@ -3794,7 +3895,7 @@ final class BridgeContractTests: XCTestCase {
                 let messages = try JSONDecoder().decode([ChatMessage].self, from: JSONSerialization.data(withJSONObject: chats))
                 XCTAssertEqual(messages.count, index == 2 ? 2 : 0)
                 if let target = decoded.serverChatTarget {
-                    XCTAssertEqual(messages.first?.conversation, "channel:id:1")
+                    XCTAssertEqual(messages.first?.conversation, decoded.channels.first?.conversation)
                     XCTAssertEqual(messages.first?.status, .sent)
                     let server = try XCTUnwrap(messages.first { $0.conversation == target.conversation })
                     XCTAssertEqual(server.senderName, "Server")
@@ -4032,16 +4133,20 @@ final class ProfileTests: XCTestCase {
     }
     func testJapaneseAndKoreanCommittedChatUsesExistingUTF8ByteLimit() throws {
         let handle = try XCTUnwrap(ts_create()); defer { ts_destroy(handle) }
+        let channel = Channel(id: 1, parent: 0, order: 0, name: "Fixture", password: false,
+                              permanent: true, key: "fixture-guid", icon: nil, iconPath: nil)
         // Exercise committed text at the native command boundary without a server connection.
         for text in ["こんにちは、日本語です。", "안녕하세요. 한국어 메시지입니다.", "한글"] {
-            try send(handle, ["type": "send_channel_message", "request_id": UUID().uuidString, "channel": 1, "message": text])
+            try send(handle, ["type": "send_channel_message", "request_id": UUID().uuidString,
+                              "channel": channel.id, "conversation": channel.conversation, "message": text])
         }
         for syllable in ["あ", "한"] {
             let maximum = String(repeating: syllable, count: 2730) + "ab"
             XCTAssertEqual(maximum.utf8.count, 8192)
             for (text, accepted) in [(maximum, true), (maximum + syllable, false)] {
                 for target in ["send_channel_message", "send_private_message"] {
-                    let command: [String: Any] = ["type": target, "request_id": UUID().uuidString, "channel": 1,
+                    let command: [String: Any] = ["type": target, "request_id": UUID().uuidString, "channel": channel.id,
+                                                  "conversation": channel.conversation,
                                                   "client": 1, "uid": "fixture-user", "message": text]
                     let data = try JSONSerialization.data(withJSONObject: command)
                     let result = String(decoding: data, as: UTF8.self).withCString { ts_command(handle, $0) }

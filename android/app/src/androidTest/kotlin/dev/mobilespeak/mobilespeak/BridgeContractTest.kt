@@ -3,6 +3,7 @@ package dev.mobilespeak.mobilespeak
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -10,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -31,8 +33,91 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class BridgeContractTest {
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test fun channelMembersScrollWithoutMovingTheJoinButton() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext.contextForLanguage(AppLanguage.SPANISH)
+        val channel = Channel(7, 0, 0, "Game room", true, false, "fixture", null,
+            description = "A long description. ".repeat(50))
+        val members = (1L..40L).map { id ->
+            Member(id, channel.id, null, "Member $id", null, emptyList(), emptyList(), null,
+                muted = false, deafened = false, speaking = false)
+        }
+        val ui = SessionUiState(snapshot = Snapshot(status = "connected", channels = listOf(channel), clients = members))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    CompositionLocalProvider(LocalResources provides context.resources) {
+                        MaterialTheme(colorScheme = darkColorScheme()) {
+                            ChannelDialog(channel, ui, onDismiss = {}, onPrivateChat = { _, _ -> })
+                        }
+                    }
+                }
+            }
+            fun find(node: AccessibilityNodeInfo?, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+                if (node == null) return null
+                if (node.isVisibleToUser && match(node)) return node
+                return (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it), match) }
+            }
+            val joinLabel = context.getString(R.string.channel_join)
+            fun activeRoot(): AccessibilityNodeInfo? = with(instrumentation.uiAutomation) {
+                // A stationary window can still have stale cached rows after Compose scrolls.
+                if (Build.VERSION.SDK_INT >= 34) clearCache()
+                rootInActiveWindow
+            }
+            fun joinButton(): AccessibilityNodeInfo? {
+                val label = find(activeRoot()) { it.text?.toString() == joinLabel }
+                return generateSequence(label) { it.parent }.firstOrNull { it.isClickable }
+            }
+            fun awaitJoinButton(): AccessibilityNodeInfo {
+                var previous = Rect()
+                repeat(30) {
+                    instrumentation.waitForIdleSync()
+                    val button = joinButton()
+                    val bounds = Rect().apply { button?.getBoundsInScreen(this) }
+                    if (button != null && !bounds.isEmpty && bounds == previous) return button
+                    previous = bounds
+                    SystemClock.sleep(100)
+                }
+                error("Join button did not become visible in the expanded sheet")
+            }
+            fun capture(name: String) {
+                val shot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                File(context.cacheDir, name).outputStream().use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                shot.recycle()
+            }
+            val button = awaitJoinButton()
+            val initial = Rect().apply(button::getBoundsInScreen)
+            val metrics = context.resources.displayMetrics
+            val windowWidth = metrics.widthPixels / metrics.density
+            val sheetWidth = minOf(windowWidth - 16f, BottomSheetDefaults.SheetMaxWidth.value)
+            val expectedInset = (windowWidth - sheetWidth) / 2 + 20f
+            assertTrue(button.isEnabled)
+            assertEquals(expectedInset, initial.left / metrics.density, 1f)
+            assertEquals(expectedInset, (metrics.widthPixels - initial.right) / metrics.density, 1f)
+            assertTrue(initial.height() >= (68 * metrics.density).roundToInt())
+            assertTrue(initial.bottom + (20 * metrics.density).roundToInt() <= metrics.heightPixels)
+            capture("android-channel-long-start.png")
+
+            var reachedLastMember = false
+            for (step in 1..40) {
+                val root = activeRoot()
+                if (find(root) { it.contentDescription?.toString() == members.last().name } != null) {
+                    reachedLastMember = true
+                    break
+                }
+                requireNotNull(find(root) { it.isScrollable }).performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                SystemClock.sleep(250)
+                assertEquals(initial, Rect().apply(requireNotNull(joinButton())::getBoundsInScreen))
+            }
+            capture("android-channel-long-end.png")
+            assertTrue("The last member is reachable by scrolling", reachedLastMember)
+        }
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     @Test fun channelDescriptionLayoutAndEditorMenu() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -210,6 +295,22 @@ class BridgeContractTest {
         }
     }
 
+    @Test fun nativeChannelSendRequiresAChannelConversation() {
+        val handle = NativeCore.create(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            val command = JSONObject().put("type", "send_channel_message").put("request_id", "fixture-send")
+                .put("channel", 1).put("message", "hello")
+            assertTrue(NativeCore.command(handle, command.toString().toByteArray()) != 0)
+            command.put("conversation", "client:fixture")
+            assertTrue(NativeCore.command(handle, command.toString().toByteArray()) != 0)
+            val channel = Channel(1, 0, 0, "Lobby", false, true, "fixture-guid", null)
+            command.put("conversation", channel.conversation)
+            assertEquals(0, NativeCore.command(handle, command.toString().toByteArray()))
+        } finally {
+            NativeCore.destroy(handle)
+        }
+    }
+
     @Test fun sharedRustOutputAndOptionalConnectionFields() {
         val context = InstrumentationRegistry.getInstrumentation().context
         val samples = JSONArray(context.assets.open("bridge.json").bufferedReader().use { it.readText() })
@@ -232,6 +333,13 @@ class BridgeContractTest {
             assertEquals(if (i == 2) ServerChatTarget("fixture-server", "fixture-connection") else null, decoded.serverChatTarget)
             if (i == 2) {
                 val edited = decoded.channels.first()
+                assertEquals("unverified:00000000-0000-4000-8000-000000000001", edited.key)
+                assertEquals("fixture-channel-guid", decoded.channels.last().key)
+                val own = Member(7, edited.id, "uid", "Me", null, emptyList(), emptyList(), null, false, false, false)
+                val joined = decoded.copy(ownClient = own.id, clients = listOf(own))
+                assertEquals(edited.conversation, joined.currentChannelConversation)
+                val replacement = joined.copy(channels = listOf(edited.copy(key = "new-guid")))
+                assertEquals("channel:new-guid", replacement.currentChannelConversation)
                 assertEquals("Fixture topic", edited.topic)
                 assertEquals("", edited.description)
                 assertEquals("semi_permanent", edited.channelType)
@@ -249,13 +357,26 @@ class BridgeContractTest {
                 assertEquals(true, files.canDelete)
                 assertEquals(ChannelFileMutationError(1L, "files_create_denied"), files.mutationError)
             }
-            assertEquals(if (i == 2) 3L else 0L, envelope.getJSONObject("unread").unread().serverCount)
+            val unread = envelope.getJSONObject("unread").unread()
+            assertEquals(if (i == 2) 3L else 0L, unread.serverCount)
+            assertEquals(if (i == 2) 3L else 0L, unread.channelCount)
+            assertEquals(if (i == 2) mapOf(decoded.channels.first().conversation to 3L, decoded.channels.last().conversation to 2L) else emptyMap(), unread.countsByChannel)
+            assertEquals(if (i == 2) 5L else 0L, unread.channelUnreadTotal(decoded))
+            if (i == 2) {
+                assertEquals(5L, unread.channelUnreadTotal(Snapshot(status = "reconnecting")))
+                assertEquals(0L, unread.channelUnreadTotal(decoded.copy(serverId = "other")))
+                val legacy = JSONObject(envelope.getJSONObject("unread").toString()).apply { remove("channelCounts") }.unread()
+                assertEquals(mapOf(decoded.channels.first().conversation to 3L), legacy.countsByChannel)
+                assertEquals(3L, legacy.channelUnreadTotal(decoded))
+                assertEquals(3L, legacy.channelUnread(decoded, decoded.channels.first(), selected = true))
+                assertEquals(0L, legacy.channelUnread(decoded, decoded.channels.first(), selected = false))
+            }
             if (i > 0) assertEquals(ProfileState(), envelope.getJSONObject("profile").profile())
             if (!envelope.isNull("chats")) {
                 val messages = envelope.getJSONArray("chats").objects().map(JSONObject::chatMessage)
                 assertEquals(if (i == 2) 2 else 0, messages.size)
                 decoded.serverChatTarget?.let { target ->
-                    assertEquals("channel:id:1", messages.first().conversation)
+                    assertEquals(decoded.channels.first().conversation, messages.first().conversation)
                     assertEquals("sent", messages.first().status)
                     val server = messages.single { it.conversation == target.conversation }
                     assertEquals("Server", server.senderName)

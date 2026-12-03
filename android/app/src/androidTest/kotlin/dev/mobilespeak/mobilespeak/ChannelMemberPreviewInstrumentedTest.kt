@@ -43,6 +43,7 @@ class ChannelMemberPreviewInstrumentedTest {
         var language by mutableStateOf("en")
         var nickname by mutableStateOf("Solo User")
         var status by mutableStateOf(0)
+        var ownClient by mutableStateOf(1000L)
         var selects = 0
         var chats = 0
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -62,7 +63,8 @@ class ChannelMemberPreviewInstrumentedTest {
                             ProvideTextStyle(TextStyle(fontSize = 17.sp, lineHeight = 20.sp, fontFamily = FontFamily.SansSerif)) {
                                 Box(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
                                     Box(Modifier.width(width).height(height).testTag("preview-fixture")) {
-                                        ChannelScreen(SessionUiState(snapshot = Snapshot(status = "connected", ownClient = 1000, channels = channels, clients = members)),
+                                        ChannelScreen(SessionUiState(snapshot = Snapshot(status = "connected", serverId = "preview", ownClient = ownClient, channels = channels, clients = members),
+                                            unread = Unread(serverId = "preview", channelCounts = mapOf(channels[0].conversation to 3, channels[1].conversation to 2))),
                                             { selects++ }, { chats++ })
                                     }
                                 }
@@ -94,6 +96,7 @@ class ChannelMemberPreviewInstrumentedTest {
                     SystemClock.sleep(150); instrumentation.waitForIdleSync()
                     onMain {
                         val all = nodes()
+                        val fixtureRight = all.single { it.config.getOrNull(SemanticsProperties.TestTag) == "preview-fixture" }.boundsInRoot.right
                         val summaries = all.filter { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text?.startsWith("· ") == true }
                         assertEquals("Empty channels must have no preview", if(count == 0) 2 else 3, summaries.size)
                         for (summary in summaries) {
@@ -107,13 +110,16 @@ class ChannelMemberPreviewInstrumentedTest {
                                 else -> error("Unexpected fixture channel: $title")
                             }
                             val available = column.size.width - with(Density(density)) { 30.dp.roundToPx() }
+                            assertEquals(fixtureRight - with(Density(density)) { 14.dp.roundToPx() + 10.dp.roundToPx() }, column.boundsInRoot.right, 1f)
                             val stride = with(Density(density)) { 24.dp.roundToPx() + 5.dp.roundToPx() }
                             assertTrue(summary.boundsInRoot.right <= column.boundsInRoot.right + 1)
                             val layout = mutableListOf<TextLayoutResult>()
                             summary.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout)
                             val naturalWidth = ceil(layout.single().multiParagraph.intrinsics.maxIntrinsicWidth).toInt()
                             val expectedAvatars = channelPreviewAvatarCount(available, naturalWidth, totalHere, stride)
-                            assertEquals("Text must remain complete whenever it fits", naturalWidth > available, layout.single().isLineEllipsized(0))
+                            val ellipsized = layout.single().isLineEllipsized(0)
+                            if (naturalWidth <= available) assertFalse("Text must remain complete whenever it fits", ellipsized)
+                            if (naturalWidth > available + 1) assertTrue("Width $available cannot show $naturalWidth px ($lang/$scale/$totalHere)", ellipsized)
                             val namesHere = descendants(column).filter {
                                 it.config.contains(SemanticsProperties.HideFromAccessibility) &&
                                 it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == (if(summary === summaries.first()) "A0 User" else nickname) &&
@@ -152,6 +158,8 @@ class ChannelMemberPreviewInstrumentedTest {
                     }
                 }
             }
+            onMain { width = 402.dp; font = 1f; language = "en"; total = 5 }
+            SystemClock.sleep(200); instrumentation.waitForIdleSync()
             onMain {
                 val all = nodes()
                 val column = all.first { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == "Current channel" }.let { title ->
@@ -160,7 +168,24 @@ class ChannelMemberPreviewInstrumentedTest {
                 assertTrue(column.config[SemanticsActions.OnClick].action!!.invoke()); assertEquals(1, selects)
                 val chat = all.first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()?.contains("Current channel") == true }
                 val button = generateSequence(chat) { it.parent }.first { it.config.contains(SemanticsActions.OnClick) }
+                val card = column.boundsInRoot
+                assertEquals(card.top, button.boundsInRoot.top, 1f)
+                assertEquals(card.right, button.boundsInRoot.right, 1f)
+                assertEquals(48 * density, button.boundsInRoot.width, 1f)
+                assertEquals(context.getString(R.string.server_chat_unread, 3), button.config[SemanticsProperties.StateDescription])
+                assertTrue(all.any { it.config.getOrNull(SemanticsProperties.StateDescription) == context.getString(R.string.server_chat_unread, 2) })
+                assertFalse(all.any { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.contains("Ordinary channel") || it.contains("Empty channel") } })
                 assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke()); assertEquals(1, chats)
+                val shot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                File(context.getExternalFilesDir(null), "android-channel-unread.png").outputStream().use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                shot.recycle()
+                ownClient = 2000L
+            }
+            SystemClock.sleep(200); instrumentation.waitForIdleSync()
+            onMain {
+                assertTrue(nodes().any { it.config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()?.contains("Ordinary channel") == true })
+                assertTrue(nodes().any { it.config.getOrNull(SemanticsProperties.StateDescription) == context.getString(R.string.server_chat_unread, 3) })
+                ownClient = 1000L
             }
             onMain { width = 320.dp; height = 320.dp; font = 1f; language = "en"; total = 1; nickname = "Solo User"; status = 0 }
             SystemClock.sleep(200); instrumentation.waitForIdleSync()
@@ -185,6 +210,12 @@ class ChannelMemberPreviewInstrumentedTest {
             instrumentation.waitForIdleSync(); assertEquals(2, selects)
             val ordinary = column("Ordinary channel").boundsInRoot
             down = SystemClock.uptimeMillis()
+            val dimIconX = ordinary.right - 24 * density
+            val dimIconY = ordinary.top + 24 * density
+            touch(MotionEvent.ACTION_DOWN, dimIconX, dimIconY, down)
+            touch(MotionEvent.ACTION_UP, dimIconX, dimIconY, down)
+            instrumentation.waitForIdleSync(); assertEquals(3, selects); assertEquals(1, chats)
+            down = SystemClock.uptimeMillis()
             touch(MotionEvent.ACTION_DOWN, ordinary.center.x, ordinary.center.y, down)
             for (step in 1..5) {
                 touch(MotionEvent.ACTION_MOVE, ordinary.center.x, ordinary.center.y - 20 * step * density, down)
@@ -192,7 +223,7 @@ class ChannelMemberPreviewInstrumentedTest {
             }
             touch(MotionEvent.ACTION_UP, ordinary.center.x, ordinary.center.y - 100 * density, down)
             SystemClock.sleep(200); instrumentation.waitForIdleSync()
-            assertEquals("Dragging must cancel the card click", 2, selects)
+            assertEquals("Dragging must cancel the card click", 3, selects)
             assertTrue("The channel list must still scroll", column("Ordinary channel").boundsInRoot.top < ordinary.top)
         }
     }

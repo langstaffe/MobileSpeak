@@ -181,7 +181,7 @@ class PushToTalkUiTest {
             assertTrue(buttons[1].isEnabled)
             assertFalse(buttons[2].isEnabled)
             val heightDp = Rect().also(buttons[0]::getBoundsInScreen).height() / context.resources.displayMetrics.density
-            assertEquals("Visible surface follows measured iOS native Join button", 68f, heightDp, 1f)
+            assertEquals("Visible surface follows the iOS press-to-talk bar", 70f, heightDp, 1f)
             // A pending DSP switch must disable locally before the shared available flag catches up.
             scenario.onActivity { ui.value = ui.value.copy(audioProcessingStatus = "switching") }
             instrumentation.waitForIdleSync()
@@ -204,6 +204,9 @@ class PushToTalkUiTest {
             waitFor { find { it.text?.contains("Lobby") == true } != null }
             buttonBounds()
             screenshot("push-to-talk-private-chat.png")
+            scenario.onActivity { ui.value = ui.value.copy(speech = ui.value.speech.copy(available = false)) }
+            waitFor { allButtons().singleOrNull()?.isEnabled == false }
+            screenshot("push-to-talk-private-chat-disabled.png")
             scenario.onActivity { ui.value = ui.value.copy(speech = SpeechState()) }
             instrumentation.waitForIdleSync()
             waitFor { find { it.contentDescription == context.localized(R.string.voice_hold_to_talk) } == null }
@@ -303,11 +306,15 @@ class PushToTalkUiTest {
                 } }
                 instrumentation.waitForIdleSync()
                 val fullTitle = localized.getString(R.string.voice_hold_to_talk)
-                waitFor { find { it.contentDescription?.toString() == fullTitle } != null }
-                val button = requireNotNull(find { it.contentDescription?.toString() == fullTitle && it.isEnabled })
+                var enabledButton: AccessibilityNodeInfo? = null
+                waitFor {
+                    enabledButton = find { it.contentDescription?.toString() == fullTitle && it.isEnabled }
+                    enabledButton != null
+                }
+                val button = requireNotNull(enabledButton)
                 val bounds = Rect().also(button::getBoundsInScreen)
                 assertTrue(bounds.width() <= 280 * context.resources.displayMetrics.density + 1)
-                assertTrue(bounds.height() >= 68 * context.resources.displayMetrics.density - 1)
+                assertTrue(bounds.height() >= 70 * context.resources.displayMetrics.density - 1)
                 if (android.os.Build.VERSION.SDK_INT >= 30) assertEquals(localized.getString(R.string.voice_hold_help), button.stateDescription?.toString())
                 val permissionLabel = localized.getString(R.string.voice_grant_microphone)
                 waitFor { find { it.text?.toString() == permissionLabel || it.contentDescription?.toString() == permissionLabel } != null }

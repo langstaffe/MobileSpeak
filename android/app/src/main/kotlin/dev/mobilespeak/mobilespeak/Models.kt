@@ -70,6 +70,12 @@ data class Snapshot(
     val serverChatTarget: ServerChatTarget?
         get() = if (status == "connected" && serverId != null && connectionId != null) ServerChatTarget(serverId, connectionId) else null
 
+    val currentChannelConversation: String?
+        get() {
+            val channelId = clients.firstOrNull { it.id == ownClient }?.channel ?: return null
+            return channels.firstOrNull { it.id == channelId }?.conversation
+        }
+
     fun onlineMember(uid: String?): Member? =
         if (status == "connected" && !uid.isNullOrEmpty()) clients.firstOrNull { it.uid == uid } else null
 
@@ -147,15 +153,30 @@ data class ChatMessage(
 data class Unread(
     val serverId: String? = null,
     val channel: String? = null,
-    val channelCount: Int = 0,
+    val channelCount: Long = 0,
     val privateCounts: Map<String, Int> = emptyMap(),
     val serverCount: Long = 0,
-)
+    val channelCounts: Map<String, Long>? = null,
+) {
+    val countsByChannel: Map<String, Long>
+        get() = channelCounts ?: if (channel != null && channelCount > 0) mapOf(channel to channelCount) else emptyMap()
+
+    fun channelUnread(snapshot: Snapshot, channel: Channel, selected: Boolean): Long {
+        if (serverId == null || serverId != snapshot.serverId || snapshot.status != "connected") return 0
+        if (channelCounts == null && !selected) return 0
+        return countsByChannel[channel.conversation] ?: 0
+    }
+
+    fun channelUnreadTotal(snapshot: Snapshot): Long =
+        if (serverId != null && (snapshot.status == "reconnecting" ||
+                (snapshot.status == "connected" && serverId == snapshot.serverId))) countsByChannel.values.sum() else 0
+}
 
 internal fun JSONObject.unread() = Unread(
-    stringOrNull("serverId"), stringOrNull("channel"), getInt("channelCount"),
+    stringOrNull("serverId"), stringOrNull("channel"), getLong("channelCount"),
     getJSONObject("privateCounts").let { counts -> counts.keys().asSequence().associateWith { counts.getInt(it) } },
     optLong("serverCount", 0),
+    optJSONObject("channelCounts")?.let { counts -> counts.keys().asSequence().associateWith { counts.getLong(it) } },
 )
 
 internal fun JSONObject.chatMessage() = ChatMessage(
