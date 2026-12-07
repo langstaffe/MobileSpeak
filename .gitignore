@@ -67,9 +67,6 @@ android/app/src/main/jniLibs/
 # Local reference and diagnostic files not used by application builds
 android/icon-source/
 ios/NATIVE_VALIDATION.md
-native/examples/
-/local-validation/
-/android/app/src/androidTest/kotlin/dev/mobilespeak/mobilespeak/VoiceEncryptionValidationTest.kt
 /native/src/audio_validation.rs
 /native/src/voice_validation.rs
 
@@ -154,10 +151,18 @@ native/vendor/
 /docs/bridge-contract.md
 /docs/regression-validation.md
 
-# Maintained regression tools.
-!native/examples/
-native/examples/*
-!native/examples/voice_probe.rs
+# Local tests and validation tools.
+/local-validation/
+/android/app/src/test/
+/android/app/src/androidTest/
+/ios/NativeTests/
+/native/examples/
+/native/tests/
+/tool/check_android_apk.py
+/tool/check_sherpa_fft.py
+/tool/test_ios_core_fingerprint.py
+/tool/validate_localizations.py
+
 ios/NativeCore/.core-*
 !/native/patched/tsclientlib/README.md
 !/native/patched/tsclientlib/MOBILESPEAK.md
