@@ -481,7 +481,35 @@ private struct ChannelMemberListPanObserver: UIViewRepresentable {
 
 @MainActor private final class ChannelPrivateChatTransition {
     weak var source: UIView?
+    weak var sheetAnchor: UIViewController?
     private var snapshot: UIView?
+
+    private var presentedSheet: UIViewController? {
+        guard let anchor = sheetAnchor, let window = source?.window, anchor.viewIfLoaded?.window === window else { return nil }
+        var candidate = anchor.parent
+        while let controller = candidate {
+            if let presenter = controller.presentingViewController, presenter.presentedViewController === controller {
+                guard !controller.isBeingPresented, !controller.isBeingDismissed,
+                      controller.presentedViewController == nil else { return nil }
+                return controller
+            }
+            candidate = controller.parent
+        }
+        return nil
+    }
+
+    func dismissSheet(onDismiss: @escaping () -> Void) -> Bool {
+        guard snapshot != nil, let sheet = presentedSheet, let presenter = sheet.presentingViewController,
+              let presentation = sheet.sheetPresentationController else { return false }
+        // The snapshot already includes the scrim. Removing the live scrim also skips UIKit's fade-out.
+        if #available(iOS 16.0, *) {
+            presentation.largestUndimmedDetentIdentifier = presentation.detents.last?.identifier
+        } else {
+            presentation.largestUndimmedDetentIdentifier = .large
+        }
+        presenter.dismiss(animated: false, completion: onDismiss)
+        return true
+    }
 
     func capture() {
         guard snapshot == nil, let window = source?.window,
@@ -523,6 +551,18 @@ private struct ChannelPrivateChatSource: UIViewRepresentable {
             coordinator.source = nil
         }
     }
+}
+
+private struct ChannelPrivateChatSheetAnchor: UIViewControllerRepresentable {
+    let transition: ChannelPrivateChatTransition
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let controller = UIViewController()
+        controller.view.isUserInteractionEnabled = false
+        transition.sheetAnchor = controller
+        return controller
+    }
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
 
 private struct ChannelPrivateChatArrival: UIViewControllerRepresentable {
@@ -854,27 +894,28 @@ struct ChannelSheetState {
     var selected: Channel?
     private var afterDismissal: AfterDismissal?
     // The binding can become nil before the dismissal animation finishes.
-    private(set) var active = false
+    private(set) var presentationID: UUID?
+    var active: Bool { presentationID != nil }
 
     mutating func select(_ channel: Channel) {
         if case .privateChat = afterDismissal { return }
         if active { afterDismissal = .channel(channel) }
-        else { active = true; selected = channel }
+        else { presentationID = UUID(); selected = channel }
     }
 
     @discardableResult
-    mutating func dismissForPrivateChat(_ member: Member, channelID: UInt64, snapshot: Snapshot) -> Bool {
+    mutating func preparePrivateChat(_ member: Member, channelID: UInt64, snapshot: Snapshot) -> Bool {
+        if case .privateChat = afterDismissal { return false }
         guard selected?.id == channelID, let connection = snapshot.serverChatTarget,
               let peer = snapshot.privateChatPeer(matching: member) else { return false }
         afterDismissal = .privateChat(peer, connection)
-        selected = nil
         return true
     }
 
     mutating func cancelAfterDismissal() { afterDismissal = nil }
 
     mutating func didDismiss(snapshot: Snapshot) -> AfterDismissal? {
-        active = false
+        presentationID = nil
         selected = nil
         defer { afterDismissal = nil }
         if case .privateChat(let member, let connection) = afterDismissal {
@@ -1622,20 +1663,7 @@ struct HomeView: View {
         .confirmationDialog(deletingBookmark.map { L10n.format("bookmark_delete_message", $0.title) } ?? L10n.string("bookmark_delete_title"), isPresented: Binding(get: { deletingBookmark != nil }, set: { if !$0 { deletingBookmark = nil } }), titleVisibility: .visible) {
             Button(L10n.string("bookmark_delete_title"), role: .destructive) { if let bookmark = deletingBookmark { client.deleteBookmark(bookmark) }; deletingBookmark = nil }
         }
-        .sheet(item: $channelSheet.selected, onDismiss: {
-            let next = channelSheet.didDismiss(snapshot: client.state)
-            guard client.connected, tab == 0 else { channelPrivateChatTransition.clear(); return }
-            switch next {
-            case .channel(let channel):
-                channelPrivateChatTransition.clear()
-                showChannel(channel)
-            case .privateChat(let member, _):
-                channelPrivateChatTransition.moveToSource()
-                privateChatMember = member
-            case nil:
-                channelPrivateChatTransition.clear()
-            }
-        }) { channel in
+        .sheet(item: $channelSheet.selected, onDismiss: channelDetailDidDismiss) { channel in
             let current = client.state.channels.first { $0.id == channel.id } ?? channel
             let members = client.state.clients.filter { $0.channel == channel.id }
             let connection = client.state.serverChatTarget
@@ -1671,15 +1699,7 @@ struct HomeView: View {
                                 if let connection, member.id != client.state.ownClient,
                                    member.conversation != nil, channelDeleteRequest == nil {
                                     Button {
-                                        guard !channelMemberListPanning else { return }
-                                        let snapshot = client.state
-                                        guard snapshot.serverChatTarget == connection else { return }
-                                        var next = channelSheet
-                                        guard next.dismissForPrivateChat(member, channelID: channel.id, snapshot: snapshot) else { return }
-                                        channelPrivateChatTransition.capture()
-                                        var transaction = Transaction(animation: nil)
-                                        transaction.disablesAnimations = true
-                                        withTransaction(transaction) { channelSheet = next }
+                                        openChannelMemberChat(member, channelID: channel.id, connection: connection)
                                     } label: {
                                         memberRow(member)
                                     }
@@ -1706,6 +1726,10 @@ struct HomeView: View {
                     .disabled(!client.connected || client.currentChannel == channel.id || channelDeleteRequest != nil)
             }
             .padding(20)
+            .background {
+                ChannelPrivateChatSheetAnchor(transition: channelPrivateChatTransition)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
             .channelSheetBackground()
             .onPreferenceChange(ChannelMemberListHeightKey.self) { height in
                 guard channelSheet.selected?.id == channel.id, abs(height - channelMemberListHeight) > 0.5 else { return }
@@ -1868,6 +1892,43 @@ struct HomeView: View {
         }
         }
     }
+    private func openChannelMemberChat(_ member: Member, channelID: UInt64, connection: ServerChatTarget) {
+        guard !channelMemberListPanning, privateChatMember == nil, let presentationID = channelSheet.presentationID else { return }
+        let snapshot = client.state
+        guard snapshot.serverChatTarget == connection else { return }
+        var next = channelSheet
+        guard next.preparePrivateChat(member, channelID: channelID, snapshot: snapshot) else { return }
+        channelPrivateChatTransition.capture()
+        channelSheet = next
+        let startsNativeDismissal = channelPrivateChatTransition.dismissSheet {
+            guard channelSheet.presentationID == presentationID else { return }
+            channelSheet.selected = nil
+            channelDetailDidDismiss()
+        }
+        if !startsNativeDismissal {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { channelSheet.selected = nil }
+        }
+    }
+
+    private func channelDetailDidDismiss() {
+        // UIKit completion and SwiftUI onDismiss can both report the same dismissal.
+        guard channelSheet.active, channelSheet.selected == nil else { return }
+        let next = channelSheet.didDismiss(snapshot: client.state)
+        guard client.connected, tab == 0 else { channelPrivateChatTransition.clear(); return }
+        switch next {
+        case .channel(let channel):
+            channelPrivateChatTransition.clear()
+            showChannel(channel)
+        case .privateChat(let member, _):
+            channelPrivateChatTransition.moveToSource()
+            privateChatMember = member
+        case nil:
+            channelPrivateChatTransition.clear()
+        }
+    }
+
     private var privateChatLink: some View {
         NavigationLink(isActive: Binding(
             get: { privateChatMember != nil },
@@ -3072,8 +3133,9 @@ struct ChatView: View {
     var serverChat: ServerChatTarget? = nil
     @State private var text = ""
     @State private var chatToken = UUID()
-    @State private var openedServer: String?
-    @State private var openedConnection: String?
+    @State private var draftToken: UUID?
+    @State private var openedTarget: ServerChatTarget?
+    @State private var openedConversation: String?
     @State private var serverMessageRequests: Set<String> = []
     @State private var showServerPermissionAlert = false
     @Environment(\.dismiss) private var dismiss
@@ -3087,7 +3149,9 @@ struct ChatView: View {
         return false
     }
     var body: some View {
-        let sendEnabled = available && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let editorToken = draftToken
+        let sendEnabled = available && (serverChat != nil || editorToken != nil) &&
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -3110,10 +3174,19 @@ struct ChatView: View {
             Divider()
             PushToTalkBar(client: client, showsTarget: true)
             HStack(alignment: .bottom, spacing: 10) {
-                TextField(L10n.string(serverChat == nil ? "chat_input_placeholder" : "server_chat_input_placeholder"), text: $text)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(send)
-                Button(action: send) {
+                if serverChat != nil {
+                    TextField(L10n.string("server_chat_input_placeholder"), text: $text)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { send(draftToken: nil) }
+                } else {
+                    ChatComposer(placeholder: L10n.string("chat_input_placeholder"), text: Binding(
+                        get: { text }, set: { value in
+                            guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
+                            client.chatDrafts.edit(value, token: editorToken)
+                            text = value
+                        }))
+                }
+                Button { send(draftToken: editorToken) } label: {
                     AppIcon(name: "send", size: 22).frame(width: 38, height: 38)
                         .foregroundStyle(sendEnabled ? Color(hex: 0xF2F3F5) : Palette.muted)
                 }
@@ -3146,30 +3219,51 @@ struct ChatView: View {
         }
         .onAppear {
             if showsSenderName && !available { dismiss(); return }
-            guard available, let server = client.state.serverId else { return }
-            openedServer = server
-            openedConnection = serverChat?.connectionId ?? (channel == nil ? nil : client.state.connectionId)
-            client.setChatVisible(server: server, conversation: conversation, token: chatToken, visible: true, connectionId: openedConnection)
+            openedTarget = client.state.serverChatTarget
+            openedConversation = conversation
+            activateChat()
         }
         .onDisappear {
+            let wasVisible = serverChat != nil || draftToken != nil
+            if let token = self.draftToken { client.chatDrafts.close(token) }
+            self.draftToken = nil
             serverMessageRequests.removeAll()
             showServerPermissionAlert = false
-            if let openedServer {
-                client.setChatVisible(server: openedServer, conversation: conversation, token: chatToken, visible: false, connectionId: openedConnection)
+            if wasVisible, let openedTarget, let openedConversation {
+                client.setChatVisible(server: openedTarget.serverId, conversation: openedConversation, token: chatToken,
+                                      visible: false, connectionId: showsSenderName ? openedTarget.connectionId : nil)
             }
+            openedTarget = nil
+            openedConversation = nil
         }
         .onChange(of: client.connected) { connected in if !connected { dismiss() } }
+        .onChange(of: conversation) { conversation in
+            if let openedConversation, openedConversation != conversation { dismiss() }
+        }
         .onChange(of: client.state.serverChatTarget) { target in
             if let serverChat, target != serverChat { dismiss() }
         }
         .onChange(of: available) { available in
             if channel != nil && !available { dismiss() }
+            if available && member != nil && draftToken == nil { activateChat() }
         }
+    }
+    private func activateChat() {
+        let snapshot = client.state
+        guard available, openedConversation == conversation, let openedTarget, snapshot.serverChatTarget == openedTarget else { return }
+        if serverChat == nil {
+            let token = UUID()
+            guard let saved = client.chatDrafts.open(conversation, token: token, snapshot: snapshot) else { return }
+            draftToken = token
+            text = saved
+        }
+        client.setChatVisible(server: openedTarget.serverId, conversation: conversation, token: chatToken,
+                              visible: true, connectionId: showsSenderName ? openedTarget.connectionId : nil)
     }
     private var currentMember: Member? {
         client.state.onlineMember(uid: member?.uid)
     }
-    private func send() {
+    private func send(draftToken: UUID?) {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard available, !value.isEmpty else { return }
         guard value.utf8.count <= 8192 else { client.showError(.key("chat_message_too_long")); return }
@@ -3178,9 +3272,14 @@ struct ChatView: View {
                 serverMessageRequests.insert(requestId)
                 text = ""
             }
-        } else if let channel {
-            if client.sendChannelMessage(value, channel: channel) { text = "" }
-        } else if let member = currentMember, client.sendPrivateMessage(value, member: member) { text = "" }
+        } else if let draftToken, client.chatDrafts.isOpen(draftToken, conversation: conversation) {
+            let sent = channel.map { client.sendChannelMessage(value, channel: $0) }
+                ?? currentMember.map { client.sendPrivateMessage(value, member: $0) } ?? false
+            if sent {
+                client.chatDrafts.edit("", token: draftToken)
+                text = ""
+            }
+        }
     }
     @ViewBuilder private func messageRow(_ message: ChatMessage) -> some View {
         let sender = client.state.onlineMember(uid: message.senderUid)
@@ -3212,6 +3311,113 @@ struct ChatView: View {
             }
             if message.own { Avatar(name: message.senderName, path: sender?.avatarPath ?? message.avatarPath, speaking: sender?.speaking ?? false, size: 30, member: sender) }
             else { Spacer(minLength: 46) }
+        }
+    }
+}
+
+private struct ChatComposer: View {
+    let placeholder: String
+    @Binding var text: String
+    @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
+    @State private var height: CGFloat = 34
+
+    var body: some View {
+        GeometryReader { geometry in
+            ChatTextInput(text: $text, height: $height, placeholder: placeholder, fontSize: fontSize)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .frame(minHeight: 34, idealHeight: height, maxHeight: height)
+        .overlay(alignment: .topLeading) {
+            if text.isEmpty {
+                Text(placeholder).font(.system(size: fontSize)).foregroundStyle(Color(hex: 0x646468))
+                    .lineLimit(1).padding(.horizontal, 7).padding(.top, 6)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .background(.black, in: RoundedRectangle(cornerRadius: 5))
+    }
+}
+
+private struct ChatTextInput: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var height: CGFloat
+    let placeholder: String
+    let fontSize: CGFloat
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> Input {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let input = Input(frame: .zero, textContainer: container)
+        input.delegate = context.coordinator
+        input.backgroundColor = .clear
+        input.textColor = UIColor(Palette.text)
+        input.tintColor = UIColor(Palette.accent)
+        input.textContainerInset = UIEdgeInsets(top: 6, left: 7, bottom: 6, right: 7)
+        input.textContainer.lineFragmentPadding = 0
+        input.textContainer.widthTracksTextView = true
+        input.returnKeyType = .default
+        input.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return input
+    }
+
+    func updateUIView(_ input: Input, context: Context) {
+        context.coordinator.text = $text
+        input.accessibilityLabel = placeholder
+        let font = UIFont.systemFont(ofSize: fontSize)
+        if input.font != font { input.font = font }
+        if input.text != text { input.text = text }
+        input.onHeight = { measured in
+            if height != measured { height = measured }
+        }
+        input.setNeedsLayout()
+    }
+
+    static func dismantleUIView(_ input: Input, coordinator: Coordinator) {
+        input.delegate = nil
+        input.onHeight = nil
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: Binding<String>?
+
+        func textViewDidChange(_ textView: UITextView) {
+            text?.wrappedValue = textView.text
+            (textView as? Input)?.reportHeight()
+        }
+    }
+
+    final class Input: UITextView {
+        var onHeight: ((CGFloat) -> Void)?
+        private var measuredHeight: CGFloat = 34
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            reportHeight()
+        }
+
+        func reportHeight() {
+            guard bounds.width > 0 else { return }
+            let layout = layoutManager
+            var lines = 0
+            var height: CGFloat = 0
+            layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) { rect, _, _, _, stop in
+                height = rect.maxY
+                lines += 1
+                stop.pointee = ObjCBool(lines == 6)
+            }
+            if lines < 6 { height = max(height, layout.extraLineFragmentRect.maxY) }
+            let measured = max(34, ceil(height + textContainerInset.top + textContainerInset.bottom))
+            guard measuredHeight != measured else { return }
+            measuredHeight = measured
+            DispatchQueue.main.async { [weak self] in
+                guard let self, measured == self.measuredHeight else { return }
+                self.onHeight?(measured)
+            }
         }
     }
 }

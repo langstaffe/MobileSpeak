@@ -5,7 +5,9 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +32,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -69,7 +72,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -79,6 +85,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
@@ -90,8 +97,12 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -111,12 +122,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -145,6 +163,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keep the Compose viewport stable when a sheet changes the system bar backgrounds.
+        if (Build.VERSION.SDK_INT < 35) WindowCompat.setDecorFitsSystemWindows(window, false)
         openAbout = savedInstanceState == null && intent.getBooleanExtra("show_about", false)
         AppUpdates.initialize(applicationContext)
         ClientSession.initialize(applicationContext)
@@ -237,6 +257,23 @@ internal object Palette {
 
 private val ChannelDetailScrim = Color.Black.copy(alpha = .55f)
 
+internal data class ChannelSheetFrame(val image: ImageBitmap, val topLeft: IntOffset)
+
+private data class ChannelChatSource(val sheet: ChannelSheetFrame?, val scrimAlpha: Float)
+
+private suspend fun View.awaitChannelSourceFrame() {
+    withFrameNanos { }
+    if (Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated) {
+        suspendCancellableCoroutine { continuation ->
+            val observer = viewTreeObserver
+            val committed = Runnable { continuation.resume(Unit) }
+            observer.registerFrameCommitCallback(committed)
+            continuation.invokeOnCancellation { post { observer.unregisterFrameCommitCallback(committed) } }
+            invalidate()
+        }
+    } else withFrameNanos { }
+}
+
 private data class PageTarget(val chat: ChatTarget? = null, val settings: String? = null) {
     val key: String get() = chat?.conversation ?: settings ?: "home"
 }
@@ -247,9 +284,12 @@ internal data class ChatTarget(
     val channel: Channel? = null,
     val member: Member? = null,
     val serverChat: ServerChatTarget? = null,
-)
+    val draftServer: ServerChatTarget? = null,
+) {
+    val draftEditor = draftServer?.let { ChatDrafts.Editor(UUID.randomUUID().toString(), it, conversation) }
+}
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean = false, requestPushToTalkPermission: () -> Unit = requestPermissions, consumedAbout: () -> Unit = {}) {
     val ui by ClientSession.state.collectAsStateWithLifecycle()
@@ -274,18 +314,51 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1600f),
         label = "Channel detail scrim",
     )
-    var outgoingChannelScrimAlpha by remember { mutableStateOf<Float?>(null) }
+    var channelChatSource by remember { mutableStateOf<ChannelChatSource?>(null) }
+    var pageOrigin by remember { mutableStateOf(IntOffset.Zero) }
+    val homeView = LocalView.current
+    val activityWindow = LocalActivity.current?.window
+    if (activityWindow != null && (selectedChannel != null || channelChatSource != null)) {
+        // Keep the scrim and the outgoing card in the same viewport as the system bars.
+        @Suppress("DEPRECATION")
+        DisposableEffect(activityWindow) {
+            val statusColor = activityWindow.statusBarColor
+            val navigationColor = activityWindow.navigationBarColor
+            val navigationContrast = Build.VERSION.SDK_INT >= 29 && activityWindow.isNavigationBarContrastEnforced
+            val statusContrast = Build.VERSION.SDK_INT >= 29 && activityWindow.isStatusBarContrastEnforced
+            if (Build.VERSION.SDK_INT < 35) {
+                activityWindow.statusBarColor = android.graphics.Color.TRANSPARENT
+            }
+            activityWindow.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 29) {
+                activityWindow.isNavigationBarContrastEnforced = false
+                activityWindow.isStatusBarContrastEnforced = false
+            }
+            onDispose {
+                if (Build.VERSION.SDK_INT < 35) {
+                    activityWindow.statusBarColor = statusColor
+                }
+                activityWindow.navigationBarColor = navigationColor
+                if (Build.VERSION.SDK_INT >= 29) {
+                    activityWindow.isNavigationBarContrastEnforced = navigationContrast
+                    activityWindow.isStatusBarContrastEnforced = statusContrast
+                }
+            }
+        }
+    }
     var chat by androidx.compose.runtime.saveable.rememberSaveable(
         stateSaver = androidx.compose.runtime.saveable.listSaver<ChatTarget?, String>(
             save = { target -> target?.let {
                 val saved = listOf(it.conversation, it.title)
-                it.serverChat?.let { server -> saved + listOf(server.serverId, server.connectionId) } ?: saved
+                (it.serverChat ?: it.draftServer)?.let { server -> saved + listOf(server.serverId, server.connectionId) } ?: saved
             } ?: emptyList() },
             restore = { saved -> saved.firstOrNull()?.let { conversation ->
+                val server = if (saved.size == 4) ServerChatTarget(saved[2], saved[3]) else null
+                val serverChat = conversation.startsWith("server:")
                 ChatTarget(conversation, saved[1],
                     channel = ui.snapshot.channels.firstOrNull { it.conversation == conversation },
                     member = ui.snapshot.clients.firstOrNull { it.conversation == conversation },
-                    serverChat = if (saved.size == 4) ServerChatTarget(saved[2], saved[3]) else null)
+                    serverChat = server.takeIf { serverChat }, draftServer = server.takeUnless { serverChat })
             } },
         ),
     ) { mutableStateOf<ChatTarget?>(null) }
@@ -301,9 +374,10 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     val keyboard = LocalSoftwareKeyboardController.current
     val closeChat = {
         if (chat != null) {
+            chat?.draftEditor?.let { ClientSession.closeChatDraft(it.token) }
             focusManager.clearFocus()
             keyboard?.hide()
-            outgoingChannelScrimAlpha = null
+            channelChatSource = null
             chat = null
         }
     }
@@ -313,7 +387,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         if (connection != null && snapshot.serverChatTarget != connection) return false
         val peer = snapshot.privateChatPeer(member) ?: return false
         val conversation = peer.conversation ?: return false
-        chat = ChatTarget(conversation, peer.name, member = peer)
+        chat = ChatTarget(conversation, peer.name, member = peer, draftServer = snapshot.serverChatTarget)
         return true
     }
 
@@ -336,19 +410,23 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     }
 
     val currentChannelConversation = ui.snapshot.currentChannelConversation
+    LaunchedEffect(navigation.currentState, page) {
+        if (navigation.currentState == page) channelChatSource = null
+    }
     LaunchedEffect(ui.snapshot.status, ui.snapshot.serverChatTarget, currentChannelConversation) {
         if (ui.snapshot.status != "connected") {
             drawerExpanded = false
             selectedChannel = null
             closeChat()
         } else if (chat?.conversation?.let { it.startsWith("channel:") && it != currentChannelConversation } == true ||
-            chat?.serverChat?.let { it != ui.snapshot.serverChatTarget } == true) {
+            (chat?.serverChat ?: chat?.draftServer)?.let { it != ui.snapshot.serverChatTarget } == true) {
             closeChat()
         }
     }
 
     navigation.AnimatedContent(
         modifier = Modifier.fillMaxSize().background(Palette.background)
+            .onGloballyPositioned { pageOrigin = it.positionOnScreen().round() }
             .pointerInput(navigation.isRunning) {
                 if (navigation.isRunning) awaitPointerEventScope {
                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
@@ -384,14 +462,17 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 Scaffold(
                     containerColor = Palette.background,
                     contentWindowInsets = WindowInsets(0),
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                    modifier = Modifier.windowInsetsPadding(
+                        WindowInsets.safeDrawing.union(WindowInsets.systemBarsIgnoringVisibility)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                    ),
                     topBar = {
                         Header(ui) { target ->
                             if (chat == null && !navigation.isRunning) chat = ChatTarget(target.conversation, "", serverChat = target)
                         }
                     },
                     bottomBar = {
-                        Column(Modifier.background(Palette.bottom).navigationBarsPadding()) {
+                        Column(Modifier.background(Palette.bottom).windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)) {
                             PushToTalkBar(ui, requestPushToTalkPermission,
                                 active = page.key == "home" && !navigation.isRunning && !settingsModal &&
                                     editingBookmark == null && !showNewBookmark && deletingBookmark == null && selectedChannel == null)
@@ -435,7 +516,11 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                     tab == 0 -> ChannelScreen(
                                         ui,
                                         onSelect = { if (chat == null && !navigation.isRunning) selectedChannel = it },
-                                        onChat = { if (chat == null && !navigation.isRunning) chat = ChatTarget(it.conversation, it.name, channel = it) },
+                                        onChat = {
+                                            if (chat == null && !navigation.isRunning) {
+                                                chat = ChatTarget(it.conversation, it.name, channel = it, draftServer = ui.snapshot.serverChatTarget)
+                                            }
+                                        },
                                     )
                                     else -> MemberScreen(ui) { openPrivateChat(it) }
                                 } }
@@ -445,10 +530,12 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     }
                 }
             }
-            if (target.key == "home" && page.chat != null) {
-                // Carry the dialog's dimming onto the outgoing Home during the chat transition.
+            if (target.key == "home" && (selectedChannel != null || channelChatSource != null)) {
+                // Keep the backdrop in one window throughout the handoff.
                 Canvas(Modifier.matchParentSize()) {
-                    outgoingChannelScrimAlpha?.let { drawRect(ChannelDetailScrim, alpha = it.coerceIn(0f, 1f)) }
+                    val source = channelChatSource
+                    drawRect(ChannelDetailScrim, alpha = (source?.scrimAlpha ?: channelScrimAlpha.value).coerceIn(0f, 1f))
+                    source?.sheet?.let { drawImage(it.image, (it.topLeft - pageOrigin).toOffset()) }
                 }
             }
         }
@@ -490,13 +577,22 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
             channel,
             ui,
             onDismiss = { selectedChannel = null },
-            onPrivateChat = { member, connection ->
-                if (selectedChannel === channel && openPrivateChat(member, connection)) {
-                    outgoingChannelScrimAlpha = channelScrimAlpha.value
-                    selectedChannel = null
+            onPrivateChat = { member, connection, frame ->
+                if (selectedChannel === channel) {
+                    channelChatSource = ChannelChatSource(frame, channelScrimAlpha.value)
+                    try {
+                        // Render the same sheet in Home before removing the dialog window.
+                        homeView.awaitChannelSourceFrame()
+                        if (selectedChannel === channel && openPrivateChat(member, connection)) selectedChannel = null
+                    } finally {
+                        if (chat == null) channelChatSource = null
+                    }
                 }
             },
             sheetState = channelSheet,
+            scrimColor = Color.Transparent,
+            navigationButtonInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElementIgnoringVisibility
+                else WindowInsets.navigationBarsIgnoringVisibility,
         )
     }
 }
@@ -842,8 +938,10 @@ internal fun ChannelDialog(
     channel: Channel,
     ui: SessionUiState,
     onDismiss: () -> Unit,
-    onPrivateChat: (Member, ServerChatTarget) -> Unit,
+    onPrivateChat: suspend (Member, ServerChatTarget, ChannelSheetFrame?) -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    scrimColor: Color = ChannelDetailScrim,
+    navigationButtonInsets: WindowInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElement else WindowInsets.navigationBars,
 ) {
     var passwordPrompt by remember(channel.id) { mutableStateOf(false) }
     var password by remember(channel.id) { mutableStateOf("") }
@@ -855,6 +953,10 @@ internal fun ChannelDialog(
     var deleteError by remember(channel.id) { mutableStateOf<ChannelCommandResult?>(null) }
     var menu by remember(channel.id) { mutableStateOf(false) }
     var saving by remember(channel.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val sheetLayer = rememberGraphicsLayer()
+    var sheetTopLeft by remember { mutableStateOf(IntOffset.Zero) }
+    var openingPrivateChat by remember { mutableStateOf(false) }
     val current = ui.snapshot.channels.firstOrNull { it.id == channel.id } ?: channel
     val ownChannel = ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }?.channel
     val members = ui.snapshot.clients.filter { it.channel == channel.id }
@@ -876,15 +978,28 @@ internal fun ChannelDialog(
         if (ui.snapshot.channels.none { it.id == channel.id }) onDismiss()
     }
     val canDismiss = deleteRequest == null
-    val navigationButtonInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElement else WindowInsets.navigationBars
+    val sheetCornerRadius = 40.dp
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Palette.background, contentColor = Palette.text,
         // Keep system buttons outside the card. Material's content insets keep controls above the gesture handle.
         modifier = Modifier.windowInsetsPadding(navigationButtonInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-        shape = RoundedCornerShape(40.dp), dragHandle = null, scrimColor = ChannelDetailScrim,
+        shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = scrimColor,
+        // Include the sheet's content insets in the recorded layer.
+        contentWindowInsets = { WindowInsets(0) },
         sheetGesturesEnabled = canDismiss,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismiss, shouldDismissOnClickOutside = canDismiss)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(Modifier.fillMaxWidth()
+            .onGloballyPositioned { sheetTopLeft = it.positionOnScreen().round() }
+            .drawWithContent {
+                sheetLayer.setRoundRectOutline(cornerRadius = sheetCornerRadius.toPx())
+                sheetLayer.clip = true
+                sheetLayer.record {
+                    drawRect(Palette.background)
+                    this@drawWithContent.drawContent()
+                }
+                drawLayer(sheetLayer)
+            }
+            .windowInsetsPadding(BottomSheetDefaults.windowInsets)) {
             val contentPadding = 20.dp
             val spacing = 16.dp
             val headerMinimum = 44.dp
@@ -944,7 +1059,22 @@ internal fun ChannelDialog(
                         key(target, member.id, member.uid) {
                             val openChat: (() -> Unit)? =
                                 if (target != null && member.id != ui.snapshot.ownClient && member.conversation != null && deleteRequest == null) {
-                                    { if (deleteRequest == null) onPrivateChat(member, target) }
+                                    {
+                                        if (deleteRequest == null && !openingPrivateChat) {
+                                            openingPrivateChat = true
+                                            scope.launch {
+                                                try {
+                                                    val origin = sheetTopLeft
+                                                    val frame = if (sheetLayer.size != IntSize.Zero) {
+                                                        ChannelSheetFrame(sheetLayer.toImageBitmap(), origin)
+                                                    } else null
+                                                    onPrivateChat(member, target, frame)
+                                                } finally {
+                                                    openingPrivateChat = false
+                                                }
+                                            }
+                                        }
+                                    }
                                 } else null
                             MemberRow(member, onChat = openChat)
                         }
@@ -1479,15 +1609,33 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
     val context = LocalContext.current
     val messages = ui.messages.filter { it.conversation == target.conversation }
     val token = remember(target.conversation) { UUID.randomUUID().toString() }
-    var input by androidx.compose.runtime.saveable.rememberSaveable(target.conversation) { mutableStateOf("") }
+    val draft = target.draftEditor
+    var draftOpened by remember(draft) { mutableStateOf(false) }
+    var input by if (target.serverChat != null) rememberSaveable(target.conversation) { mutableStateOf("") }
+        else remember(target.conversation, draft) { mutableStateOf("") }
+    DisposableEffect(draft) {
+        onDispose { if (draft != null) ClientSession.closeChatDraft(draft.token) }
+    }
     var serverMessageRequests by remember(target.serverChat) { mutableStateOf(emptySet<String>()) }
     var showServerPermissionAlert by remember(target.serverChat) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val showsSenderName = target.channel != null || target.serverChat != null
+    val livePeer = target.conversation.takeIf { it.startsWith("client:") }
+        ?.let { ui.snapshot.onlineMember(it.removePrefix("client:")) }
+        ?.takeUnless { it.id == ui.snapshot.ownClient }
     val available = ui.snapshot.status == "connected" && when {
         target.serverChat != null -> target.serverChat == ui.snapshot.serverChatTarget
         target.channel != null -> ui.snapshot.currentChannelConversation == target.conversation
-        else -> target.member?.uid?.let { uid -> ui.snapshot.clients.any { it.uid == uid } } == true
+        else -> livePeer != null
+    }
+    if (draft != null && active && available && !draftOpened && draft.server == ui.snapshot.serverChatTarget) {
+        // The peer can leave before registration. Keep the same page eligible to retry when they return.
+        SideEffect {
+            ClientSession.openChatDraft(draft)?.let { saved ->
+                input = saved
+                draftOpened = true
+            }
+        }
     }
     val valid = active && available && input.trim().isNotEmpty() && input.toByteArray().size <= 8192
     LaunchedEffect(ui.messages, active, available, serverMessageRequests) {
@@ -1517,7 +1665,6 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
     LaunchedEffect(messages.size, keyboardHeight) {
         if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
     }
-    val livePeer = ui.snapshot.onlineMember(target.member?.uid)
     val peer = livePeer ?: target.member
     Column(Modifier.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).navigationBarsPadding().imePadding()) {
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
@@ -1567,12 +1714,19 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         HorizontalDivider(color = Palette.border, thickness = .5.dp)
         PushToTalkBar(ui, requestPermissions, active = active, showTarget = true)
         Row(Modifier.fillMaxWidth().background(Palette.bottom).padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BasicTextField(input, { input = it }, Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(5.dp)).background(Color.Black)
+            BasicTextField(input, { value ->
+                if (draft == null || ClientSession.editChatDraft(draft.token, value)) input = value
+            }, Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(5.dp)).background(Color.Black)
                 .then(if (input.toByteArray().size > 8192) Modifier.border(1.dp, Palette.disconnect, RoundedCornerShape(5.dp)) else Modifier).padding(horizontal = 7.dp, vertical = 6.dp),
-                textStyle = androidx.compose.ui.text.TextStyle(color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(Palette.accent), maxLines = 4,
+                textStyle = androidx.compose.ui.text.TextStyle(color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(Palette.accent),
+                maxLines = if (target.serverChat != null) 4 else 6,
                 decorationBox = { field -> Box {
                     if (input.isEmpty()) Text(stringResource(if (target.serverChat != null) R.string.server_chat_input_placeholder else R.string.chat_input_placeholder),
-                        color = Color(0xFF646468), fontSize = 17.sp, lineHeight = 20.sp)
+                        modifier = if (target.serverChat == null) {
+                            Modifier.matchParentSize().wrapContentHeight(unbounded = true)
+                        } else Modifier,
+                        color = Color(0xFF646468), fontSize = 17.sp, lineHeight = 20.sp,
+                        maxLines = if (target.serverChat == null) 1 else Int.MAX_VALUE)
                     field()
                 } })
             PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
@@ -1582,8 +1736,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                             serverMessageRequests += requestId
                             true
                         } ?: false
-                        target.channel != null -> ClientSession.sendChannelMessage(target.channel, input)
-                        target.member != null -> ClientSession.sendPrivateMessage(target.member, input)
+                        draft != null -> ClientSession.sendChatDraft(draft)
                         else -> false
                     }
                     if (sent) input = ""

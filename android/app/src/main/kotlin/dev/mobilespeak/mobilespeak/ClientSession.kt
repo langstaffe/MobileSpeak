@@ -17,6 +17,57 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+internal class ChatDrafts {
+    data class Editor(val token: String, val server: ServerChatTarget, val conversation: String)
+
+    private val texts = mutableMapOf<String, MutableMap<String, String>>()
+    private var lastServer: ServerChatTarget? = null
+    private var editor: Editor? = null
+    private var editorSuspended = false
+
+    fun observe(snapshot: Snapshot) {
+        val server = snapshot.serverChatTarget
+        // The core omits the server UID while reconnecting.
+        if (server != null || snapshot.status == "connecting") lastServer = server
+        editor?.let {
+            // The still-open page may only see the final snapshot when it returns to the foreground.
+            editorSuspended = snapshot.status == "reconnecting" && snapshot.connectionId == it.server.connectionId
+            if (!editorSuspended && (it.server != server || (it.conversation.startsWith("channel:") &&
+                    it.conversation != snapshot.currentChannelConversation))) editor = null
+        }
+    }
+
+    fun open(request: Editor, snapshot: Snapshot): String? {
+        if (request.server != snapshot.serverChatTarget || request.server.serverId.isEmpty()) return null
+        if (snapshot.currentChannelConversation != request.conversation &&
+            snapshot.clients.none { it.id != snapshot.ownClient && it.conversation == request.conversation }) return null
+        editor = request
+        editorSuspended = false
+        return texts[request.server.serverId]?.get(request.conversation).orEmpty()
+    }
+
+    fun text(token: String): String? = editor?.takeIf { !editorSuspended && it.token == token }?.let {
+        texts[it.server.serverId]?.get(it.conversation).orEmpty()
+    }
+
+    fun edit(token: String, text: String): Boolean {
+        val open = editor?.takeIf { !editorSuspended && it.token == token } ?: return false
+        if (text.isEmpty()) texts[open.server.serverId]?.remove(open.conversation)
+        else texts.getOrPut(open.server.serverId) { mutableMapOf() }[open.conversation] = text
+        return true
+    }
+
+    fun close(token: String) {
+        if (editor?.token == token) editor = null
+    }
+
+    fun disconnect() {
+        lastServer?.let { texts.remove(it.serverId) }
+        lastServer = null
+        editor = null
+    }
+}
+
 @SuppressLint("StaticFieldLeak") // The stored context is applicationContext and owns the process session.
 internal object ClientSession {
     private val handle by lazy { NativeCore.create(context).also { check(it != 0L) } }
@@ -45,6 +96,7 @@ internal object ClientSession {
     private var fileCacheClearRequest: Long? = null
     private var activeBookmarkId: String? = null
     private val connectionGate = ConnectionGate()
+    private val chatDrafts = ChatDrafts()
     private val channelCommandRequests = mutableMapOf<String, String>()
     private var pendingConnect: JSONObject? = null
     private var tailPollScheduled = false
@@ -193,13 +245,17 @@ internal object ClientSession {
         pendingConnect = command
         activeBookmarkId = bookmark.id
         connectionGate.begin(connectionId)
-        mutableState.update {
-            it.copy(
-                snapshot = Snapshot(status = "connecting", connectionId = connectionId),
-                soundPending = false,
-                microphoneMuted = it.microphoneMuted || !microphonePermission,
-                error = null, errorSource = null,
-            )
+        val connecting = Snapshot(status = "connecting", connectionId = connectionId)
+        synchronized(chatDrafts) {
+            chatDrafts.observe(connecting)
+            mutableState.update {
+                it.copy(
+                    snapshot = connecting,
+                    soundPending = false,
+                    microphoneMuted = it.microphoneMuted || !microphonePermission,
+                    error = null, errorSource = null,
+                )
+            }
         }
         updateService()
     }
@@ -216,15 +272,18 @@ internal object ClientSession {
         }
     }
 
-    fun disconnect() = coreExecutor.execute(::disconnectCore)
+    fun disconnect() = coreExecutor.execute { disconnectCore(userInitiated = true) }
 
-    private fun disconnectCore() {
+    private fun disconnectCore(userInitiated: Boolean = false) = synchronized(chatDrafts) {
         val submitted = pendingConnect == null
         pendingConnect = null
-        if (submitted && !send(JSONObject().put("type", "disconnect"))) { updateService(); return }
+        if (submitted && !send(JSONObject().put("type", "disconnect"))) { updateService(); return@synchronized }
         connectionGate.cancel()
         activeBookmarkId = null
-        mutableState.update { it.copy(snapshot = Snapshot(connectionId = connectionGate.id),
+        val disconnected = Snapshot(connectionId = connectionGate.id)
+        if (userInitiated) chatDrafts.disconnect()
+        chatDrafts.observe(disconnected)
+        mutableState.update { it.copy(snapshot = disconnected,
             soundPending = submitted && (it.snapshot.status == "connected" || it.soundPending),
             messages = emptyList(), unread = Unread()) }
         updateService()
@@ -397,6 +456,27 @@ internal object ClientSession {
             .put("client", member.id).put("uid", uid).put("message", text))
     }
 
+    fun openChatDraft(editor: ChatDrafts.Editor): String? = synchronized(chatDrafts) {
+        chatDrafts.open(editor, state.value.snapshot)
+    }
+
+    fun editChatDraft(token: String, text: String): Boolean = synchronized(chatDrafts) { chatDrafts.edit(token, text) }
+    fun closeChatDraft(token: String) = synchronized(chatDrafts) { chatDrafts.close(token) }
+
+    fun sendChatDraft(editor: ChatDrafts.Editor): Boolean = synchronized(chatDrafts) {
+        val text = chatDrafts.text(editor.token) ?: return false
+        val snapshot = state.value.snapshot
+        if (snapshot.serverChatTarget != editor.server || text.isBlank() || text.toByteArray().size > 8192) return false
+        val sent = if (snapshot.currentChannelConversation == editor.conversation) {
+            snapshot.channels.firstOrNull { it.conversation == editor.conversation }?.let { sendChannelMessage(it, text) }
+        } else {
+            snapshot.clients.firstOrNull { it.id != snapshot.ownClient && it.conversation == editor.conversation }
+                ?.let { sendPrivateMessage(it, text) }
+        }
+        if (sent == true) chatDrafts.edit(editor.token, "")
+        sent == true
+    }
+
     fun setChatVisible(server: String, conversation: String, token: String, visible: Boolean, connectionId: String?) {
         send(JSONObject().put("type", "set_chat_visible").put("server", server)
             .put("conversation", conversation).put("token", token).put("visible", visible).put("connectionId", connectionId))
@@ -501,7 +581,7 @@ internal object ClientSession {
                     val identity = event.getJSONObject("value")
                     runCatching { store.saveIdentity(identity) }.onFailure {
                         fail(localizedFailureSource(R.string.error_identity_save, it))
-                        disconnect()
+                        coreExecutor.execute { disconnectCore() }
                         return
                     }
                 }
@@ -561,19 +641,22 @@ internal object ClientSession {
         if (!connectionGate.accepts(nextSnapshot.connectionId, nextSnapshot.status)) return
         val chats = if (envelope.get("chats") == JSONObject.NULL) null else envelope.getJSONArray("chats").objects().map(JSONObject::chatMessage)
         val unread = envelope.optJSONObject("unread")?.unread() ?: Unread()
-        mutableState.update { latest ->
-            latest.copy(
-                snapshot = nextSnapshot,
-                soundPending = envelope.optBoolean("soundPending", false),
-                receiveAgc = envelope.optJSONObject("receiveAudio")?.optBoolean("agc", true) ?: latest.receiveAgc,
-                userVolumesOpen = latest.userVolumesOpen && nextSnapshot.status == "connected",
-                channelFiles = envelope.optJSONObject("channelFiles")?.channelFiles() ?: latest.channelFiles,
-                messages = chats ?: latest.messages,
-                unread = unread,
-                error = eventError?.render(context.languageContext()) ?: latest.error,
-                errorSource = eventError ?: latest.errorSource,
-                microphoneMuted = if (audioMuted) true else latest.microphoneMuted,
-            )
+        synchronized(chatDrafts) {
+            chatDrafts.observe(nextSnapshot)
+            mutableState.update { latest ->
+                latest.copy(
+                    snapshot = nextSnapshot,
+                    soundPending = envelope.optBoolean("soundPending", false),
+                    receiveAgc = envelope.optJSONObject("receiveAudio")?.optBoolean("agc", true) ?: latest.receiveAgc,
+                    userVolumesOpen = latest.userVolumesOpen && nextSnapshot.status == "connected",
+                    channelFiles = envelope.optJSONObject("channelFiles")?.channelFiles() ?: latest.channelFiles,
+                    messages = chats ?: latest.messages,
+                    unread = unread,
+                    error = eventError?.render(context.languageContext()) ?: latest.error,
+                    errorSource = eventError ?: latest.errorSource,
+                    microphoneMuted = if (audioMuted) true else latest.microphoneMuted,
+                )
+            }
         }
         if (nextSnapshot.status == "connected") {
             updateAutomaticTitle(nextSnapshot.server)
@@ -702,7 +785,7 @@ internal object ClientSession {
 
     fun voiceServiceStarted(service: VoiceService, disconnect: Boolean, connectionId: String?) = coreExecutor.execute {
         if (voiceService !== service) return@execute
-        if (disconnect && connectionId == state.value.snapshot.connectionId) disconnectCore()
+        if (disconnect && connectionId == state.value.snapshot.connectionId) disconnectCore(userInitiated = true)
         else updateService()
     }
 

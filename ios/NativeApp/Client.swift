@@ -134,6 +134,50 @@ struct Snapshot: Decodable, Equatable {
     }
 }
 
+struct ChatDrafts {
+    private var texts: [String: [String: String]] = [:]
+    private var lastServer: ServerChatTarget?
+    private var editor: (token: UUID, server: ServerChatTarget, conversation: String)?
+
+    mutating func observe(_ snapshot: Snapshot) {
+        // The core omits the server UID while reconnecting.
+        if let server = snapshot.serverChatTarget { lastServer = server }
+        else if snapshot.status == "connecting" { lastServer = nil }
+        if let editor, editor.server != snapshot.serverChatTarget ||
+            (editor.conversation.hasPrefix("channel:") && editor.conversation != snapshot.currentChannelConversation) {
+            self.editor = nil
+        }
+    }
+
+    mutating func open(_ conversation: String, token: UUID, snapshot: Snapshot) -> String? {
+        guard let server = snapshot.serverChatTarget, !server.serverId.isEmpty else { return nil }
+        guard snapshot.currentChannelConversation == conversation ||
+            snapshot.clients.contains(where: { $0.id != snapshot.ownClient && $0.conversation == conversation }) else { return nil }
+        editor = (token, server, conversation)
+        return texts[server.serverId]?[conversation] ?? ""
+    }
+
+    @discardableResult mutating func edit(_ text: String, token: UUID) -> Bool {
+        guard let editor, editor.token == token else { return false }
+        texts[editor.server.serverId, default: [:]][editor.conversation] = text.isEmpty ? nil : text
+        return true
+    }
+
+    func isOpen(_ token: UUID, conversation: String) -> Bool {
+        editor?.token == token && editor?.conversation == conversation
+    }
+
+    mutating func close(_ token: UUID) {
+        if editor?.token == token { editor = nil }
+    }
+
+    mutating func disconnect() {
+        if let lastServer { texts[lastServer.serverId] = nil }
+        lastServer = nil
+        editor = nil
+    }
+}
+
 enum NetworkGrade: String, Decodable { case good, fair, poor }
 struct NetworkSample: Decodable, Equatable {
     let second: UInt64
@@ -314,7 +358,10 @@ private func coreChanged(_ context: Int) {
     #endif
     private var connectionStarted: TimeInterval?
     let handle: UnsafeMutableRawPointer
-    @Published var state = Snapshot()
+    @Published var state = Snapshot() {
+        didSet { chatDrafts.observe(state) }
+    }
+    var chatDrafts = ChatDrafts()
     @Published var channelFiles = ChannelFilesState()
     @Published private(set) var channelCommandResults: [String: ChannelCommandResult] = [:]
     private var channelCommandRequests: [String: String] = [:]
@@ -875,6 +922,7 @@ private func coreChanged(_ context: Int) {
         endPushToTalk()
         let established = connected || reconnecting
         do { try send(["type": "disconnect"]) } catch { self.error = localized(error, for: .error); return }
+        chatDrafts.disconnect()
         connectionStarted = nil
         activeBookmark = nil
         acceptingConnection = false; intent += 1
