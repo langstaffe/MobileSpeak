@@ -15,7 +15,7 @@
 
 <p align="center">
   简体中文 · 繁體中文 · English · Deutsch · Русский · Polski<br>
-  Español · Español (México) · Français · Português (Brasil)
+  Español · Español (México) · Français · Português (Brasil) · 日本語 · 한국어
 </p>
 
 <h2 align="center">Current Feature Support</h2>
@@ -59,7 +59,7 @@
     <tr><td style="vertical-align: middle; text-align: center;">Change your avatar</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">✅</td></tr>
     <tr><td style="vertical-align: middle; text-align: center;">File, image, and link sharing (TeamSpeak 6 only)</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">❌</td></tr>
     <tr><td style="vertical-align: middle; text-align: center;">File transfers</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">✅</td></tr>
-    <tr><td style="vertical-align: middle; text-align: center;">Create and manage channels and subchannels</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">❌</td></tr>
+    <tr><td style="vertical-align: middle; text-align: center;">Create and manage channels and subchannels</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">✅</td></tr>
     <tr><td style="vertical-align: middle; text-align: center;">Hierarchical permission system</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">❌</td></tr>
     <tr><td style="vertical-align: middle; text-align: center;">Server and channel group management</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">❌</td></tr>
     <tr><td style="vertical-align: middle; text-align: center;">Kick and ban management</td><td style="vertical-align: middle; text-align: center;">✅</td><td style="vertical-align: middle; text-align: center;">❌</td></tr>
