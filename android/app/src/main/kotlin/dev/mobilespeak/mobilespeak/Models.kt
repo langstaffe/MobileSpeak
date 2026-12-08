@@ -52,8 +52,8 @@ data class Member(
     val statusIcon get() = if (away) "afk" else if (deafened) "speaker-off" else if (muted) "mic-off" else null
 }
 
-data class ServerChatTarget(val serverId: String, val connectionId: String) {
-    val conversation get() = "server:$serverId"
+data class ServerConnectionTarget(val serverId: String, val connectionId: String) {
+    val eventsVisibility get() = "server-events:$serverId"
 }
 
 data class Snapshot(
@@ -67,8 +67,8 @@ data class Snapshot(
     val networkQuality: NetworkQuality? = null,
     val connectionId: String? = null,
 ) {
-    val serverChatTarget: ServerChatTarget?
-        get() = if (status == "connected" && serverId != null && connectionId != null) ServerChatTarget(serverId, connectionId) else null
+    val serverConnectionTarget: ServerConnectionTarget?
+        get() = if (status == "connected" && serverId != null && connectionId != null) ServerConnectionTarget(serverId, connectionId) else null
 
     val currentChannelConversation: String?
         get() {
@@ -146,16 +146,39 @@ data class ChatMessage(
     val status: String,
     val error: String?,
     val senderUid: String = "",
-) {
-    val serverPermissionDenied get() = own && status == "failed" && error == "server_message_permission_denied"
-}
+)
+
+data class ServerEventRecord(
+    val id: Long,
+    val timestamp: Long,
+    val kind: String,
+    val key: String,
+    val args: List<String>,
+    val actor: String?,
+    val reason: String?,
+)
+
+data class ServerEventLog(
+    val serverId: String? = null,
+    val entries: List<ServerEventRecord> = emptyList(),
+)
+
+internal fun JSONObject.serverEventLog() = ServerEventLog(
+    stringOrNull("serverId"),
+    getJSONArray("entries").objects().map { row ->
+        val args = row.getJSONArray("args")
+        ServerEventRecord(
+            row.getLong("id"), row.getLong("timestamp"), row.getString("kind"), row.getString("key"),
+            List(args.length(), args::getString), row.stringOrNull("actor"), row.stringOrNull("reason"),
+        )
+    },
+)
 
 data class Unread(
     val serverId: String? = null,
     val channel: String? = null,
     val channelCount: Long = 0,
     val privateCounts: Map<String, Int> = emptyMap(),
-    val serverCount: Long = 0,
     val channelCounts: Map<String, Long>? = null,
 ) {
     val countsByChannel: Map<String, Long>
@@ -175,7 +198,6 @@ data class Unread(
 internal fun JSONObject.unread() = Unread(
     stringOrNull("serverId"), stringOrNull("channel"), getLong("channelCount"),
     getJSONObject("privateCounts").let { counts -> counts.keys().asSequence().associateWith { counts.getInt(it) } },
-    optLong("serverCount", 0),
     optJSONObject("channelCounts")?.let { counts -> counts.keys().asSequence().associateWith { counts.getLong(it) } },
 )
 
@@ -264,6 +286,7 @@ data class SessionUiState(
     val fileCacheMessage: String? = null,
     val fileCacheMessageSource: LocalizedMessage? = null,
     val messages: List<ChatMessage> = emptyList(),
+    val serverEventLog: ServerEventLog = ServerEventLog(),
     val unread: Unread = Unread(),
     val bookmarks: List<Bookmark> = emptyList(),
     val error: String? = null,

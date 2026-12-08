@@ -126,9 +126,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -274,8 +279,12 @@ private suspend fun View.awaitChannelSourceFrame() {
     } else withFrameNanos { }
 }
 
-private data class PageTarget(val chat: ChatTarget? = null, val settings: String? = null) {
-    val key: String get() = chat?.conversation ?: settings ?: "home"
+private data class PageTarget(
+    val chat: ChatTarget?,
+    val settings: String?,
+    val serverEvents: ServerConnectionTarget?,
+) {
+    val key: String get() = chat?.conversation ?: settings ?: serverEvents?.eventsVisibility ?: "home"
 }
 
 internal data class ChatTarget(
@@ -283,8 +292,7 @@ internal data class ChatTarget(
     val title: String,
     val channel: Channel? = null,
     val member: Member? = null,
-    val serverChat: ServerChatTarget? = null,
-    val draftServer: ServerChatTarget? = null,
+    val draftServer: ServerConnectionTarget? = null,
 ) {
     val draftEditor = draftServer?.let { ChatDrafts.Editor(UUID.randomUUID().toString(), it, conversation) }
 }
@@ -350,22 +358,27 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         stateSaver = androidx.compose.runtime.saveable.listSaver<ChatTarget?, String>(
             save = { target -> target?.let {
                 val saved = listOf(it.conversation, it.title)
-                (it.serverChat ?: it.draftServer)?.let { server -> saved + listOf(server.serverId, server.connectionId) } ?: saved
+                it.draftServer?.let { server -> saved + listOf(server.serverId, server.connectionId) } ?: saved
             } ?: emptyList() },
-            restore = { saved -> saved.firstOrNull()?.let { conversation ->
-                val server = if (saved.size == 4) ServerChatTarget(saved[2], saved[3]) else null
-                val serverChat = conversation.startsWith("server:")
+            restore = { saved -> saved.firstOrNull()?.takeIf { it.startsWith("client:") || it.startsWith("channel:") }?.let { conversation ->
+                val server = if (saved.size == 4) ServerConnectionTarget(saved[2], saved[3]) else null
                 ChatTarget(conversation, saved[1],
                     channel = ui.snapshot.channels.firstOrNull { it.conversation == conversation },
                     member = ui.snapshot.clients.firstOrNull { it.conversation == conversation },
-                    serverChat = server.takeIf { serverChat }, draftServer = server.takeUnless { serverChat })
+                    draftServer = server)
             } },
         ),
     ) { mutableStateOf<ChatTarget?>(null) }
 
     var settingsPage by rememberSaveable { mutableStateOf<String?>(null) }
     var settingsModal by remember { mutableStateOf(false) }
-    val page = PageTarget(chat, settingsPage)
+    var serverEvents by rememberSaveable(
+        stateSaver = androidx.compose.runtime.saveable.listSaver<ServerConnectionTarget?, String>(
+            save = { it?.let { listOf(it.serverId, it.connectionId) } ?: emptyList() },
+            restore = { if (it.size == 2) ServerConnectionTarget(it[0], it[1]) else null },
+        ),
+    ) { mutableStateOf<ServerConnectionTarget?>(null) }
+    val page = PageTarget(chat, settingsPage, serverEvents)
     val navigation = updateTransition(page, label = "Page navigation")
     val homeState = rememberSaveableStateHolder()
     // Track connection changes even while home is removed for chat or settings details.
@@ -381,26 +394,27 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
             chat = null
         }
     }
-    fun openPrivateChat(member: Member, connection: ServerChatTarget? = null): Boolean {
-        if (chat != null || settingsPage != null || navigation.isRunning) return false
+    fun openPrivateChat(member: Member, connection: ServerConnectionTarget? = null): Boolean {
+        if (chat != null || settingsPage != null || serverEvents != null || navigation.isRunning) return false
         val snapshot = ClientSession.state.value.snapshot
-        if (connection != null && snapshot.serverChatTarget != connection) return false
+        if (connection != null && snapshot.serverConnectionTarget != connection) return false
         val peer = snapshot.privateChatPeer(member) ?: return false
         val conversation = peer.conversation ?: return false
-        chat = ChatTarget(conversation, peer.name, member = peer, draftServer = snapshot.serverChatTarget)
+        chat = ChatTarget(conversation, peer.name, member = peer, draftServer = snapshot.serverConnectionTarget)
         return true
     }
 
     LaunchedEffect(openAbout) {
-        if (openAbout) { closeChat(); tab = 2; settingsPage = "about"; consumedAbout() }
+        if (openAbout) { closeChat(); serverEvents = null; tab = 2; settingsPage = "about"; consumedAbout() }
     }
 
     LaunchedEffect(tab) { ClientSession.cancelPushToTalk() }
 
-    BackHandler(enabled = navigation.isRunning || settingsPage != null || chat != null || selectedChannel != null || editingBookmark != null || showNewBookmark || drawerExpanded) {
+    BackHandler(enabled = navigation.isRunning || settingsPage != null || chat != null || serverEvents != null || selectedChannel != null || editingBookmark != null || showNewBookmark || drawerExpanded) {
         when {
             settingsPage != null -> settingsPage = null
             chat != null -> closeChat()
+            serverEvents != null -> serverEvents = null
             navigation.isRunning -> Unit
             selectedChannel != null -> selectedChannel = null
             editingBookmark != null -> editingBookmark = null
@@ -413,14 +427,20 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     LaunchedEffect(navigation.currentState, page) {
         if (navigation.currentState == page) channelChatSource = null
     }
-    LaunchedEffect(ui.snapshot.status, ui.snapshot.serverChatTarget, currentChannelConversation) {
+    LaunchedEffect(ui.snapshot.status, ui.snapshot.serverConnectionTarget, currentChannelConversation) {
         if (ui.snapshot.status != "connected") {
             drawerExpanded = false
             selectedChannel = null
             closeChat()
         } else if (chat?.conversation?.let { it.startsWith("channel:") && it != currentChannelConversation } == true ||
-            (chat?.serverChat ?: chat?.draftServer)?.let { it != ui.snapshot.serverChatTarget } == true) {
+            chat?.draftServer?.let { it != ui.snapshot.serverConnectionTarget } == true) {
             closeChat()
+        }
+    }
+
+    LaunchedEffect(serverEvents, ui.snapshot.connectionId, ui.serverEventLog.serverId) {
+        serverEvents?.let {
+            if (it.connectionId != ui.snapshot.connectionId || it.serverId != ui.serverEventLog.serverId) serverEvents = null
         }
     }
 
@@ -444,6 +464,9 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 SettingsDetailPage(target.settings, onBack = { settingsPage = null }, onModal = { settingsModal = it })
             } else if (target.chat != null) {
                 ChatScreen(target.chat, ui, active = chat?.conversation == target.chat.conversation && !navigation.isRunning, onBack = closeChat, requestPermissions = requestPushToTalkPermission)
+            } else if (target.serverEvents != null) {
+                ServerEventsScreen(target.serverEvents, ui, active = serverEvents == target.serverEvents && !navigation.isRunning,
+                    onBack = { serverEvents = null })
             } else homeState.SaveableStateProvider("home") {
                 val tabState = rememberSaveableStateHolder()
                 var savedConnectionKey by rememberSaveable { mutableStateOf(connectionKey) }
@@ -468,7 +491,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     ),
                     topBar = {
                         Header(ui) { target ->
-                            if (chat == null && !navigation.isRunning) chat = ChatTarget(target.conversation, "", serverChat = target)
+                            if (serverEvents == null && chat == null && !navigation.isRunning) serverEvents = target
                         }
                     },
                     bottomBar = {
@@ -518,7 +541,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                         onSelect = { if (chat == null && !navigation.isRunning) selectedChannel = it },
                                         onChat = {
                                             if (chat == null && !navigation.isRunning) {
-                                                chat = ChatTarget(it.conversation, it.name, channel = it, draftServer = ui.snapshot.serverChatTarget)
+                                                chat = ChatTarget(it.conversation, it.name, channel = it, draftServer = ui.snapshot.serverConnectionTarget)
                                             }
                                         },
                                     )
@@ -598,7 +621,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
 }
 
 @Composable
-internal fun Header(ui: SessionUiState, onServerChat: (ServerChatTarget) -> Unit = {}) {
+internal fun Header(ui: SessionUiState, onServerEvents: (ServerConnectionTarget) -> Unit = {}) {
     val disconnectLabel = stringResource(R.string.action_disconnect)
     Column {
     Row(
@@ -607,25 +630,18 @@ internal fun Header(ui: SessionUiState, onServerChat: (ServerChatTarget) -> Unit
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         val server = ui.snapshot.server
-        val chat = ui.snapshot.serverChatTarget
-        if (server != null && chat != null) {
-            val label = stringResource(R.string.server_chat_open, server)
-            val unread = if (ui.unread.serverId == chat.serverId) ui.unread.serverCount else 0L
-            val unreadLabel = if (unread > 0) stringResource(R.string.server_chat_unread, unread) else null
+        val target = ui.snapshot.serverConnectionTarget
+        if (server != null && target != null) {
+            val label = stringResource(R.string.server_events_open, server)
             Row(
                 Modifier.weight(1f).heightIn(min = 48.dp)
-                    .clickable(interactionSource = null, indication = RowPressFeedback, role = Role.Button) { onServerChat(chat) }
-                    .clearAndSetSemantics {
-                        contentDescription = label
-                        if (unreadLabel != null) stateDescription = unreadLabel
-                    },
+                    .clickable(interactionSource = null, indication = RowPressFeedback, role = Role.Button) { onServerEvents(target) }
+                    .clearAndSetSemantics { contentDescription = label },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
             ) {
                 Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-                    Icon(UiIcons.Chat, null, Modifier.size(28.dp), tint = Color.White)
-                    UnreadBadge(minOf(unread, 100L).toInt(), Modifier.align(Alignment.TopEnd)
-                        .offset(x = 5.dp, y = (-5).dp))
+                    Icon(UiIcons.ServerEvents, null, Modifier.size(28.dp), tint = Color.White)
                 }
                 Text(server, fontSize = 16.sp, lineHeight = 19.sp,
                     overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.ExtraBold, maxLines = 1)
@@ -838,7 +854,7 @@ private fun PageTitle(title: String, modifier: Modifier = Modifier) {
 internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onChat: (Channel) -> Unit) {
     val haptic = LocalHapticFeedback.current
     val ownChannel = ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }?.channel
-    val target = ui.snapshot.serverChatTarget
+    val target = ui.snapshot.serverConnectionTarget
     val listState = rememberLazyListState()
     val tree = remember(ui.snapshot.channels) { orderedChannels(ui.snapshot.channels) }
     var creating by remember(target) { mutableStateOf(false) }
@@ -890,7 +906,7 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
                     textAlign = when { marker.startsWith("[c") -> TextAlign.Center; marker.startsWith("[r") -> TextAlign.End; else -> TextAlign.Start })
             } else {
                 val unread = ui.unread.channelUnread(ui.snapshot, channel, selected)
-                val unreadLabel = if (unread > 0) stringResource(R.string.server_chat_unread, unread) else null
+                val unreadLabel = if (unread > 0) stringResource(R.string.chat_unread, unread) else null
                 val showsChat = selected || unread > 0
                 Box(card.border(if (selected) 2.dp else 1.dp, if (selected) Palette.accent else Palette.border, shape).padding(10.dp).padding(start = 4.dp)) {
                     Column(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = RowPressFeedback) {
@@ -938,7 +954,7 @@ internal fun ChannelDialog(
     channel: Channel,
     ui: SessionUiState,
     onDismiss: () -> Unit,
-    onPrivateChat: suspend (Member, ServerChatTarget, ChannelSheetFrame?) -> Unit,
+    onPrivateChat: suspend (Member, ServerConnectionTarget, ChannelSheetFrame?) -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     scrimColor: Color = ChannelDetailScrim,
     navigationButtonInsets: WindowInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElement else WindowInsets.navigationBars,
@@ -961,7 +977,7 @@ internal fun ChannelDialog(
     val ownChannel = ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }?.channel
     val members = ui.snapshot.clients.filter { it.channel == channel.id }
     val hasMembersOrChildren = members.isNotEmpty() || ui.snapshot.channels.any { it.parent == current.id }
-    val target = ui.snapshot.serverChatTarget
+    val target = ui.snapshot.serverConnectionTarget
     val deleteResult = ui.channelCommandResults["delete"]
     LaunchedEffect(deleteResult) {
         if (deleteResult != null && deleteResult.requestId == deleteRequest) {
@@ -1605,30 +1621,92 @@ private fun VoiceBar(ui: SessionUiState, requestPermissions: () -> Unit) {
 }
 
 @Composable
+internal fun ServerEventsScreen(target: ServerConnectionTarget, ui: SessionUiState, active: Boolean, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val connected = target == ui.snapshot.serverConnectionTarget
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, target, active) {
+        if (!active) return@LaunchedEffect
+        // Recheck the session on every start, even if the UI missed a reconnect in the background.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val token = UUID.randomUUID().toString()
+            try {
+                ClientSession.state.map { it.snapshot.serverConnectionTarget == target }
+                    .distinctUntilChanged()
+                    .collect { visible ->
+                        ClientSession.setChatVisible(target.serverId, target.eventsVisibility, token, visible, target.connectionId)
+                    }
+            } finally {
+                ClientSession.setChatVisible(target.serverId, target.eventsVisibility, token, false, target.connectionId)
+            }
+        }
+    }
+
+    val entries = ui.serverEventLog.entries.takeIf { ui.serverEventLog.serverId == target.serverId } ?: emptyList()
+    val locale = context.languageContext().resources.configuration.locales[0]
+    val dateFormat = remember(locale) {
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM, locale)
+    }
+    Column(Modifier.fillMaxSize().background(Palette.background)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .navigationBarsPadding()) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart).size(44.dp)) {
+                Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = Palette.text)
+            }
+            Text(stringResource(R.string.server_events_title),
+                Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
+                color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center)
+        }
+        if (!connected) {
+            Text(stringResource(if (ui.snapshot.status == "reconnecting") R.string.status_reconnecting else R.string.status_disconnected),
+                Modifier.fillMaxWidth().background(Palette.card).padding(horizontal = 14.dp, vertical = 8.dp),
+                color = Palette.muted, fontSize = 12.sp, lineHeight = 14.sp)
+        }
+        if (entries.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.server_events_empty), color = Palette.muted,
+                    fontSize = 17.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(entries, key = { it.id }) { entry ->
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(dateFormat.format(java.util.Date(entry.timestamp)), color = Palette.muted,
+                            fontSize = 12.sp, lineHeight = 14.sp)
+                        SelectionContainer {
+                            Text(entry.localizedBody(context), color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean, requestPermissions: () -> Unit = {}, onBack: () -> Unit) {
     val context = LocalContext.current
     val messages = ui.messages.filter { it.conversation == target.conversation }
     val token = remember(target.conversation) { UUID.randomUUID().toString() }
     val draft = target.draftEditor
     var draftOpened by remember(draft) { mutableStateOf(false) }
-    var input by if (target.serverChat != null) rememberSaveable(target.conversation) { mutableStateOf("") }
-        else remember(target.conversation, draft) { mutableStateOf("") }
+    var input by remember(target.conversation, draft) { mutableStateOf("") }
     DisposableEffect(draft) {
         onDispose { if (draft != null) ClientSession.closeChatDraft(draft.token) }
     }
-    var serverMessageRequests by remember(target.serverChat) { mutableStateOf(emptySet<String>()) }
-    var showServerPermissionAlert by remember(target.serverChat) { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val showsSenderName = target.channel != null || target.serverChat != null
+    val showsSenderName = target.channel != null
     val livePeer = target.conversation.takeIf { it.startsWith("client:") }
         ?.let { ui.snapshot.onlineMember(it.removePrefix("client:")) }
         ?.takeUnless { it.id == ui.snapshot.ownClient }
     val available = ui.snapshot.status == "connected" && when {
-        target.serverChat != null -> target.serverChat == ui.snapshot.serverChatTarget
         target.channel != null -> ui.snapshot.currentChannelConversation == target.conversation
         else -> livePeer != null
     }
-    if (draft != null && active && available && !draftOpened && draft.server == ui.snapshot.serverChatTarget) {
+    if (draft != null && active && available && !draftOpened && draft.server == ui.snapshot.serverConnectionTarget) {
         // The peer can leave before registration. Keep the same page eligible to retry when they return.
         SideEffect {
             ClientSession.openChatDraft(draft)?.let { saved ->
@@ -1638,25 +1716,8 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         }
     }
     val valid = active && available && input.trim().isNotEmpty() && input.toByteArray().size <= 8192
-    LaunchedEffect(ui.messages, active, available, serverMessageRequests) {
-        if (!active || !available) {
-            serverMessageRequests = emptySet()
-            showServerPermissionAlert = false
-        } else if (serverMessageRequests.isNotEmpty()) {
-            val finished = messages.filter { it.status != "pending" && it.id in serverMessageRequests }
-            serverMessageRequests -= finished.map { it.id }
-            if (finished.any { it.serverPermissionDenied }) showServerPermissionAlert = true
-        }
-    }
-    if (active && available && showServerPermissionAlert) AlertDialog(
-        onDismissRequest = { showServerPermissionAlert = false },
-        title = { Text(stringResource(R.string.chat_send_failed)) },
-        text = { Text(stringResource(R.string.error_server_message_permission_denied)) },
-        confirmButton = { TextButton(onClick = { showServerPermissionAlert = false }) { Text(stringResource(R.string.action_close)) } },
-        containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text,
-    )
-    val visibleServer = if (active && (available || (target.channel == null && target.serverChat == null))) ui.snapshot.serverId else null
-    val visibleConnection = target.serverChat?.connectionId ?: ui.snapshot.connectionId.takeIf { target.channel != null }
+    val visibleServer = if (active && (available || target.channel == null)) ui.snapshot.serverId else null
+    val visibleConnection = ui.snapshot.connectionId.takeIf { target.channel != null }
     DisposableEffect(target, visibleServer, visibleConnection) {
         if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, true, visibleConnection)
         onDispose { if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, false, visibleConnection) }
@@ -1673,7 +1734,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
             }
             Row(Modifier.align(Alignment.Center).padding(horizontal = 52.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 peer?.let { Avatar(it.name, livePeer?.avatarPath ?: target.member?.avatarPath, livePeer?.speaking == true, 30, livePeer, accessible = false) }
-                val title = if (target.serverChat != null) stringResource(R.string.server_chat_title) else peer?.name ?: target.title
+                val title = peer?.name ?: target.title
                 val description = livePeer?.accessibilityLabel(context) ?: title
                 Text(title, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -1698,7 +1759,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                             }
                             if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = Palette.muted)
                             if (message.own && message.status == "failed") Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val error = if (message.serverPermissionDenied) "message_send_failed" else message.error
+                                val error = message.error
                                 Icon(UiIcons.Error, stringResource(R.string.chat_send_failed), Modifier.size(12.dp), tint = Palette.disconnect)
                                 Text(error?.let { context.localizedCoreError(it, "") } ?: stringResource(R.string.chat_send_failed), fontSize = 11.sp, lineHeight = 13.sp, color = Palette.disconnect)
                             }
@@ -1719,27 +1780,16 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
             }, Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(5.dp)).background(Color.Black)
                 .then(if (input.toByteArray().size > 8192) Modifier.border(1.dp, Palette.disconnect, RoundedCornerShape(5.dp)) else Modifier).padding(horizontal = 7.dp, vertical = 6.dp),
                 textStyle = androidx.compose.ui.text.TextStyle(color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(Palette.accent),
-                maxLines = if (target.serverChat != null) 4 else 6,
+                maxLines = 6,
                 decorationBox = { field -> Box {
-                    if (input.isEmpty()) Text(stringResource(if (target.serverChat != null) R.string.server_chat_input_placeholder else R.string.chat_input_placeholder),
-                        modifier = if (target.serverChat == null) {
-                            Modifier.matchParentSize().wrapContentHeight(unbounded = true)
-                        } else Modifier,
-                        color = Color(0xFF646468), fontSize = 17.sp, lineHeight = 20.sp,
-                        maxLines = if (target.serverChat == null) 1 else Int.MAX_VALUE)
+                    if (input.isEmpty()) Text(stringResource(R.string.chat_input_placeholder),
+                        modifier = Modifier.matchParentSize().wrapContentHeight(unbounded = true),
+                        color = Color(0xFF646468), fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1)
                     field()
                 } })
             PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
                 IconButton(interactionSource = source, enabled = valid, onClick = {
-                    val sent = when {
-                        target.serverChat != null -> ClientSession.sendServerMessage(target.serverChat, input)?.let { requestId ->
-                            serverMessageRequests += requestId
-                            true
-                        } ?: false
-                        draft != null -> ClientSession.sendChatDraft(draft)
-                        else -> false
-                    }
-                    if (sent) input = ""
+                    if (draft != null && ClientSession.sendChatDraft(draft)) input = ""
                 }, modifier = Modifier.size(38.dp).then(feedback)) {
                     Icon(UiIcons.Send, stringResource(R.string.action_send), Modifier.size(22.dp), tint = if (valid) Palette.text else Palette.muted)
                 }

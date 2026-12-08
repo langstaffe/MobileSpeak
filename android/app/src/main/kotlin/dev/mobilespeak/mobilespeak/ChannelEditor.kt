@@ -47,7 +47,7 @@ import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.roundToInt
 
-internal data class ChannelEditSelection(val channel: Channel, val target: ServerChatTarget)
+internal data class ChannelEditSelection(val channel: Channel, val target: ServerConnectionTarget)
 
 internal val channelFormBackground = Color(0xFF1C1C1E)
 private val channelFormGroup = Color(0xFF2C2C2E)
@@ -112,7 +112,7 @@ private fun ChannelFormError(error: ChannelCommandResult?) {
 
 @Composable
 internal fun ChannelCreator(
-    target: ServerChatTarget, parent: Channel?, result: ChannelCommandResult?,
+    target: ServerConnectionTarget, parent: Channel?, result: ChannelCommandResult?,
     onSaving: (Boolean) -> Unit, onClose: () -> Unit, onCreated: (Long) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }

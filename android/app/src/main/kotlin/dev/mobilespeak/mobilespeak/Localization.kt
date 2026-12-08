@@ -111,6 +111,35 @@ internal fun Context.localizedFileDate(timestamp: Long): String = java.text.Date
     java.text.DateFormat.SHORT, java.text.DateFormat.SHORT, languageContext().resources.configuration.locales[0],
 ).format(java.util.Date(timestamp * 1000))
 
+internal fun ServerEventRecord.localizedBody(context: Context): String {
+    val resource = when (key) {
+        "server_event_client_connected" -> R.string.server_event_client_connected
+        "server_event_client_disconnected" -> R.string.server_event_client_disconnected
+        "server_event_client_timeout" -> R.string.server_event_client_timeout
+        "server_event_client_moved" -> R.string.server_event_client_moved
+        "server_event_client_renamed" -> R.string.server_event_client_renamed
+        "server_event_client_kicked_channel" -> R.string.server_event_client_kicked_channel
+        "server_event_client_kicked_server" -> R.string.server_event_client_kicked_server
+        "server_event_client_banned" -> R.string.server_event_client_banned
+        "server_event_channel_created" -> R.string.server_event_channel_created
+        "server_event_channel_deleted" -> R.string.server_event_channel_deleted
+        "server_event_channel_edited" -> R.string.server_event_channel_edited
+        "server_event_channel_moved" -> R.string.server_event_channel_moved
+        "server_event_server_group_added" -> R.string.server_event_server_group_added
+        "server_event_server_group_removed" -> R.string.server_event_server_group_removed
+        "server_event_channel_group_changed" -> R.string.server_event_channel_group_changed
+        "server_event_server_edited" -> R.string.server_event_server_edited
+        "server_event_broadcast" -> R.string.server_event_broadcast
+        "server_event_message" -> R.string.server_event_message
+        else -> null
+    }
+    val title = resource?.let { context.localized(it, *args.toTypedArray()) } ?: args.joinToString(" ")
+    val attribution = actor?.let {
+        context.localized(if (kind == "channel_group_changed") R.string.server_event_assigned_by else R.string.server_event_actor, it)
+    }
+    return listOfNotNull(title, attribution, reason).joinToString("\n")
+}
+
 internal fun localizedPercent(percent: Int, locale: Locale): String = java.text.NumberFormat.getPercentInstance(locale).apply {
     isGroupingUsed = false
     maximumFractionDigits = 0
@@ -167,7 +196,6 @@ internal fun coreErrorSource(code: String?, detail: String? = null): LocalizedMe
             "disconnect_before_connect" -> R.string.error_disconnect_before_connect
             "storage_change_while_connected" -> R.string.error_storage_change_while_connected
             "message_send_failed" -> R.string.error_message_send_failed
-            "server_message_permission_denied" -> R.string.error_server_message_permission_denied
             "message_wrong_channel" -> R.string.error_message_wrong_channel
             "channel_unavailable" -> R.string.error_channel_unavailable
             "channel_edit_failed" -> R.string.error_channel_edit_failed

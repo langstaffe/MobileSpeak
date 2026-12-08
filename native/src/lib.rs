@@ -31,6 +31,7 @@ mod voice;
 mod speech;
 mod sounds;
 mod sound_events;
+mod server_events;
 
 use badges::{known_badges, BadgeMetadata};
 use futures::{FutureExt, StreamExt};
@@ -128,13 +129,6 @@ pub enum Command {
         uid: Option<String>,
         token: String,
         percent: u16,
-    },
-    SendServerMessage {
-        request_id: String,
-        #[serde(rename = "connectionId")]
-        connection_id: String,
-        server: String,
-        message: String,
     },
     SendChannelMessage {
         request_id: String,
@@ -316,12 +310,6 @@ impl Command {
             {
                 Err("Invalid user volume")
             }
-            Self::SendServerMessage { request_id, connection_id, server, message }
-                if connection_id.is_empty() || connection_id.len() > 128
-                    || !receive_audio::valid_identity(server) || !valid_message(request_id, message) =>
-            {
-                Err("Invalid message")
-            }
             Self::SendChannelMessage {
                 request_id,
                 channel,
@@ -468,7 +456,7 @@ impl ChatStore {
     fn fail_pending(&mut self, reason: &str) -> bool {
         let mut changed = false;
         for message in &mut self.messages {
-            if message.status == ChatStatus::Pending {
+            if message.status == ChatStatus::Pending && !matches!(message.kind, ChatKind::Server) {
                 message.status = ChatStatus::Failed;
                 message.error = Some(reason.to_owned());
                 changed = true;
@@ -509,7 +497,6 @@ impl ChannelKeys {
 #[derive(Default)]
 struct UnreadState {
     server: Option<String>,
-    server_count: u32,
     channel: Option<String>,
     channel_counts: HashMap<String, u32>,
     private_counts: HashMap<String, u32>,
@@ -523,7 +510,6 @@ impl UnreadState {
         }
         if self.server != server {
             self.server = server;
-            self.server_count = 0;
             self.private_counts.clear();
             self.visible = None;
             self.channel = None;
@@ -553,8 +539,11 @@ impl UnreadState {
     fn channel_count(&self) -> u32 {
         self.channel.as_ref().and_then(|channel| self.channel_counts.get(channel)).copied().unwrap_or_default()
     }
-    fn is_server_chat(&self, conversation: &str) -> bool {
-        conversation.strip_prefix("server:").is_some_and(|id| self.server.as_deref() == Some(id))
+    fn is_server_events(&self, conversation: &str) -> bool {
+        conversation.strip_prefix("server-events:").is_some_and(|id| self.server.as_deref() == Some(id))
+    }
+    fn server_broadcast_audible(&self) -> bool {
+        !(self.app_active && self.visible.as_ref().is_some_and(|(name, _)| self.is_server_events(name)))
     }
     fn should_notify(&self, message: &ChatMessage) -> bool {
         if self.server.is_none()
@@ -569,7 +558,7 @@ impl UnreadState {
             return false;
         }
         match message.kind {
-            ChatKind::Server => self.is_server_chat(&message.conversation),
+            ChatKind::Server => false,
             ChatKind::Channel => self.channel.as_deref() == Some(message.conversation.as_str()),
             ChatKind::Private => message.conversation == format!("client:{}", message.target_id),
         }
@@ -577,7 +566,7 @@ impl UnreadState {
     fn record(&mut self, message: &ChatMessage) {
         if !self.should_notify(message) { return; }
         match message.kind {
-            ChatKind::Server => self.server_count = self.server_count.saturating_add(1),
+            ChatKind::Server => {}
             ChatKind::Channel => {
                 let count = self.channel_counts.entry(message.conversation.clone()).or_default();
                 *count = count.saturating_add(1);
@@ -597,7 +586,7 @@ impl UnreadState {
         }
         if visible {
             if self.channel.as_deref() != Some(conversation)
-                && !self.is_server_chat(conversation)
+                && !self.is_server_events(conversation)
                 && !conversation
                     .strip_prefix("client:")
                     .is_some_and(|uid| !uid.is_empty())
@@ -626,16 +615,14 @@ impl UnreadState {
         let Some((conversation, _)) = self.visible.as_ref() else {
             return;
         };
-        if self.is_server_chat(conversation) {
-            self.server_count = 0;
-        } else if self.channel.as_deref() == Some(conversation.as_str()) {
+        if self.channel.as_deref() == Some(conversation.as_str()) {
             self.channel_counts.remove(conversation);
         } else if let Some(uid) = conversation.strip_prefix("client:") {
             self.private_counts.remove(uid);
         }
     }
     fn snapshot(&self) -> Value {
-        json!({"serverId":self.server,"serverCount":self.server_count,"channel":self.channel,"channelCount":self.channel_count(),"channelCounts":self.channel_counts,"privateCounts":self.private_counts})
+        json!({"serverId":self.server,"channel":self.channel,"channelCount":self.channel_count(),"channelCounts":self.channel_counts,"privateCounts":self.private_counts})
     }
 }
 
@@ -646,6 +633,7 @@ struct Output {
     network_quality: Option<Value>,
     chat_snapshot: Option<Value>,
     chat_epoch: u64,
+    server_events: server_events::Log,
     receive_audio: Value,
     speech: Value,
     profile: Value,
@@ -684,6 +672,12 @@ impl Output {
     fn set_chats(&mut self, value: Value) {
         self.chat_snapshot = Some(value);
         self.notify();
+    }
+    fn select_server_events(&mut self, server: Option<String>) {
+        if self.server_events.select(server) { self.notify(); }
+    }
+    fn append_server_events(&mut self, timestamp: u64, events: Vec<server_events::Details>) {
+        if self.server_events.append(timestamp, events) { self.notify(); }
     }
     fn set_unread(&mut self, value: Value) {
         if self.unread != value {
@@ -1041,6 +1035,7 @@ fn chat_snapshot(store: &ChatStore, storage: Option<&Path>, server: Option<&str>
         store
             .messages
             .iter()
+            .filter(|message| !matches!(message.kind, ChatKind::Server))
             .map(|message| {
                 let mut value = serde_json::to_value(message).unwrap_or_default();
                 let path = storage.and_then(|root| {
@@ -1164,7 +1159,7 @@ fn schedule_badges(con: &Connection, storage: Option<&Path>, downloads: &mut med
 }
 
 enum PendingOperation {
-    Chat { id: String, kind: ChatKind },
+    Chat { id: String },
     Channel(channel_edit::Pending),
     FilesList,
     FilesMutation,
@@ -1191,31 +1186,6 @@ fn apply_nickname(con: &mut Connection, profile: &profile::Profile, application:
 
 fn is_joining(operations: &HashMap<MessageHandle, PendingOperation>) -> bool {
     operations.values().any(|op| matches!(op, PendingOperation::Join))
-}
-
-fn server_chat_target(state: &tsclientlib::data::Connection) -> (ChatKind, String, String, String) {
-    let id = state.server.public_key.get_uid();
-    let conversation = format!("server:{id}");
-    (ChatKind::Server, id, state.server.name.clone(), conversation)
-}
-
-fn server_message_context(
-    expected_connection: &str,
-    expected_server: &str,
-    connection: Option<&str>,
-    server: Option<&str>,
-    ready: bool,
-) -> Result<(), &'static str> {
-    if connection != Some(expected_connection) {
-        return Err("message_send_failed");
-    }
-    if !ready {
-        return Err("connection_recovering");
-    }
-    if server != Some(expected_server) {
-        return Err("message_send_failed");
-    }
-    Ok(())
 }
 
 fn channel_chat_target(
@@ -1252,7 +1222,6 @@ fn outgoing_message(
         .map(|uid| format!("{}", uid.as_ref()))
         .unwrap_or_default();
     let (kind, target_id, target_name, conversation) = match target {
-        MessageTarget::Server => server_chat_target(state),
         MessageTarget::Channel => {
             let (expected, conversation) = expected_channel.ok_or("channel_unavailable")?;
             if own.channel.0 != expected {
@@ -1304,23 +1273,10 @@ fn submit_chat(
 ) {
     let command = con.get_state().map(|state| state.send_message(target, &message.text));
     let id = message.id.clone();
-    let kind = message.kind;
     chats.add(vec![message]);
     match command.and_then(|command| command.send_with_result(con)) {
-        Ok(handle) => { operations.insert(handle, PendingOperation::Chat { id, kind }); }
+        Ok(handle) => { operations.insert(handle, PendingOperation::Chat { id }); }
         Err(_) => chats.finish(&id, ChatStatus::Failed, Some("message_send_failed".into())),
-    }
-}
-
-fn chat_send_error(kind: ChatKind, error: &tsclientlib::CommandError) -> &'static str {
-    use tsclientlib::TsError;
-    if matches!(kind, ChatKind::Server)
-        && (matches!(error.error, TsError::PermissionsClientInsufficient | TsError::Permissions)
-            || error.missing_permission.is_some())
-    {
-        "server_message_permission_denied"
-    } else {
-        "message_send_failed"
     }
 }
 
@@ -1386,9 +1342,23 @@ fn rejected_message(
         error: Some(error),
     })
 }
+fn kick_detail(message: &tsclientlib::InMessage, own: tsclientlib::ClientId) -> Option<String> {
+    use tsclientlib::{InMessage, Reason};
+    match message {
+        InMessage::ClientMoved(parts) => parts.iter().find(|part| part.client_id == own && part.reason == Reason::KickChannel)
+            .map(|part| (part.reason, part.reason_message.as_deref())),
+        InMessage::ClientLeftView(parts) => parts.iter().find_map(|part| {
+            let reason = part.reason?;
+            (part.client_id == own && matches!(reason, Reason::KickServer | Reason::KickServerBan | Reason::KickChannel))
+                .then_some((reason, part.reason_message.as_deref()))
+        }),
+        _ => None,
+    }.map(|(reason, text)| format!("{reason:?}: {}", text.unwrap_or_default()))
+}
+
 fn received_message(event: Event, state: &tsclientlib::data::Connection, channel_keys: &mut ChannelKeys) -> Option<ChatMessage> {
     let Event::Message { target, invoker, message } = event else { return None };
-    if invoker.id == state.own_client || matches!(target, MessageTarget::Poke(_)) {
+    if invoker.id == state.own_client || matches!(target, MessageTarget::Poke(_) | MessageTarget::Server) {
         return None;
     }
     let sender = state.clients.get(&invoker.id);
@@ -1397,7 +1367,6 @@ fn received_message(event: Event, state: &tsclientlib::data::Connection, channel
         .map(|uid| format!("{}", uid.as_ref()))
         .unwrap_or_default();
     let (kind, target_id, target_name, conversation) = match target {
-        MessageTarget::Server => server_chat_target(state),
         MessageTarget::Channel => {
             let channel = state.channels.get(&state.clients.get(&state.own_client)?.channel)?;
             let key = channel_keys.key(channel).to_owned();
@@ -1514,6 +1483,7 @@ async fn session(
     files_tx: &mpsc::UnboundedSender<channel_files::Update>,
     files_rx: &mut mpsc::UnboundedReceiver<channel_files::Update>,
     sound_events: &mut sound_events::Session,
+    server_events: &mut server_events::Tracker,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let Command::Connect {
         connection_id,
@@ -1535,6 +1505,7 @@ async fn session(
     {
         let mut output = out.lock().unwrap();
         output.connection_id = connection_id.clone();
+        output.select_server_events(None);
         output.set_unread(unread.snapshot());
         output.status("connecting");
     }
@@ -1701,7 +1672,13 @@ async fn session(
                 if let Some(trace) = &network_trace { trace.observe(&con); }
                 event
             }) => match event {
-                Some(Ok(StreamItem::BookEvents(events))) => {
+                Some(Ok(item @ (StreamItem::BookEvents(_) | StreamItem::BookNotification(..)))) => {
+                    let received_at = timestamp();
+                    let (events, notification) = match item {
+                        StreamItem::BookEvents(events) => (events, None),
+                        StreamItem::BookNotification(events, message) => (events, Some(message)),
+                        _ => unreachable!(),
+                    };
                     // Server-confirmed names stay in bookkeeping; reconnect intent stays global.
                     con.set_connect_name(profile.nickname.clone());
                     apply_nickname(&mut con, profile, &mut nickname_application, &mut operations, out);
@@ -1765,21 +1742,33 @@ async fn session(
                         first_connection = false;
                     }
                     let connected_server = server_id(&con);
-                    if current_server != connected_server {
+                    if connected_server.is_some() && current_server != connected_server {
                         chats.fail_pending("message_unconfirmed_after_reconnect");
                         operations.retain(|_, op| !matches!(op, PendingOperation::Chat { .. }));
                         network = network_quality::History::new(Instant::now());
                         out.lock().unwrap().network_quality = None;
                         current_server = connected_server;
+                        out.lock().unwrap().select_server_events(current_server.clone());
                         channel_keys = ChannelKeys::default();
                         chats.select(storage.clone(), current_server.clone());
                     }
                     unread.sync(current_server.clone(), current_channel(&con).map(|channel| channel_keys.conversation(channel)));
                     let mut received = Vec::new();
+                    let records = server_events.observe(con.get_state().ok(), &events, notification.as_ref());
+                    if !records.is_empty() { out.lock().unwrap().append_server_events(received_at, records); }
                     if let Ok(state) = con.get_state() {
+                        if let Some(detail) = notification.as_ref().and_then(|msg| kick_detail(msg, state.own_client)) {
+                            report(out, detail);
+                        }
                         let cues = sound_events.book(&events, state.own_client, |id| state.clients.get(&id).map(|client| client.channel));
                         for (event, cue) in events.into_iter().zip(cues) {
                             if !output_muted { if let Some(cue) = cue { playback.play_sound(cue); } }
+                            if let Event::Message { target: MessageTarget::Server, invoker, .. } = &event {
+                                if invoker.id != state.own_client && !output_muted && unread.server_broadcast_audible() {
+                                    playback.play_sound(sounds::Sound::Message);
+                                }
+                                continue;
+                            }
                             // Book events are drained in protocol order. Channel text has no explicit
                             // channel ID, so resolve it against our membership at this event.
                             if let Some(message) = received_message(event, state, &mut channel_keys) {
@@ -1861,10 +1850,10 @@ async fn session(
                         files.observe(&con, out);
                         files.mutation_result(handle, result, &mut con, &mut operations, out);
                     },
-                    Some(PendingOperation::Chat { id, kind }) => {
+                    Some(PendingOperation::Chat { id }) => {
                         match result {
                             Ok(()) => chats.finish(&id, ChatStatus::Sent, None),
-                            Err(error) => chats.finish(&id, ChatStatus::Failed, Some(chat_send_error(kind, &error).into())),
+                            Err(_) => chats.finish(&id, ChatStatus::Failed, Some("message_send_failed".into())),
                         }
 
                     }
@@ -1900,21 +1889,11 @@ async fn session(
                     None => {},
                 },
                 Some(Ok(StreamItem::MessageEvent(msg))) => {
-                    if let Ok(state) = con.get_state() {
-                        use tsclientlib::InMessage;
-                        if matches!(&msg, InMessage::ChannelListFinished(_)) {
+                    if let tsclientlib::InMessage::ChannelListFinished(_) = &msg {
+                        if let Ok(state) = con.get_state() {
                             unread.retain_channels(state.channels.values().map(|channel| channel_keys.conversation(channel)));
                             out.lock().unwrap().set_unread(unread.snapshot());
                         }
-                        let own = state.own_client;
-                        let detail = match &msg {
-                            InMessage::ClientMoved(parts) => parts.iter().find(|p| p.client_id == own && p.reason == tsclientlib::Reason::KickChannel)
-                                .map(|p| format!("{:?}: {}", p.reason, p.reason_message.as_deref().unwrap_or_default())),
-                            InMessage::ClientLeftView(parts) => parts.iter().find(|p| p.client_id == own && matches!(p.reason, Some(tsclientlib::Reason::KickServer | tsclientlib::Reason::KickServerBan | tsclientlib::Reason::KickChannel)))
-                                .map(|p| format!("{:?}: {}", p.reason.unwrap(), p.reason_message.as_deref().unwrap_or_default())),
-                            _ => None,
-                        };
-                        if let Some(detail) = detail { report(out, detail); }
                     }
                     avatar.observe(avatar_store, out);
                     files.message(&msg, storage.as_deref(), out);
@@ -1985,6 +1964,8 @@ async fn session(
                     while pcm.try_recv().is_ok() {}
                     let mut output = out.lock().unwrap();
                     output.set_unread(unread.snapshot());
+                    output.append_server_events(timestamp(), server_events.transport_closed(
+                        matches!(reason, tsclientlib::TemporaryDisconnectReason::Timeout(_))));
                     output.status("reconnecting");
                 },
                 Some(Err(error)) => return Err(error.into()),
@@ -2053,6 +2034,7 @@ async fn session(
                     {
                         let mut output = out.lock().unwrap();
                         output.set_unread(UnreadState::default().snapshot());
+                        output.select_server_events(None);
                         output.status("disconnected");
                     }
                     // Only an established connection can send clientdisconnect.
@@ -2078,7 +2060,7 @@ async fn session(
                 },
                 Some(Command::SetChatVisible { server, connection_id: expected_connection, conversation, token, visible }) => {
                     if expected_connection.is_some() && expected_connection != connection_id { continue; }
-                    if visible && conversation.starts_with("server:") && current_channel(&con).is_none() {
+                    if visible && conversation.starts_with("server-events:") && current_channel(&con).is_none() {
                         continue;
                     }
                     unread.set_visible(&server, &conversation, &token, visible);
@@ -2177,16 +2159,6 @@ async fn session(
                         snapshot(&con, out, &audio, false, storage.as_deref(), &receive, &mut channel_keys);
                     }
                     processing.request_id=request_id; processing.requested.noise=mode; processing.request(processor,out);
-                },
-                Some(Command::SendServerMessage { request_id, connection_id: expected_connection, server, message }) => {
-                    let result = server_message_context(
-                        &expected_connection, &server, connection_id.as_deref(), current_server.as_deref(),
-                        subscribed && current_channel(&con).is_some(),
-                    ).and_then(|()| outgoing_message(&con, &mut channel_keys, request_id, MessageTarget::Server, None, None, message));
-                    match result {
-                        Ok(chat) => submit_chat(&mut con, &chats, &mut operations, MessageTarget::Server, chat),
-                        Err(error) => out.lock().unwrap().event(json!({"type":"error","code":error,"connectionId":expected_connection})),
-                    }
                 },
                 Some(Command::SendChannelMessage { request_id, channel, conversation, message }) => {
                     let target = MessageTarget::Channel;
@@ -2394,6 +2366,7 @@ impl Bridge {
                         }
                         request @ Command::Connect { .. } => {
                             let mut sound_events = sound_events::Session::default();
+                            let mut server_events = server_events::Tracker::default();
                             // A protocol panic ends this connection, not the command receiver.
                             match std::panic::AssertUnwindSafe(session(
                                 request,
@@ -2418,6 +2391,7 @@ impl Bridge {
                                 &files_tx,
                                 &mut files_rx,
                                 &mut sound_events,
+                                &mut server_events,
                             ))
                             .catch_unwind()
                             .await
@@ -2447,6 +2421,7 @@ impl Bridge {
                             {
                                 let mut output = worker_output.lock().unwrap();
                                 output.set_unread(UnreadState::default().snapshot());
+                                output.append_server_events(timestamp(), server_events.transport_closed(false));
                                 output.status("disconnected");
                             }
                             avatar::offline(&worker_avatar_store, &worker_output).await;
@@ -2461,8 +2436,7 @@ impl Bridge {
                         command @ (Command::FilesOpen { .. } | Command::FilesBack { .. } | Command::FilesList { .. } | Command::FilesSort { .. } | Command::FilesDownload { .. } | Command::FilesUpload { .. } | Command::FilesRetry { .. }) => {
                             files.offline(&command, storage.as_deref(), &worker_output);
                         }
-                        Command::SendServerMessage { connection_id, .. } => worker_output.lock().unwrap()
-                            .event(json!({"type":"error","code":"message_send_failed","connectionId":connection_id})),
+                        Command::Disconnect => worker_output.lock().unwrap().select_server_events(None),
                         Command::LoadChannelDescription { target } => target.unavailable("description", &worker_output),
                         Command::EditChannel { target, .. } => target.unavailable("edit", &worker_output),
                         Command::CreateChannel { target, .. } => target.unavailable("create", &worker_output),
@@ -2532,17 +2506,18 @@ impl Bridge {
 #[cfg(test)]
 static POLL_LOCK_NANOS: AtomicU64 = AtomicU64::new(0);
 fn poll_output(output: &Arc<Mutex<Output>>) -> Value {
-        let (mut envelope, chats) = {
+        let (mut envelope, chats, server_events) = {
             let mut out = output.lock().unwrap();
             #[cfg(test)] let started = Instant::now();
             let events: Vec<_> = out.events.drain(..).collect();
             let chats = out.chat_snapshot.take().unwrap_or(Value::Null);
             let envelope = json!({"snapshot":out.snapshot,"events":events,"unread":out.unread,"channelFiles":out.channel_files,"fileCache":out.file_cache,"receiveAudio":out.receive_audio,"speech":out.speech,"profile":out.profile});
             #[cfg(test)] POLL_LOCK_NANOS.fetch_max(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            (envelope, chats)
+            (envelope, chats, out.server_events.take_update())
         };
         // Move the history into the envelope. JSON macro serialization would deep-copy it.
         envelope.as_object_mut().unwrap().insert("chats".into(), chats);
+        envelope["serverEvents"] = server_events.map_or(Value::Null, |log| log.snapshot());
         envelope
     }
 
@@ -3165,37 +3140,26 @@ mod tests {
         assert!(unread.channel_counts.is_empty());
         assert_eq!(unread.private_counts.get("bob"), Some(&1));
 
-        let server = message(ChatKind::Server, "server-a");
-        unread.record(&server);
-        unread.record(&message(ChatKind::Server, "server-b"));
-        unread.sync(Some("server-a".into()), Some("channel:c".into()));
-        assert_eq!(unread.server_count, 1);
-        unread.record(&message(ChatKind::Channel, "c"));
-        unread.set_visible("server-a", "server:server-b", "wrong", true);
-        assert_eq!(unread.server_count, 1);
-        unread.set_visible("server-a", "server:server-a", "server-page", true);
-        assert_eq!(unread.server_count, 0);
-        assert_eq!(unread.channel_count(), 1);
-        unread.sync(Some("server-a".into()), Some("channel:d".into()));
-        unread.set_visible("server-a", "server:server-a", "stale", false);
-        assert!(!unread.should_notify(&server));
+        assert!(unread.server_broadcast_audible());
+        unread.set_visible("server-a", "server-events:server-b", "wrong", true);
+        assert!(unread.server_broadcast_audible());
+        unread.set_visible("server-a", "server-events:server-a", "event-page", true);
+        unread.set_visible("server-a", "server-events:server-a", "stale", false);
+        assert!(!unread.server_broadcast_audible());
+        assert!(unread.snapshot().get("serverCount").is_none());
         unread.set_app_active(false);
-        assert!(unread.should_notify(&server));
-        unread.record(&server);
-        assert_eq!(unread.server_count, 1);
+        assert!(unread.server_broadcast_audible());
         unread.set_app_active(true);
-        assert_eq!(unread.server_count, 0);
-        unread.set_visible("server-a", "server:server-a", "server-page", false);
-        unread.record(&server);
+        assert!(!unread.server_broadcast_audible());
+        unread.reconnecting();
+        assert!(unread.server_broadcast_audible());
         unread.sync(Some("server-b".into()), Some("channel:a".into()));
-        assert_eq!(unread.server_count, 0);
-        assert!(!unread.should_notify(&server));
         assert!(unread.private_counts.is_empty());
         assert!(unread.channel_counts.is_empty());
         unread.set_visible("server-a", "channel:a", "stale", true);
         assert!(unread.visible.is_none());
     }
-    fn chat_test_state() -> tsclientlib::data::Connection {
+    pub(super) fn chat_test_state() -> tsclientlib::data::Connection {
         use tsclientlib::InMessage;
         use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
 
@@ -3215,34 +3179,31 @@ mod tests {
         let InMessage::InitServer(init) = init else { panic!("fixture must be initserver") };
         tsclientlib::data::Connection::new(Identity::create().key().to_pub(), &init)
     }
-    #[test]
-    fn server_text_uses_the_protocol_invoker_and_ignores_echoes_and_pokes() {
-        use tsclientlib::InMessage;
+    pub(super) fn server_event_message(wire: &str, state: &mut tsclientlib::data::Connection) -> Vec<server_events::Details> {
         use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
-
+        let packet = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::Command);
+        let parsed = tsclientlib::InMessage::new(&packet.header(), wire.as_bytes()).unwrap();
+        let (events, _) = state.handle_command(&parsed).unwrap();
+        let rows = server_events::Tracker::default().observe(Some(state), &events, Some(&parsed));
+        let mut keys = ChannelKeys::default();
+        assert!(events.into_iter().all(|event| received_message(event, state, &mut keys).is_none()));
+        rows
+    }
+    #[test]
+    fn server_broadcast_uses_the_protocol_invoker_and_stays_out_of_chat() {
         let mut state = chat_test_state();
-        let server = state.server.public_key.get_uid();
-        let mut channel_keys = ChannelKeys::default();
-        let mut receive = |packet_type, wire: &str| {
-            let packet = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), packet_type);
-            let parsed = InMessage::new(&packet.header(), wire.as_bytes()).unwrap();
-            let (events, _) = state.handle_command(&parsed).unwrap();
-            received_message(events.into_iter().next().unwrap(), &state, &mut channel_keys)
-        };
+        let mut log = server_events::Log::default();
+        log.select(Some(state.server.public_key.get_uid()));
         for (wire, name) in [
             ("notifytextmessage targetmode=3 msg=hello invokerid=0 invokername=Server", "Server"),
             ("notifytextmessage targetmode=3 msg=hello invokerid=7 invokername=Visitor", "Visitor"),
         ] {
-            let message = receive(PacketType::Command, wire).unwrap();
-            assert!(matches!(message.kind, ChatKind::Server));
-            assert_eq!(message.conversation, format!("server:{server}"));
-            assert_eq!(message.target_id, server);
-            assert_eq!(message.sender_name, name);
-            assert!(message.sender_uid.is_empty() && message.sender_avatar_hash.is_empty());
-            assert!(!message.own);
+            assert!(log.append(1, server_event_message(wire, &mut state)));
+            let snapshot = log.snapshot();
+            let row = snapshot["entries"].as_array().unwrap().last().unwrap();
+            assert_eq!(row["kind"], "server_message");
+            assert_eq!(row["args"], json!([name, "hello"]));
         }
-        assert!(receive(PacketType::Command, "notifytextmessage targetmode=3 msg=hello invokerid=1 invokername=Self").is_none());
-        assert!(receive(PacketType::CommandLow, "notifyclientpoke msg=hello invokerid=7 invokername=Visitor").is_none());
     }
     fn chat_test_channel(id: u64, guid: Option<&str>) -> tsclientlib::data::Channel {
         tsclientlib::data::Channel {
@@ -3328,32 +3289,6 @@ mod tests {
         let (_, key, _, conversation) = channel_chat_target(&state, &mut keys, 2, "channel:new-guid").unwrap();
         assert_eq!(key, "new-guid");
         assert_eq!(conversation, "channel:new-guid");
-    }
-    #[test]
-    fn server_send_rejects_stale_connection_wrong_server_and_recovery() {
-        let valid = json!({"type":"send_server_message","request_id":"request","connectionId":"connection","server":"server","message":"hello"});
-        assert!(serde_json::from_value::<Command>(valid.clone()).unwrap().validate().is_ok());
-        for field in ["request_id", "connectionId", "server", "message"] {
-            let mut invalid = valid.clone();
-            invalid[field] = json!("");
-            assert!(serde_json::from_value::<Command>(invalid).unwrap().validate().is_err());
-        }
-        let check = |connection, server, ready| server_message_context("connection", "server", connection, server, ready);
-        assert_eq!(check(Some("connection"), Some("server"), true), Ok(()));
-        assert_eq!(check(Some("new"), Some("server"), true), Err("message_send_failed"));
-        assert_eq!(check(Some("connection"), Some("other"), true), Err("message_send_failed"));
-        assert_eq!(check(Some("connection"), Some("server"), false), Err("connection_recovering"));
-    }
-    #[test]
-    fn permission_error_uses_specific_hint_for_server_chat_only() {
-        use tsclientlib::{CommandError, TsError};
-        let denied = CommandError { error: TsError::PermissionsClientInsufficient, missing_permission: None };
-        assert_eq!(chat_send_error(ChatKind::Server, &denied), "server_message_permission_denied");
-        assert_eq!(chat_send_error(ChatKind::Channel, &denied), "message_send_failed");
-        assert_eq!(chat_send_error(ChatKind::Private, &denied), "message_send_failed");
-
-        let flooding = CommandError { error: TsError::ClientIsFlooding, missing_permission: None };
-        assert_eq!(chat_send_error(ChatKind::Server, &flooding), "message_send_failed");
     }
     #[test]
     fn notifications_only_fire_for_changed_state_or_events() {
@@ -3654,7 +3589,7 @@ mod contract_regressions {
                 out.event(json!({"type":"channel_command_result","operation":"create","requestId":"fixture-create",
                     "error":null,"detail":null,"channel":2}));
                 out.set_unread(UnreadState {
-                    server: Some("fixture-server".into()), server_count: 3, channel: Some("channel:unverified:00000000-0000-4000-8000-000000000001".into()),
+                    server: Some("fixture-server".into()), channel: Some("channel:unverified:00000000-0000-4000-8000-000000000001".into()),
                     channel_counts: HashMap::from([("channel:unverified:00000000-0000-4000-8000-000000000001".into(), 3), ("channel:fixture-channel-guid".into(), 2)]),
                     ..Default::default()
                 }.snapshot());
@@ -3662,9 +3597,15 @@ mod contract_regressions {
                     ChatMessage { id:"fixture-message".into(), conversation:"channel:unverified:00000000-0000-4000-8000-000000000001".into(), kind:ChatKind::Channel, target_id:"unverified:00000000-0000-4000-8000-000000000001".into(), target_name:"Lobby".into(), sender_uid:"uid".into(), sender_name:"Speaker".into(), sender_avatar_hash:String::new(), own:true, text:"contract".into(), timestamp:1, status:ChatStatus::Sent, error:None },
                     ChatMessage { id:"fixture-server-message".into(), conversation:"server:fixture-server".into(), kind:ChatKind::Server, target_id:"fixture-server".into(), target_name:"Fixture".into(), sender_uid:String::new(), sender_name:"Server".into(), sender_avatar_hash:String::new(), own:false, text:"broadcast".into(), timestamp:2, status:ChatStatus::Received, error:None },
                 ] };
+                let mut state = tests::chat_test_state();
+                out.select_server_events(Some("fixture-server".into()));
+                out.append_server_events(2, tests::server_event_message("notifytextmessage targetmode=3 msg=broadcast invokerid=0 invokername=Server", &mut state));
                 out.set_chats(chat_snapshot(&store, None, None));
             }
-            if status == "disconnected" { out.event(json!({"type":"error","code":"core_error","detail":"fixture failure"})); }
+            if status == "disconnected" {
+                out.select_server_events(None);
+                out.event(json!({"type":"error","code":"core_error","detail":"fixture failure"}));
+            }
             drop(out);
             if status == "connected" { channel_files::Files::publish_contract_fixture(&output); }
             let mut processing = AudioProcessingState::default();

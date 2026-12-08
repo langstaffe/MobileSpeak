@@ -18,15 +18,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 internal class ChatDrafts {
-    data class Editor(val token: String, val server: ServerChatTarget, val conversation: String)
+    data class Editor(val token: String, val server: ServerConnectionTarget, val conversation: String)
 
     private val texts = mutableMapOf<String, MutableMap<String, String>>()
-    private var lastServer: ServerChatTarget? = null
+    private var lastServer: ServerConnectionTarget? = null
     private var editor: Editor? = null
     private var editorSuspended = false
 
     fun observe(snapshot: Snapshot) {
-        val server = snapshot.serverChatTarget
+        val server = snapshot.serverConnectionTarget
         // The core omits the server UID while reconnecting.
         if (server != null || snapshot.status == "connecting") lastServer = server
         editor?.let {
@@ -38,7 +38,7 @@ internal class ChatDrafts {
     }
 
     fun open(request: Editor, snapshot: Snapshot): String? {
-        if (request.server != snapshot.serverChatTarget || request.server.serverId.isEmpty()) return null
+        if (request.server != snapshot.serverConnectionTarget || request.server.serverId.isEmpty()) return null
         if (snapshot.currentChannelConversation != request.conversation &&
             snapshot.clients.none { it.id != snapshot.ownClient && it.conversation == request.conversation }) return null
         editor = request
@@ -251,6 +251,7 @@ internal object ClientSession {
             mutableState.update {
                 it.copy(
                     snapshot = connecting,
+                    serverEventLog = ServerEventLog(),
                     soundPending = false,
                     microphoneMuted = it.microphoneMuted || !microphonePermission,
                     error = null, errorSource = null,
@@ -285,7 +286,7 @@ internal object ClientSession {
         chatDrafts.observe(disconnected)
         mutableState.update { it.copy(snapshot = disconnected,
             soundPending = submitted && (it.snapshot.status == "connected" || it.soundPending),
-            messages = emptyList(), unread = Unread()) }
+            messages = emptyList(), unread = Unread(), serverEventLog = ServerEventLog()) }
         updateService()
     }
 
@@ -416,7 +417,7 @@ internal object ClientSession {
     fun join(channel: Channel, password: String) =
         send(JSONObject().put("type", "join").put("channel", channel.id).put("password", password))
 
-    fun channelCommand(operation: String, target: ServerChatTarget, channelId: Long, request: String, changes: JSONObject? = null) =
+    fun channelCommand(operation: String, target: ServerConnectionTarget, channelId: Long, request: String, changes: JSONObject? = null) =
         coreExecutor.execute {
             channelCommandRequests[operation] = request
             mutableState.update { it.copy(channelCommandResults = it.channelCommandResults - operation) }
@@ -426,7 +427,7 @@ internal object ClientSession {
                 .put("channel", channelId).put("request_id", request)
                 .put("changes", changes)
             val error = when {
-                state.value.snapshot.serverChatTarget != target -> "channel_unavailable"
+                state.value.snapshot.serverConnectionTarget != target -> "channel_unavailable"
                 !send(command) -> "channel_${operation}_failed"
                 else -> null
             }
@@ -438,13 +439,6 @@ internal object ClientSession {
         mutableState.update { it.copy(channelCommandResults = it.channelCommandResults + (operation to result)) }
     }
 
-    fun sendServerMessage(target: ServerChatTarget, text: String): String? {
-        if (state.value.snapshot.serverChatTarget != target) return null
-        val requestId = UUID.randomUUID().toString()
-        val sent = send(JSONObject().put("type", "send_server_message").put("request_id", requestId)
-            .put("connectionId", target.connectionId).put("server", target.serverId).put("message", text))
-        return if (sent) requestId else null
-    }
 
     fun sendChannelMessage(channel: Channel, text: String) =
         send(JSONObject().put("type", "send_channel_message").put("request_id", UUID.randomUUID().toString())
@@ -466,7 +460,7 @@ internal object ClientSession {
     fun sendChatDraft(editor: ChatDrafts.Editor): Boolean = synchronized(chatDrafts) {
         val text = chatDrafts.text(editor.token) ?: return false
         val snapshot = state.value.snapshot
-        if (snapshot.serverChatTarget != editor.server || text.isBlank() || text.toByteArray().size > 8192) return false
+        if (snapshot.serverConnectionTarget != editor.server || text.isBlank() || text.toByteArray().size > 8192) return false
         val sent = if (snapshot.currentChannelConversation == editor.conversation) {
             snapshot.channels.firstOrNull { it.conversation == editor.conversation }?.let { sendChannelMessage(it, text) }
         } else {
@@ -641,6 +635,7 @@ internal object ClientSession {
         if (!connectionGate.accepts(nextSnapshot.connectionId, nextSnapshot.status)) return
         val chats = if (envelope.get("chats") == JSONObject.NULL) null else envelope.getJSONArray("chats").objects().map(JSONObject::chatMessage)
         val unread = envelope.optJSONObject("unread")?.unread() ?: Unread()
+        val serverEvents = envelope.optJSONObject("serverEvents")?.serverEventLog()
         synchronized(chatDrafts) {
             chatDrafts.observe(nextSnapshot)
             mutableState.update { latest ->
@@ -651,6 +646,7 @@ internal object ClientSession {
                     userVolumesOpen = latest.userVolumesOpen && nextSnapshot.status == "connected",
                     channelFiles = envelope.optJSONObject("channelFiles")?.channelFiles() ?: latest.channelFiles,
                     messages = chats ?: latest.messages,
+                    serverEventLog = serverEvents ?: latest.serverEventLog,
                     unread = unread,
                     error = eventError?.render(context.languageContext()) ?: latest.error,
                     errorSource = eventError ?: latest.errorSource,

@@ -44,6 +44,9 @@ internal object UiIcons {
         @Composable get() = ImageVector.vectorResource(R.drawable.ic_drawer_handle)
     val ChannelReorderHandle: ImageVector
         @Composable get() = ImageVector.vectorResource(R.drawable.ic_channel_reorder_handle)
+    val ServerEvents: ImageVector
+        @Composable get() = ImageVector.vectorResource(R.drawable.ic_server_events)
+
     val Chat: ImageVector
         @Composable get() = ImageVector.vectorResource(R.drawable.ic_channel_chat)
     val Send: ImageVector

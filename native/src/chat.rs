@@ -446,13 +446,13 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .len(),
-                3
+                2
             );
             session.add(vec![message("exit", ChatStatus::Pending)]);
         } // Session fail-pending and Worker stop flush everything already accepted.
         let store = load_chat(&root, "server").unwrap();
         assert_eq!(store.messages.len(), 4);
-        assert!(store.messages[2].status == ChatStatus::Failed);
+        assert!(store.messages[2].status == ChatStatus::Pending);
         assert_eq!(store.messages[2].conversation, "server:server");
         assert!(store.messages[3].status == ChatStatus::Failed);
         std::fs::remove_dir_all(root).unwrap();

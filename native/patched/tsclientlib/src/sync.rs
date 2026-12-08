@@ -227,7 +227,7 @@ impl Stream for SyncConnection {
 			break if let Poll::Ready(item) = self.con.poll_next(ctx) {
 				Poll::Ready(match item {
 					Some(Ok(item)) => Some(Ok(match item {
-						StreamItem::BookEvents(i) => {
+						StreamItem::BookEvents(i) | StreamItem::BookNotification(i, _) => {
 							self.connects.drain(..).for_each(|send| {
 								let _ = send.send(Ok(()));
 							});

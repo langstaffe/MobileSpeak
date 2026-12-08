@@ -706,7 +706,7 @@ struct ChannelCard<ChatDestination: View>: View {
     let chatDestination: () -> ChatDestination
 
     var body: some View {
-        let unreadLabel = unread > 0 ? L10n.format("server_chat_unread", unread) : ""
+        let unreadLabel = unread > 0 ? L10n.format("chat_unread", unread) : ""
         let chatIcon = AppIcon(name: "channel-chat", size: 28).frame(width: 48, height: 48)
             .background(Palette.bottom).clipShape(RoundedRectangle(cornerRadius: 10))
             .foregroundStyle(selected ? Color.white : Palette.muted.opacity(0.45))
@@ -888,7 +888,7 @@ struct ChannelIcon: View {
 struct ChannelSheetState {
     enum AfterDismissal {
         case channel(Channel)
-        case privateChat(Member, ServerChatTarget)
+        case privateChat(Member, ServerConnectionTarget)
     }
 
     var selected: Channel?
@@ -906,7 +906,7 @@ struct ChannelSheetState {
     @discardableResult
     mutating func preparePrivateChat(_ member: Member, channelID: UInt64, snapshot: Snapshot) -> Bool {
         if case .privateChat = afterDismissal { return false }
-        guard selected?.id == channelID, let connection = snapshot.serverChatTarget,
+        guard selected?.id == channelID, let connection = snapshot.serverConnectionTarget,
               let peer = snapshot.privateChatPeer(matching: member) else { return false }
         afterDismissal = .privateChat(peer, connection)
         return true
@@ -919,7 +919,7 @@ struct ChannelSheetState {
         selected = nil
         defer { afterDismissal = nil }
         if case .privateChat(let member, let connection) = afterDismissal {
-            guard snapshot.serverChatTarget == connection, let peer = snapshot.privateChatPeer(matching: member) else { return nil }
+            guard snapshot.serverConnectionTarget == connection, let peer = snapshot.privateChatPeer(matching: member) else { return nil }
             return .privateChat(peer, connection)
         }
         return afterDismissal
@@ -1543,27 +1543,23 @@ struct HomeView: View {
     @State private var channelMemberListPanning = false
     @State private var channelMemberListHeight: CGFloat = 52
     @State private var viewportHeight = UIScreen.main.bounds.height
+    @State private var serverEventsTarget: ServerConnectionTarget?
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 11) {
-                if let server = client.state.server, let target = client.state.serverChatTarget {
-                    NavigationLink(destination: ChatView(client: client, title: L10n.string("server_chat_title"),
-                                                         conversation: target.conversation, serverChat: target)) {
+                if let server = client.state.server, let target = client.state.serverConnectionTarget {
+                    Button { serverEventsTarget = target } label: {
                         HStack(spacing: 11) {
-                            AppIcon(name: "channel-chat", size: 28).foregroundStyle(.white)
+                            AppIcon(name: "server-events", size: 28).foregroundStyle(.white)
                                 .frame(width: 34, height: 34)
-                                .overlay(alignment: .topTrailing) {
-                                    UnreadBadge(count: client.serverUnread).offset(x: 5, y: -5)
-                                }
+                                .accessibilityHidden(true)
                             Text(server).font(.system(size: 16, weight: .heavy)).lineLimit(1)
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.format("server_chat_open", server))
-                    .accessibilityValue(client.serverUnread > 0 ? L10n.format("server_chat_unread", client.serverUnread) : "")
-                    .id(target)
+                    .accessibilityLabel(L10n.format("server_events_open", server))
                 } else {
                     if let server = client.state.server {
                         Avatar(name: server).accessibilityHidden(true)
@@ -1628,6 +1624,18 @@ struct HomeView: View {
         .foregroundStyle(Color(hex: 0xF2F3F5))
         .background(Palette.background.ignoresSafeArea())
         .background(privateChatLink)
+        .background {
+            NavigationLink(isActive: Binding(get: { serverEventsTarget != nil }, set: { if !$0 { serverEventsTarget = nil } })) {
+                if let serverEventsTarget { ServerEventsView(client: client, target: serverEventsTarget) }
+            } label: { EmptyView() }
+            .accessibilityHidden(true)
+        }
+        .onChange(of: client.state.connectionId) { id in
+            if serverEventsTarget?.connectionId != id { serverEventsTarget = nil }
+        }
+        .onChange(of: client.serverEventLog.serverId) { id in
+            if serverEventsTarget?.serverId != id { serverEventsTarget = nil }
+        }
         .overlay {
             ChannelPrivateChatSource(transition: channelPrivateChatTransition)
                 .ignoresSafeArea()
@@ -1666,7 +1674,7 @@ struct HomeView: View {
         .sheet(item: $channelSheet.selected, onDismiss: channelDetailDidDismiss) { channel in
             let current = client.state.channels.first { $0.id == channel.id } ?? channel
             let members = client.state.clients.filter { $0.channel == channel.id }
-            let connection = client.state.serverChatTarget
+            let connection = client.state.serverConnectionTarget
             let layout = Self.channelSheetLayout(memberHeight: channelMemberListHeight, viewportHeight: viewportHeight)
             VStack(spacing: 16) {
                 HStack {
@@ -1675,7 +1683,7 @@ struct HomeView: View {
                     Spacer(minLength: 0)
                     if channelDeleteRequest != nil {
                         ProgressView().frame(width: 44, height: 44)
-                    } else if let target = client.state.serverChatTarget {
+                    } else if let target = client.state.serverConnectionTarget {
                         let menuLanguage = language.selection == .system ? language.systemLanguage : language.selection
                         ChannelManagementMenu(items: .init(target: target, channelID: channel.id,
                             canEdit: current.canEdit != false, canDelete: current.canDelete != false, language: menuLanguage)) {
@@ -1736,7 +1744,7 @@ struct HomeView: View {
                 withAnimation(.easeInOut(duration: 0.2)) { channelMemberListHeight = height }
             }
             .task(id: current.description == nil) {
-                if current.description == nil, let target = client.state.serverChatTarget {
+                if current.description == nil, let target = client.state.serverConnectionTarget {
                     try? client.channelCommand("description", target: target, channel: current.id, request: UUID().uuidString)
                 }
             }
@@ -1849,7 +1857,7 @@ struct HomeView: View {
                             dimensions[VerticalAlignment.center] + (PageTitle.inset - PageTitle.bottomSpacing) / 2
                         }
                     Spacer(minLength: 0)
-                    if let target = client.state.serverChatTarget {
+                    if let target = client.state.serverConnectionTarget {
                         Button { rootChannelCreation = ChannelCreation(target: target, parent: nil) } label: {
                             Label { Text(L10n.string("channel_create_title")) } icon: { AppIcon(name: "plus", scaledSize: 18) }
                                 .frame(minHeight: 44)
@@ -1892,10 +1900,10 @@ struct HomeView: View {
         }
         }
     }
-    private func openChannelMemberChat(_ member: Member, channelID: UInt64, connection: ServerChatTarget) {
+    private func openChannelMemberChat(_ member: Member, channelID: UInt64, connection: ServerConnectionTarget) {
         guard !channelMemberListPanning, privateChatMember == nil, let presentationID = channelSheet.presentationID else { return }
         let snapshot = client.state
-        guard snapshot.serverChatTarget == connection else { return }
+        guard snapshot.serverConnectionTarget == connection else { return }
         var next = channelSheet
         guard next.preparePrivateChat(member, channelID: channelID, snapshot: snapshot) else { return }
         channelPrivateChatTransition.capture()
@@ -2296,8 +2304,8 @@ struct HomeView: View {
         if channel.password { channelPassword = ""; lockedChannel = channel } else { client.join(channel) }
     }
 
-    private func manageChannel(_ action: ChannelManagementMenu.Action, id: UInt64, target: ServerChatTarget) {
-        guard channelSheet.selected?.id == id, client.state.serverChatTarget == target,
+    private func manageChannel(_ action: ChannelManagementMenu.Action, id: UInt64, target: ServerConnectionTarget) {
+        guard channelSheet.selected?.id == id, client.state.serverConnectionTarget == target,
               let channel = client.state.channels.first(where: { $0.id == id }) else { return }
         let selection = ChannelEditSelection(channel: channel, target: target)
         switch action {
@@ -2352,7 +2360,7 @@ struct ChannelManagementMenu: UIViewRepresentable {
     enum Action: Equatable { case createChild, edit, move, delete }
 
     struct Items: Equatable {
-        let target: ServerChatTarget
+        let target: ServerConnectionTarget
         let channelID: UInt64
         let canEdit: Bool
         let canDelete: Bool
@@ -2414,12 +2422,12 @@ struct ChannelManagementMenu: UIViewRepresentable {
 
 struct ChannelEditSelection: Identifiable {
     let channel: Channel
-    let target: ServerChatTarget
+    let target: ServerConnectionTarget
     var id: UInt64 { channel.id }
 }
 
 struct ChannelCreation: Identifiable {
-    let target: ServerChatTarget
+    let target: ServerConnectionTarget
     let parent: Channel?
     let id = UUID()
 }
@@ -3124,33 +3132,82 @@ struct ChannelChatView: View {
     }
 }
 
+struct ServerEventsView: View {
+    @ObservedObject var client: Client
+    let target: ServerConnectionTarget
+    @State private var visibilityToken = UUID()
+
+    private var visible: Bool { client.state.serverConnectionTarget == target }
+
+    var body: some View {
+        let entries = client.serverEventLog.serverId == target.serverId ? client.serverEventLog.entries : []
+        VStack(spacing: 0) {
+            if !visible {
+                Text(L10n.string(client.reconnecting ? "status_reconnecting" : "status_disconnected"))
+                    .font(.caption).foregroundStyle(Palette.muted)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Palette.card, ignoresSafeAreaEdges: [])
+            }
+            if entries.isEmpty {
+                Text(L10n.string("server_events_empty"))
+                    .font(.body).foregroundStyle(Palette.muted).multilineTextAlignment(.center)
+                    .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(entries) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(Date(timeIntervalSince1970: Double(entry.timestamp) / 1000)
+                                    .formatted(.dateTime.year(.twoDigits).month(.defaultDigits).day().hour().minute().second().locale(L10n.locale)))
+                                    .font(.caption).foregroundStyle(Palette.muted)
+                                Text(entry.body).font(.body).textSelection(.enabled)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.padding(14)
+                }
+            }
+        }
+        .foregroundStyle(Palette.text)
+        .background(Palette.background.ignoresSafeArea())
+        .navigationBarHidden(false)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(L10n.string("server_events_title"))
+        .onAppear { if visible { updateVisibility(true) } }
+        .onChange(of: visible) { updateVisibility($0) }
+        .onDisappear { updateVisibility(false) }
+    }
+
+    private func updateVisibility(_ visible: Bool) {
+        client.setChatVisible(server: target.serverId, conversation: target.eventsVisibility, token: visibilityToken,
+                              visible: visible, connectionId: target.connectionId)
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var client: Client
     let title: String
     let conversation: String
     var member: Member? = nil
     var channel: Channel? = nil
-    var serverChat: ServerChatTarget? = nil
     @State private var text = ""
     @State private var chatToken = UUID()
     @State private var draftToken: UUID?
-    @State private var openedTarget: ServerChatTarget?
+    @State private var openedTarget: ServerConnectionTarget?
     @State private var openedConversation: String?
-    @State private var serverMessageRequests: Set<String> = []
-    @State private var showServerPermissionAlert = false
     @Environment(\.dismiss) private var dismiss
     private var messages: [ChatMessage] { client.messages(in: conversation) }
-    private var showsSenderName: Bool { channel != nil || serverChat != nil }
+    private var showsSenderName: Bool { channel != nil }
     private var available: Bool {
         guard client.connected else { return false }
-        if let serverChat { return client.state.serverChatTarget == serverChat }
         if channel != nil { return client.state.currentChannelConversation == conversation }
         if let uid = member?.uid { return client.state.clients.contains { $0.uid == uid } }
         return false
     }
     var body: some View {
         let editorToken = draftToken
-        let sendEnabled = available && (serverChat != nil || editorToken != nil) &&
+        let sendEnabled = available && editorToken != nil &&
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -3162,11 +3219,6 @@ struct ChatView: View {
                     }.padding(14)
                 }
                 .onChange(of: messages) { value in
-                    if available && !serverMessageRequests.isEmpty {
-                        let finished = value.filter { $0.status != .pending && serverMessageRequests.contains($0.id) }
-                        serverMessageRequests.subtract(finished.map(\.id))
-                        if finished.contains(where: \.serverPermissionDenied) { showServerPermissionAlert = true }
-                    }
                     if let id = value.last?.id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
                 }
                 .onAppear { if let id = messages.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
@@ -3174,18 +3226,12 @@ struct ChatView: View {
             Divider()
             PushToTalkBar(client: client, showsTarget: true)
             HStack(alignment: .bottom, spacing: 10) {
-                if serverChat != nil {
-                    TextField(L10n.string("server_chat_input_placeholder"), text: $text)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { send(draftToken: nil) }
-                } else {
-                    ChatComposer(placeholder: L10n.string("chat_input_placeholder"), text: Binding(
-                        get: { text }, set: { value in
-                            guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
-                            client.chatDrafts.edit(value, token: editorToken)
-                            text = value
-                        }))
-                }
+                ChatComposer(placeholder: L10n.string("chat_input_placeholder"), text: Binding(
+                    get: { text }, set: { value in
+                        guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
+                        client.chatDrafts.edit(value, token: editorToken)
+                        text = value
+                    }))
                 Button { send(draftToken: editorToken) } label: {
                     AppIcon(name: "send", size: 22).frame(width: 38, height: 38)
                         .foregroundStyle(sendEnabled ? Color(hex: 0xF2F3F5) : Palette.muted)
@@ -3199,11 +3245,6 @@ struct ChatView: View {
         .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("")
-        .alert(L10n.string("chat_send_failed"), isPresented: $showServerPermissionAlert) {
-            Button(L10n.string("action_close"), role: .cancel) {}
-        } message: {
-            Text(L10n.string("error_server_message_permission_denied"))
-        }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if let member {
@@ -3219,16 +3260,14 @@ struct ChatView: View {
         }
         .onAppear {
             if showsSenderName && !available { dismiss(); return }
-            openedTarget = client.state.serverChatTarget
+            openedTarget = client.state.serverConnectionTarget
             openedConversation = conversation
             activateChat()
         }
         .onDisappear {
-            let wasVisible = serverChat != nil || draftToken != nil
+            let wasVisible = draftToken != nil
             if let token = self.draftToken { client.chatDrafts.close(token) }
             self.draftToken = nil
-            serverMessageRequests.removeAll()
-            showServerPermissionAlert = false
             if wasVisible, let openedTarget, let openedConversation {
                 client.setChatVisible(server: openedTarget.serverId, conversation: openedConversation, token: chatToken,
                                       visible: false, connectionId: showsSenderName ? openedTarget.connectionId : nil)
@@ -3240,9 +3279,6 @@ struct ChatView: View {
         .onChange(of: conversation) { conversation in
             if let openedConversation, openedConversation != conversation { dismiss() }
         }
-        .onChange(of: client.state.serverChatTarget) { target in
-            if let serverChat, target != serverChat { dismiss() }
-        }
         .onChange(of: available) { available in
             if channel != nil && !available { dismiss() }
             if available && member != nil && draftToken == nil { activateChat() }
@@ -3250,13 +3286,11 @@ struct ChatView: View {
     }
     private func activateChat() {
         let snapshot = client.state
-        guard available, openedConversation == conversation, let openedTarget, snapshot.serverChatTarget == openedTarget else { return }
-        if serverChat == nil {
-            let token = UUID()
-            guard let saved = client.chatDrafts.open(conversation, token: token, snapshot: snapshot) else { return }
-            draftToken = token
-            text = saved
-        }
+        guard available, openedConversation == conversation, let openedTarget, snapshot.serverConnectionTarget == openedTarget else { return }
+        let token = UUID()
+        guard let saved = client.chatDrafts.open(conversation, token: token, snapshot: snapshot) else { return }
+        draftToken = token
+        text = saved
         client.setChatVisible(server: openedTarget.serverId, conversation: conversation, token: chatToken,
                               visible: true, connectionId: showsSenderName ? openedTarget.connectionId : nil)
     }
@@ -3267,12 +3301,7 @@ struct ChatView: View {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard available, !value.isEmpty else { return }
         guard value.utf8.count <= 8192 else { client.showError(.key("chat_message_too_long")); return }
-        if let serverChat {
-            if let requestId = client.sendServerMessage(value, target: serverChat) {
-                serverMessageRequests.insert(requestId)
-                text = ""
-            }
-        } else if let draftToken, client.chatDrafts.isOpen(draftToken, conversation: conversation) {
+        if let draftToken, client.chatDrafts.isOpen(draftToken, conversation: conversation) {
             let sent = channel.map { client.sendChannelMessage(value, channel: $0) }
                 ?? currentMember.map { client.sendPrivateMessage(value, member: $0) } ?? false
             if sent {
@@ -3302,7 +3331,7 @@ struct ChatView: View {
                     HStack(spacing: 4) {
                         if message.status == .pending { ProgressView().scaleEffect(0.65) }
                         if message.status == .failed {
-                            let error = message.serverPermissionDenied ? "message_send_failed" : message.error
+                            let error = message.error
                             AppIcon(name: "error", scaledSize: 12, relativeTo: .caption2).foregroundStyle(.red)
                             Text(error.map { L10n.coreError($0, detail: "") } ?? L10n.string("chat_send_failed")).foregroundStyle(.red)
                         }

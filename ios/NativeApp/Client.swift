@@ -88,10 +88,10 @@ struct Member: Decodable, Identifiable, Equatable {
         return "client:\(uid)"
     }
 }
-struct ServerChatTarget: Hashable {
+struct ServerConnectionTarget: Hashable {
     let serverId: String
     let connectionId: String
-    var conversation: String { "server:\(serverId)" }
+    var eventsVisibility: String { "server-events:\(serverId)" }
 }
 
 struct ChannelClientLimit: Decodable, Equatable {
@@ -116,9 +116,9 @@ struct Snapshot: Decodable, Equatable {
     var channels: [Channel] = []
     var clients: [Member] = []
     var networkQuality: NetworkQuality?
-    var serverChatTarget: ServerChatTarget? {
+    var serverConnectionTarget: ServerConnectionTarget? {
         guard status == "connected", let serverId, let connectionId else { return nil }
-        return ServerChatTarget(serverId: serverId, connectionId: connectionId)
+        return ServerConnectionTarget(serverId: serverId, connectionId: connectionId)
     }
     var currentChannelConversation: String? {
         guard let channelId = clients.first(where: { $0.id == ownClient })?.channel else { return nil }
@@ -136,21 +136,21 @@ struct Snapshot: Decodable, Equatable {
 
 struct ChatDrafts {
     private var texts: [String: [String: String]] = [:]
-    private var lastServer: ServerChatTarget?
-    private var editor: (token: UUID, server: ServerChatTarget, conversation: String)?
+    private var lastServer: ServerConnectionTarget?
+    private var editor: (token: UUID, server: ServerConnectionTarget, conversation: String)?
 
     mutating func observe(_ snapshot: Snapshot) {
         // The core omits the server UID while reconnecting.
-        if let server = snapshot.serverChatTarget { lastServer = server }
+        if let server = snapshot.serverConnectionTarget { lastServer = server }
         else if snapshot.status == "connecting" { lastServer = nil }
-        if let editor, editor.server != snapshot.serverChatTarget ||
+        if let editor, editor.server != snapshot.serverConnectionTarget ||
             (editor.conversation.hasPrefix("channel:") && editor.conversation != snapshot.currentChannelConversation) {
             self.editor = nil
         }
     }
 
     mutating func open(_ conversation: String, token: UUID, snapshot: Snapshot) -> String? {
-        guard let server = snapshot.serverChatTarget, !server.serverId.isEmpty else { return nil }
+        guard let server = snapshot.serverConnectionTarget, !server.serverId.isEmpty else { return nil }
         guard snapshot.currentChannelConversation == conversation ||
             snapshot.clients.contains(where: { $0.id != snapshot.ownClient && $0.conversation == conversation }) else { return nil }
         editor = (token, server, conversation)
@@ -251,12 +251,34 @@ struct ChatMessage: Decodable, Identifiable, Equatable {
     let timestamp: UInt64
     let status: ChatStatus
     let error: String?
-    var serverPermissionDenied: Bool { own && status == .failed && error == "server_message_permission_denied" }
 }
+struct ServerEventRecord: Decodable, Identifiable, Equatable {
+    let id: UInt64
+    let timestamp: UInt64
+    let kind: String
+    let key: String
+    let args: [String]
+    let actor: String?
+    let reason: String?
+
+    var body: String {
+        let format = L10n.string(key)
+        let title = format == key ? args.joined(separator: " ") :
+            String(format: format, locale: L10n.locale, arguments: args.map { $0 as CVarArg })
+        let attribution = actor.map {
+            L10n.format(kind == "channel_group_changed" ? "server_event_assigned_by" : "server_event_actor", $0)
+        }
+        return [title, attribution, reason].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+struct ServerEventLog: Decodable, Equatable {
+    var serverId: String?
+    var entries: [ServerEventRecord] = []
+}
+
 struct UnreadSnapshot: Decodable, Equatable {
     var serverId: String?
-    private var serverCountValue: Int?
-    var serverCount: Int { serverCountValue ?? 0 }
     var channel: String?
     var channelCount = 0
     var channelCounts: [String: Int]?
@@ -270,7 +292,6 @@ struct UnreadSnapshot: Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case serverId, channel, channelCount, channelCounts, privateCounts
-        case serverCountValue = "serverCount"
     }
 }
 
@@ -395,6 +416,7 @@ private func coreChanged(_ context: Int) {
     private var audioRequest = 1
     @Published var audioBusy = false
     @Published var messages: [ChatMessage] = []
+    @Published private(set) var serverEventLog = ServerEventLog()
     @Published private(set) var unread = UnreadSnapshot()
     @Published private(set) var profile = ProfileState()
     @Published private(set) var nicknameSaving = false
@@ -547,10 +569,6 @@ private func coreChanged(_ context: Int) {
     var busy: Bool { state.status == "connecting" || reconnecting }
     var muted: Bool { microphoneMuted || deafened }
     var currentChannel: UInt64? { state.clients.first { $0.id == state.ownClient }?.channel }
-    var serverUnread: Int {
-        guard connected, unread.serverId == state.serverId else { return 0 }
-        return unread.serverCount
-    }
     func channelUnread(_ channel: Channel) -> Int {
         guard connected, let server = state.serverId, server == unread.serverId else { return 0 }
         if unread.channelCounts == nil && channel.id != currentChannel { return 0 }
@@ -638,9 +656,9 @@ private func coreChanged(_ context: Int) {
         let result = String(decoding: data, as: UTF8.self).withCString { ts_command(handle, $0) }
         if result != 0 { throw LocalizedNotice.key("error_operation_submit").error(domain: "MobileSpeak", code: Int(result)) }
     }
-    func channelCommand(_ operation: String, target: ServerChatTarget, channel: UInt64,
+    func channelCommand(_ operation: String, target: ServerConnectionTarget, channel: UInt64,
                         request: String, changes: [String: Any]? = nil) throws {
-        guard state.serverChatTarget == target else {
+        guard state.serverConnectionTarget == target else {
             throw LocalizedNotice.key("error_channel_unavailable").error(domain: "MobileSpeak", code: -1)
         }
         var command: [String: Any] = [
@@ -820,6 +838,10 @@ private func coreChanged(_ context: Int) {
             if let chats = envelope["chats"], !(chats is NSNull) {
                 messages = try JSONDecoder().decode([ChatMessage].self, from: JSONSerialization.data(withJSONObject: chats))
             }
+            if let value = envelope["serverEvents"], !(value is NSNull) {
+                let updated = try JSONDecoder().decode(ServerEventLog.self, from: JSONSerialization.data(withJSONObject: value))
+                if updated != serverEventLog { serverEventLog = updated }
+            }
             if let value = envelope["unread"], !(value is NSNull) {
                 let updated = try JSONDecoder().decode(UnreadSnapshot.self, from: JSONSerialization.data(withJSONObject: value))
                 if updated != unread { unread = updated }
@@ -882,6 +904,7 @@ private func coreChanged(_ context: Int) {
             let command: [String: Any] = ["type": "connect", "connectionId": requestId, "address": address, "password": password,
                                         "identity": try identity.map { try JSONSerialization.jsonObject(with: $0) } ?? NSNull()]
             connectionId = requestId
+            serverEventLog = ServerEventLog()
             outputConnectionId = requestId
             activeBookmark = nil
             connectionStarted = started
@@ -931,6 +954,7 @@ private func coreChanged(_ context: Int) {
         else { outputConnectionId = nil; audio.stop() }
         state = Snapshot()
         messages = []
+        serverEventLog = ServerEventLog()
         unread = UnreadSnapshot()
     }
     func refreshFileCache() {
@@ -988,15 +1012,6 @@ private func coreChanged(_ context: Int) {
             try send(["type": "set_noise_suppression", "mode": mode.rawValue, "request_id": audioRequest])
             noiseSuppression = mode; audioProcessingStatus = "switching"; audioProcessingError = nil
         } catch { audioProcessingError = localizedDetail("error_noise_suppression", error: error, for: .audio) }
-    }
-    func sendServerMessage(_ text: String, target: ServerChatTarget) -> String? {
-        guard state.serverChatTarget == target else { return nil }
-        let requestId = UUID().uuidString
-        do {
-            try send(["type": "send_server_message", "request_id": requestId,
-                      "connectionId": target.connectionId, "server": target.serverId, "message": text])
-            return requestId
-        } catch { self.error = localized(error, for: .error); return nil }
     }
     @discardableResult func sendChannelMessage(_ text: String, channel: Channel) -> Bool {
         do {

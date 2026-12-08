@@ -202,6 +202,9 @@ pub enum StreamItem {
 	///
 	/// If a connection to the server was established this will contain an added event of a server.
 	BookEvents(Vec<events::Event>),
+	/// Book events paired with their parsed standard notification when it carries
+	/// information for the server log (for example, a kick reason or assignment).
+	BookNotification(Vec<events::Event>, InMessage),
 	/// All incoming messages that are not related to the book.
 	///
 	/// This contains messages like `ChannelListFinished` or `ClientChatComposing`.
@@ -1395,6 +1398,7 @@ impl ConnectedConnection {
 		};
 
 		let mut handled = true;
+		let mut book_events = Vec::new();
 		if let InMessage::CommandError(msg) = &msg {
 			// Handle error messages
 			for msg in msg.iter() {
@@ -1603,10 +1607,11 @@ impl ConnectedConnection {
 					});
 				}
 
-				stream_items.push_back(Ok(StreamItem::BookEvents(events)));
+				book_events = events;
 			}
 		}
 
+		let mut reconnect = None;
 		if let InMessage::ChannelCreated(msg) = &msg {
 			// Handle subscriptions
 			// - If the client (server groups or permissions) change, he stays subscribed (even if he
@@ -1635,7 +1640,7 @@ impl ConnectedConnection {
 						msg.reason,
 						Some(Reason::Serverstop) | Some(Reason::ClientdisconnectServerShutdown)
 					) {
-					return Some(TemporaryDisconnectReason::Serverstop);
+					reconnect = Some(TemporaryDisconnectReason::Serverstop);
 				}
 			}
 		} else if let InMessage::ClientMoved(msg) = &msg {
@@ -1657,20 +1662,22 @@ impl ConnectedConnection {
 			}
 		}
 
-		// Bookkeeping retains the reason code but drops the server's reason text.
-		// Reuse the already parsed standard message for our own kick explanation.
-		let own_kick = match &msg {
-			InMessage::ClientMoved(parts) => parts.iter().any(|part|
-				part.client_id == book.own_client && part.reason == Reason::KickChannel),
-			InMessage::ClientLeftView(parts) => parts.iter().any(|part|
-				part.client_id == book.own_client && matches!(part.reason,
-					Some(Reason::KickServer | Reason::KickServerBan | Reason::KickChannel))),
-			_ => false,
-		};
-		if !handled || own_kick {
-			stream_items.push_back(Ok(StreamItem::MessageEvent(msg)));
+		if matches!(msg, InMessage::ClientEnterView(_) | InMessage::ClientLeftView(_)
+			| InMessage::ClientMoved(_) | InMessage::ClientChannelGroupChanged(_)
+			| InMessage::ClientServerGroupAdded(_) | InMessage::ClientServerGroupRemoved(_)
+			| InMessage::ChannelCreated(_) | InMessage::ChannelDeleted(_)
+			| InMessage::ChannelEdited(_) | InMessage::ChannelMoved(_)
+			| InMessage::ServerEdited(_)) {
+			stream_items.push_back(Ok(StreamItem::BookNotification(book_events, msg)));
+		} else {
+			if !book_events.is_empty() {
+				stream_items.push_back(Ok(StreamItem::BookEvents(book_events)));
+			}
+			if !handled {
+				stream_items.push_back(Ok(StreamItem::MessageEvent(msg)));
+			}
 		}
-		None
+		reconnect
 	}
 
 	fn send_command_with_result(&mut self, mut packet: OutCommand) -> Result<MessageHandle> {

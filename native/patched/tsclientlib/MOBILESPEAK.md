@@ -16,9 +16,13 @@ Online renames still use the existing standard client_update setter and MessageR
 The core restores its saved reconnect intent after server name events; server/admin names
 remain visible without overwriting the profile or triggering repeated online renames.
 
-Own channel/server kick messages also pass through the existing typed MessageEvent after
-BookEvents, preserving the standard server reason text for the error UI. BookEvents remains
-the only source of sound classification; this forwarding adds no protocol commands.
+Selected parsed standard notifications travel with their bookkeeping changes as
+`BookNotification`. This retains names, disconnect reasons, channel edit and move
+boundaries, and explicit server- and channel-group assignments for the shared
+server log. The queued shutdown notice remains available during reconnection.
+The same notifications supply our existing kick error details. The sync wrapper
+continues to deliver the corresponding bookkeeping events. Wire commands and the
+bookkeeping used for sound cues are unchanged.
 
 Standard ClientLeftView notifications may omit reasonid when a client disconnects.
 For these parsed notifications only, a zero target channel and omitted reason are
