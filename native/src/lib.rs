@@ -16,6 +16,7 @@ mod badges;
 mod channel_edit;
 mod channel_files;
 mod chat;
+mod client_version;
 mod media;
 mod moderation;
 #[cfg(feature = "network-diagnostics")]
@@ -1560,7 +1561,7 @@ async fn session(
     out.lock()
         .unwrap()
         .event(json!({"type":"identity","value":identity}));
-    let mut con = Connection::build(address)
+    let mut con = client_version::configure(Connection::build(address))
         .name(profile.nickname.clone())
         .password(password)
         .identity(identity)
