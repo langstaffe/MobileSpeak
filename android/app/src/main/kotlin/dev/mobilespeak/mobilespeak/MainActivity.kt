@@ -43,6 +43,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -58,7 +59,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -258,6 +258,7 @@ internal object Palette {
     val accent = Color(0xFF5865F2)
     val green = Color(0xFF23A559)
     val disconnect = Color(0xFFC83F4A)
+    val warning = Color(0xFFFFB340)
 }
 
 private val ChannelDetailScrim = Color.Black.copy(alpha = .55f)
@@ -314,15 +315,9 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     var editingBookmark by remember { mutableStateOf<Bookmark?>(null) }
     var showNewBookmark by remember { mutableStateOf(false) }
     var deletingBookmark by remember { mutableStateOf<Bookmark?>(null) }
-    var selectedChannel by remember { mutableStateOf<Channel?>(null) }
-    val channelSheet = if (selectedChannel != null) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
-    val channelScrimAlpha = animateFloatAsState(
-        targetValue = if (channelSheet?.targetValue == SheetValue.Expanded) 1f else 0f,
-        // Match the Material 3 1.4.0 bottom sheet scrim's default effects spring.
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1600f),
-        label = "Channel detail scrim",
-    )
-    var channelChatSource by remember { mutableStateOf<ChannelChatSource?>(null) }
+    var selectedChannel by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<Channel?>(null) }
+    val channelSheet = if (selectedChannel != null) rememberSheetMotion() else null
+    var channelChatSource by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<ChannelChatSource?>(null) }
     var pageOrigin by remember { mutableStateOf(IntOffset.Zero) }
     val homeView = LocalView.current
     val activityWindow = LocalActivity.current?.window
@@ -416,7 +411,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
             chat != null -> closeChat()
             serverEvents != null -> serverEvents = null
             navigation.isRunning -> Unit
-            selectedChannel != null -> selectedChannel = null
+            selectedChannel != null -> channelSheet?.dismiss()
             editingBookmark != null -> editingBookmark = null
             showNewBookmark -> showNewBookmark = false
             else -> setDrawerExpanded(false)
@@ -557,7 +552,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 // Keep the backdrop in one window throughout the handoff.
                 Canvas(Modifier.matchParentSize()) {
                     val source = channelChatSource
-                    drawRect(ChannelDetailScrim, alpha = (source?.scrimAlpha ?: channelScrimAlpha.value).coerceIn(0f, 1f))
+                    drawRect(ChannelDetailScrim, alpha = source?.scrimAlpha ?: channelSheet?.progress ?: 0f)
                     source?.sheet?.let { drawImage(it.image, (it.topLeft - pageOrigin).toOffset()) }
                 }
             }
@@ -602,7 +597,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
             onDismiss = { selectedChannel = null },
             onPrivateChat = { member, connection, frame ->
                 if (selectedChannel === channel) {
-                    channelChatSource = ChannelChatSource(frame, channelScrimAlpha.value)
+                    channelChatSource = ChannelChatSource(frame, channelSheet.progress)
                     try {
                         // Render the same sheet in Home before removing the dialog window.
                         homeView.awaitChannelSourceFrame()
@@ -612,8 +607,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     }
                 }
             },
-            sheetState = channelSheet,
-            scrimColor = Color.Transparent,
+            homeSheet = channelSheet,
             navigationButtonInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElementIgnoringVisibility
                 else WindowInsets.navigationBarsIgnoringVisibility,
         )
@@ -730,11 +724,9 @@ internal fun BookmarkScreen(
                     PressFeedback(null) { source, _, _ ->
                         IconButton(interactionSource = source, onClick = { menu = true }, modifier = Modifier.size(44.dp)) { Icon(UiIcons.More, stringResource(R.string.bookmark_manage, bookmark.title), tint = Palette.text) }
                     }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Palette.card) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.action_edit)) },
-                            leadingIcon = { Icon(UiIcons.Pencil, null, Modifier.size(24.dp), tint = Palette.accent) }, onClick = { menu = false; onEdit(bookmark) })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.action_delete), color = Palette.disconnect) },
-                            leadingIcon = { Icon(UiIcons.Trash, null, Modifier.size(24.dp), tint = Palette.disconnect) }, onClick = { menu = false; onDelete(bookmark) })
+                    AppMenu(menu, { menu = false }) {
+                        AppMenuItem(R.string.action_edit, UiIcons.Pencil) { menu = false; onEdit(bookmark) }
+                        AppMenuItem(R.string.action_delete, UiIcons.Trash, destructive = true) { menu = false; onDelete(bookmark) }
                     }
                 }
             }
@@ -748,98 +740,33 @@ internal fun BookmarkScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BookmarkDialog(existing: Bookmark?, onDismiss: () -> Unit, onSaved: (Bookmark) -> Unit) {
     var title by remember(existing) { mutableStateOf(existing?.title.orEmpty()) }
     var host by remember(existing) { mutableStateOf(existing?.host.orEmpty()) }
     var port by remember(existing) { mutableStateOf(existing?.port?.toString() ?: "9987") }
     var password by remember(existing) { mutableStateOf(existing?.password.orEmpty()) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Palette.background,
-        contentColor = Palette.text,
-        modifier = Modifier.imePadding(),
-        shape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
-        dragHandle = null,
-        scrimColor = Color.Black.copy(alpha = .55f),
-    ) {
-        Column(
-            Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp).padding(bottom = 20.dp),
-        ) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterStart)) {
-                    Text(stringResource(R.string.action_cancel), fontSize = 17.sp, lineHeight = 20.sp)
-                }
-                Text(
-                    stringResource(if (existing == null) R.string.bookmark_add_server else R.string.bookmark_edit_server),
-                    Modifier.align(Alignment.Center),
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+    var saveError by remember(existing) { mutableStateOf<LocalizedMessage?>(null) }
+    val formError = saveError?.render(LocalContext.current)
+    AppSheet(false, onDismiss) { dismiss ->
+        AppForm(if (existing == null) R.string.bookmark_add_server else R.string.bookmark_edit_server, dismiss,
+            firstHeader = stringResource(R.string.server_section)) {
+            AppFormSection {
+                AppFormField(title, { title = it }, R.string.bookmark_name_optional)
+                AppFormDivider()
+                AppFormField(host, { host = it }, R.string.server_address, keyboard = KeyboardType.Uri, autoCorrect = false)
+                AppFormDivider()
+                AppFormField(port, { port = it }, R.string.server_port, keyboard = KeyboardType.Number)
+                AppFormDivider()
+                AppFormField(password, { password = it }, R.string.server_password_optional, keyboard = KeyboardType.Password)
             }
-            Text(stringResource(R.string.server_section), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 10.dp), color = Palette.muted, fontWeight = FontWeight.SemiBold)
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
-                BookmarkField(title, { title = it }, stringResource(R.string.bookmark_name_optional))
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Palette.border)
-                BookmarkField(host, { host = it }, stringResource(R.string.server_address), KeyboardType.Uri)
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Palette.border)
-                BookmarkField(port, { port = it }, stringResource(R.string.server_port), KeyboardType.Number)
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Palette.border)
-                BookmarkField(password, { password = it }, stringResource(R.string.server_password_optional), KeyboardType.Password, PasswordVisualTransformation())
-            }
-            Spacer(Modifier.height(28.dp))
-            PressFeedback(null) { source, _, pressed ->
-                val background by animateColorAsState(if (pressed) lerp(Palette.card, Color.White, 0.066f) else Palette.card,
-                    tween(if (pressed) 0 else 350, easing = ObservedPressRecovery), label = "Bookmark press background")
-                Surface(
-                    interactionSource = source,
-                    onClick = {
-                        ClientSession.saveBookmark(existing?.id, title, host, port, password)?.let(onSaved)
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = background,
-                    contentColor = Palette.accent,
-                ) {
-                    Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-                        Text(stringResource(if (existing == null) R.string.action_save_and_connect else R.string.action_save), fontSize = 17.sp, lineHeight = 20.sp)
-                    }
-                }
+            AppFormAction(stringResource(if (existing == null) R.string.action_save_and_connect else R.string.bookmark_save),
+                enabled = true, saving = false, error = formError) {
+                ClientSession.saveBookmark(existing?.id, title, host, port, password, onError = { saveError = it })
+                    ?.let(onSaved)
             }
         }
     }
-}
-
-@Composable
-private fun BookmarkField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    keyboardType: KeyboardType = KeyboardType.Text,
-    visualTransformation: VisualTransformation = VisualTransformation.None,
-) {
-    TextField(
-        value,
-        onValueChange,
-        Modifier.fillMaxWidth().heightIn(min = 56.dp),
-        placeholder = { Text(placeholder, color = Color(0xFF646468)) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        visualTransformation = visualTransformation,
-        textStyle = androidx.compose.ui.text.TextStyle(color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp),
-        shape = RoundedCornerShape(0.dp),
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = Color.Transparent,
-            unfocusedContainerColor = Color.Transparent,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-        ),
-    )
 }
 
 private val pageTitleInset = 14.dp
@@ -857,6 +784,9 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
     val target = ui.snapshot.serverConnectionTarget
     val listState = rememberLazyListState()
     val tree = remember(ui.snapshot.channels) { orderedChannels(ui.snapshot.channels) }
+    val blockedIDs = remember(ui.snapshot.clients, ui.snapshot.ownClient, ui.snapshot.serverId, ui.blocked) {
+        ui.snapshot.clients.filter { it.id != ui.snapshot.ownClient && ui.isBlocked(it.uid) }.mapTo(mutableSetOf()) { it.id }
+    }
     var creating by remember(target) { mutableStateOf(false) }
     var saving by remember(target) { mutableStateOf(false) }
     var lastLocated by rememberSaveable { mutableStateOf<String?>(null) }
@@ -920,7 +850,7 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
                             ChannelIcon(channel)
                             Text(channel.name, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        ChannelMemberPreview(members, Modifier.padding(start = 30.dp))
+                        ChannelMemberPreview(members, Modifier.padding(start = 30.dp), blockedIDs)
                     }
                     if (showsChat) {
                         val chatAction = if (selected) Modifier.clickable(interactionSource = null, indication = ToolbarPressFeedback) {
@@ -942,8 +872,8 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
         }
     }
     if (creating && target != null) {
-        ChannelManagementSheet(saving, { creating = false }) {
-            ChannelCreator(target, null, created, { saving = it }, { creating = false }) { creating = false }
+        AppSheet(saving, { creating = false }) { dismiss ->
+            ChannelCreator(target, null, created, { saving = it }, dismiss) { creating = false }
         }
     }
 }
@@ -955,8 +885,7 @@ internal fun ChannelDialog(
     ui: SessionUiState,
     onDismiss: () -> Unit,
     onPrivateChat: suspend (Member, ServerConnectionTarget, ChannelSheetFrame?) -> Unit,
-    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    scrimColor: Color = ChannelDetailScrim,
+    homeSheet: SheetMotion? = null,
     navigationButtonInsets: WindowInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElement else WindowInsets.navigationBars,
 ) {
     var passwordPrompt by remember(channel.id) { mutableStateOf(false) }
@@ -978,11 +907,17 @@ internal fun ChannelDialog(
     val members = ui.snapshot.clients.filter { it.channel == channel.id }
     val hasMembersOrChildren = members.isNotEmpty() || ui.snapshot.channels.any { it.parent == current.id }
     val target = ui.snapshot.serverConnectionTarget
+    var report by remember(target, channel.id) { mutableStateOf<MemberTarget?>(null) }
+    val motion = homeSheet ?: rememberSheetMotion()
+    // Home owns the backdrop during the handoff to private chat.
+    if (homeSheet == null) {
+        Canvas(Modifier.fillMaxSize()) { drawRect(ChannelDetailScrim, alpha = motion.progress) }
+    }
     val deleteResult = ui.channelCommandResults["delete"]
     LaunchedEffect(deleteResult) {
         if (deleteResult != null && deleteResult.requestId == deleteRequest) {
             deleteRequest = null
-            if (deleteResult.error == null) onDismiss() else deleteError = deleteResult
+            if (deleteResult.error == null) motion.dismiss() else deleteError = deleteResult
         }
     }
     LaunchedEffect(target, current.id, current.description == null) {
@@ -993,17 +928,19 @@ internal fun ChannelDialog(
     LaunchedEffect(ui.snapshot.channels.any { it.id == channel.id }) {
         if (ui.snapshot.channels.none { it.id == channel.id }) onDismiss()
     }
-    val canDismiss = deleteRequest == null
+    val canDismiss = deleteRequest == null && !openingPrivateChat
+    motion.DismissEffect(!canDismiss, onDismiss)
     val sheetCornerRadius = 40.dp
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Palette.background, contentColor = Palette.text,
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = motion.state, containerColor = Palette.background, contentColor = Palette.text,
         // Keep system buttons outside the card. Material's content insets keep controls above the gesture handle.
         modifier = Modifier.windowInsetsPadding(navigationButtonInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-        shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = scrimColor,
+            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp).then(motion.measure),
+        shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = Color.Transparent,
         // Include the sheet's content insets in the recorded layer.
         contentWindowInsets = { WindowInsets(0) },
         sheetGesturesEnabled = canDismiss,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismiss, shouldDismissOnClickOutside = canDismiss)) {
+        properties = ModalBottomSheetProperties(shouldDismissOnClickOutside = canDismiss)) {
+        BackHandler(enabled = !canDismiss) {}
         BoxWithConstraints(Modifier.fillMaxWidth()
             .onGloballyPositioned { sheetTopLeft = it.positionOnScreen().round() }
             .drawWithContent {
@@ -1035,34 +972,38 @@ internal fun ChannelDialog(
                     } else if (target != null) {
                         Box {
                             PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                                IconButton(onClick = { menu = true }, interactionSource = source, modifier = feedback.size(44.dp)) {
+                                IconButton(onClick = { menu = true }, enabled = !motion.closing, interactionSource = source, modifier = feedback.size(44.dp)) {
                                     Icon(UiIcons.More, stringResource(R.string.channel_manage), Modifier.size(24.dp), tint = Palette.accent)
                                 }
                             }
-                            DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Palette.card) {
-                                DropdownMenuItem(text = { Text(stringResource(R.string.channel_create_child)) },
-                                    leadingIcon = { Icon(UiIcons.Plus, null, Modifier.size(24.dp), tint = Palette.accent) },
-                                    onClick = { menu = false; creating = ChannelEditSelection(current, target) })
-                                if (current.canEdit != false) DropdownMenuItem(text = { Text(stringResource(R.string.channel_edit_title)) },
-                                    leadingIcon = { Icon(UiIcons.Pencil, null, Modifier.size(24.dp), tint = Palette.accent) },
-                                    onClick = { menu = false; editing = ChannelEditSelection(current, target) })
-                                DropdownMenuItem(text = { Text(stringResource(R.string.channel_move_title)) },
-                                    leadingIcon = { Icon(UiIcons.Sort, null, Modifier.size(24.dp), tint = Palette.accent) },
-                                    onClick = { menu = false; moving = ChannelEditSelection(current, target) })
-                                if (current.canDelete != false) DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.channel_delete_title), color = Palette.disconnect) },
-                                    leadingIcon = { Icon(UiIcons.Trash, null, Modifier.size(24.dp), tint = Palette.disconnect) },
-                                    onClick = {
+                            AppMenu(menu, { menu = false }) {
+                                AppMenuItem(R.string.channel_create_child, UiIcons.Plus) {
+                                    menu = false
+                                    creating = ChannelEditSelection(current, target)
+                                }
+                                if (current.canEdit != false) {
+                                    AppMenuItem(R.string.channel_edit_title, UiIcons.Pencil) {
+                                        menu = false
+                                        editing = ChannelEditSelection(current, target)
+                                    }
+                                }
+                                AppMenuItem(R.string.channel_move_title, UiIcons.Sort) {
+                                    menu = false
+                                    moving = ChannelEditSelection(current, target)
+                                }
+                                if (current.canDelete != false) {
+                                    AppMenuItem(R.string.channel_delete_title, UiIcons.Trash, destructive = true) {
                                         menu = false
                                         if (hasMembersOrChildren) {
                                             deleteError = ChannelCommandResult("", "channel_delete_not_empty")
                                         } else deleting = ChannelEditSelection(current, target)
-                                    })
+                                    }
+                                }
                             }
                         }
                     }
                     PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                        TextButton(interactionSource = source, modifier = feedback, onClick = onDismiss, enabled = deleteRequest == null) { Text(stringResource(R.string.action_close), fontSize = 17.sp, lineHeight = 20.sp) }
+                        TextButton(interactionSource = source, modifier = feedback, onClick = motion::dismiss, enabled = deleteRequest == null && !motion.closing) { Text(stringResource(R.string.action_close), fontSize = 17.sp, lineHeight = 20.sp) }
                     }
                 }
                 // Reserve the measured header and button heights before sizing the scrolling area.
@@ -1076,7 +1017,7 @@ internal fun ChannelDialog(
                             val openChat: (() -> Unit)? =
                                 if (target != null && member.id != ui.snapshot.ownClient && member.conversation != null && deleteRequest == null) {
                                     {
-                                        if (deleteRequest == null && !openingPrivateChat) {
+                                        if (deleteRequest == null && !openingPrivateChat && !motion.closing) {
                                             openingPrivateChat = true
                                             scope.launch {
                                                 try {
@@ -1092,14 +1033,14 @@ internal fun ChannelDialog(
                                         }
                                     }
                                 } else null
-                            MemberRow(member, onChat = openChat)
+                            MemberRow(member, ui, onChat = openChat, onReport = if (deleteRequest == null) ({ report = it }) else null)
                         }
                     }
                 }
                 Button(onClick = {
                     if (current.password) passwordPrompt = true
-                    else { ClientSession.join(current, ""); onDismiss() }
-                }, enabled = ui.snapshot.status == "connected" && ownChannel != current.id && deleteRequest == null,
+                    else { ClientSession.join(current, ""); motion.dismiss() }
+                }, enabled = ui.snapshot.status == "connected" && ownChannel != current.id && deleteRequest == null && !motion.closing,
                     modifier = Modifier.fillMaxWidth().heightIn(min = joinMinimum), shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.accent, contentColor = Palette.text, disabledContainerColor = Color(0xFF050608), disabledContentColor = Palette.card)) {
                     Text(stringResource(R.string.channel_join), fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -1108,19 +1049,19 @@ internal fun ChannelDialog(
         }
     }
     editing?.let { selection ->
-        ChannelManagementSheet(saving, { editing = null }, containerColor = channelFormBackground) {
-            ChannelEditor(selection, current, ui.channelCommandResults, onSaving = { saving = it }) { editing = null }
+        AppSheet(saving, { editing = null }) { dismiss ->
+            ChannelEditor(selection, current, ui.channelCommandResults, onSaving = { saving = it }, onClose = dismiss)
         }
     }
     creating?.let { selection ->
-        ChannelManagementSheet(saving, { creating = null }) {
+        AppSheet(saving, { creating = null }) { dismiss ->
             ChannelCreator(selection.target, selection.channel, ui.channelCommandResults["create"], { saving = it },
-                { creating = null }) { creating = null; onDismiss() }
+                dismiss) { creating = null; motion.dismiss() }
         }
     }
     moving?.let { selection ->
-        ChannelManagementSheet(saving, { moving = null }, swipeToClose = false, containerColor = channelFormBackground) {
-            ChannelMover(selection, ui.snapshot.channels, ui.channelCommandResults["move"], { saving = it }) { moving = null }
+        AppSheet(saving, { moving = null }, swipeToClose = false) { dismiss ->
+            ChannelMover(selection, ui.snapshot.channels, ui.channelCommandResults["move"], { saving = it }, dismiss)
         }
     }
     deleting?.let { selection ->
@@ -1144,53 +1085,106 @@ internal fun ChannelDialog(
             text = { Text(LocalContext.current.localizedCoreError(error.error, error.detail)) },
             confirmButton = { TextButton(onClick = { deleteError = null }) { Text(stringResource(R.string.action_close)) } })
     }
+    report?.let { ReportForm(it, ui) { report = null } }
     if (passwordPrompt) AlertDialog(onDismissRequest = { passwordPrompt = false }, title = { Text(stringResource(R.string.channel_password)) }, text = {
         OutlinedTextField(password, { password = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.password)) })
-    }, confirmButton = { TextButton(onClick = { ClientSession.join(current, password); onDismiss() }) { Text(stringResource(R.string.action_join)) } },
+    }, confirmButton = { TextButton(onClick = { ClientSession.join(current, password); passwordPrompt = false; motion.dismiss() }) { Text(stringResource(R.string.action_join)) } },
         dismissButton = { TextButton(onClick = { passwordPrompt = false }) { Text(stringResource(R.string.action_cancel)) } })
 }
 
 @Composable
 internal fun MemberScreen(ui: SessionUiState, onChat: (Member) -> Unit) {
+    var report by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<MemberTarget?>(null) }
+    report?.let { ReportForm(it, ui) { report = null } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pageTitleInset, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { PageTitle(stringResource(R.string.tab_members), Modifier.padding(horizontal = pageTitleInset)) }
         items(ui.snapshot.clients, key = { it.id }) { member ->
             val isSelf = member.id == ui.snapshot.ownClient
-            MemberRow(member,
+            MemberRow(member, ui,
                 Modifier.padding(horizontal = 16.dp),
                 unread = if (isSelf) 0 else ui.unread.privateCounts[member.uid] ?: 0,
-                isSelf = isSelf,
+                isSelf = isSelf, onReport = { report = it },
                 onChat = if (isSelf) null else ({ onChat(member) }))
         }
     }
 }
 
 @Composable
-private fun MemberRow(member: Member, modifier: Modifier = Modifier, unread: Int = 0, isSelf: Boolean = false, onChat: (() -> Unit)? = null) {
+internal fun BlockedAvatar(size: Int, accessible: Boolean = false) {
+    Box(Modifier.size(size.dp).background(Color(0xFF202225), CircleShape), contentAlignment = Alignment.Center) {
+        Icon(UiIcons.MemberBlock, if (accessible) stringResource(R.string.blocked_user) else null,
+            Modifier.size(if (size == 24) 16.dp else 22.dp), tint = Palette.disconnect)
+    }
+}
+
+@Composable
+private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = Modifier, unread: Int = 0, isSelf: Boolean = false, onReport: ((MemberTarget) -> Unit)?, onChat: (() -> Unit)? = null) {
     val badges = member.badges.filter { it.iconPath != null }.take(4)
     val group = member.channelGroupIcon?.takeIf { it.iconPath != null || it.iconId in listOf(100L, 300L) }
     val groups = member.serverGroupIcons.filter { it.iconPath != null || it.iconId in listOf(100L, 300L) }.take((5 - badges.size - if (group == null) 0 else 1).coerceAtLeast(0))
-    val interaction = if (onChat == null) Modifier else Modifier.clickable(
-        enabled = member.conversation != null, interactionSource = null, indication = RowPressFeedback, role = Role.Button, onClick = onChat)
-    Row(modifier.then(interaction).fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box {
-            Avatar(member.name, member.avatarPath, member.speaking, 34, member, accessible = false)
-            UnreadBadge(unread, Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp))
-        }
-        val description = member.accessibilityLabel(LocalContext.current)
-        if (isSelf) {
-            val suffix = stringResource(R.string.member_self_suffix)
-            Row(Modifier.weight(1f).clearAndSetSemantics { contentDescription = description + suffix }) {
-                Text(member.name, Modifier.weight(1f, fill = false).alignByBaseline(), fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(suffix, Modifier.alignByBaseline(), color = Palette.muted, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val connection = ui.snapshot.serverConnectionTarget
+    val blocked = member.id != ui.snapshot.ownClient && ui.isBlocked(member.uid)
+    val eligible = member.id != ui.snapshot.ownClient && onReport != null && connection != null
+    var menu by remember(connection, member.volumeToken, member.id, member.uid, member.databaseId, blocked, eligible) { mutableStateOf(false) }
+    val interaction = when {
+        eligible -> Modifier.combinedClickable(interactionSource = null, indication = RowPressFeedback,
+            role = Role.Button, onLongClick = { menu = true },
+            onClick = { if (member.conversation != null) onChat?.invoke() })
+        onChat != null -> Modifier.clickable(enabled = member.conversation != null, interactionSource = null,
+            indication = RowPressFeedback, role = Role.Button, onClick = onChat)
+        else -> Modifier
+    }
+    Box(modifier) {
+        if (menu && connection != null) {
+            val target = MemberTarget(connection, member)
+            AppMenu(true, { menu = false }) {
+                // Balance the light outline icons against the denser labels without changing menu width.
+                val rowPadding = PaddingValues(start = 24.dp, end = 32.dp)
+                AppMenuItem(
+                    if (blocked) R.string.member_unblock else R.string.member_block,
+                    if (blocked) UiIcons.MemberUnblock else UiIcons.MemberBlock,
+                    contentPadding = rowPadding,
+                    enabled = member.conversation != null && member.volumeToken != null,
+                    destructive = true,
+                ) {
+                    menu = false
+                    if (blocked) member.uid?.let { ClientSession.unblock(connection.serverId, it) }
+                    else ClientSession.block(target)
+                }
+                AppMenuItem(R.string.member_report, UiIcons.MemberReport, iconColor = Palette.warning,
+                    contentPadding = rowPadding,
+                    enabled = (member.databaseId ?: 0) > 0 && member.volumeToken != null) {
+                    menu = false
+                    onReport?.invoke(target)
+                }
             }
-        } else {
-            Text(member.name, Modifier.weight(1f).clearAndSetSemantics { contentDescription = description }, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (groups.isNotEmpty() || badges.isNotEmpty() || group != null) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            groups.forEach { GroupIconView(it) }
-            badges.forEach { BadgeView(it) }
-            group?.let { GroupIconView(it) }
+        Row(interaction.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (blocked) {
+                BlockedAvatar(34)
+                Text(stringResource(R.string.blocked_user), Modifier.weight(1f), color = Palette.disconnect,
+                    fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                return@Row
+            }
+            Box {
+                Avatar(member.name, member.avatarPath, member.speaking, 34, member, accessible = false)
+                UnreadBadge(unread, Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp))
+            }
+            val description = member.accessibilityLabel(LocalContext.current)
+            if (isSelf) {
+                val suffix = stringResource(R.string.member_self_suffix)
+                Row(Modifier.weight(1f).clearAndSetSemantics { contentDescription = description + suffix }) {
+                    Text(member.name, Modifier.weight(1f, fill = false).alignByBaseline(), fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(suffix, Modifier.alignByBaseline(), color = Palette.muted, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                Text(member.name, Modifier.weight(1f).clearAndSetSemantics { contentDescription = description }, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (groups.isNotEmpty() || badges.isNotEmpty() || group != null) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                groups.forEach { GroupIconView(it) }
+                badges.forEach { BadgeView(it) }
+                group?.let { GroupIconView(it) }
+            }
         }
     }
 }
@@ -1226,20 +1220,17 @@ internal fun NicknameDialog(ui: SessionUiState, onDismiss: () -> Unit) {
     LaunchedEffect(ui.nicknameSaving, ui.profile.requestId) {
         if (submitted != null && ui.profile.requestId == submitted && !ui.nicknameSaving && ui.nicknameSaveError == null) onDismiss()
     }
-    AlertDialog(onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.profile_nickname_edit)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(draft, { draft = it }, singleLine = true,
-                    label = { Text(stringResource(R.string.nickname)) },
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None),
-                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Palette.text, unfocusedTextColor = Palette.text))
-                if (submitted != null) ui.nicknameSaveError?.let { Text(it, color = Palette.disconnect, fontSize = 13.sp) }
+    AppSheet(false, onDismiss) { dismiss ->
+        AppForm(R.string.profile_nickname_edit, dismiss) {
+            AppFormSection {
+                AppFormField(draft, { draft = it }, R.string.nickname, autoCorrect = false)
             }
-        },
-        confirmButton = { TextButton(enabled = !ui.nicknameSaving, onClick = { submitted = ClientSession.saveNickname(draft) }) { Text(stringResource(R.string.action_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
-        containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text)
+            AppFormAction(stringResource(R.string.action_save), !ui.nicknameSaving, ui.nicknameSaving,
+                ui.nicknameSaveError.takeIf { submitted != null }) {
+                submitted = ClientSession.saveNickname(draft)
+            }
+        }
+    }
 }
 
 @Composable
@@ -1370,6 +1361,7 @@ internal fun SettingsScreen(ui: SessionUiState, requestPermissions: () -> Unit, 
                     modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }) }
             }
             SettingsEntry(stringResource(R.string.settings_language), stringResource(selectedLanguage.title), stringResource(R.string.accessibility_choose_language)) { onPage("language") }
+            SettingsEntry(stringResource(R.string.members_blocked)) { onPage("blocked") }
             FileCacheSettings(ui)
             SettingsEntry(stringResource(R.string.settings_about)) { onPage("about") }
 
@@ -1729,7 +1721,12 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
     val peer = livePeer ?: target.member
     Column(Modifier.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).navigationBarsPadding().imePadding()) {
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
-            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart).size(44.dp)) {
+            Box(
+                Modifier.align(Alignment.CenterStart).size(48.dp)
+                    .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button, onClick = onBack)
+                    .padding(2.dp).background(Palette.selected, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = Palette.text)
             }
             Row(Modifier.align(Alignment.Center).padding(horizontal = 52.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1774,7 +1771,11 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         }
         HorizontalDivider(color = Palette.border, thickness = .5.dp)
         PushToTalkBar(ui, requestPermissions, active = active, showTarget = true)
-        Row(Modifier.fillMaxWidth().background(Palette.bottom).padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (target.conversation.startsWith("client:") && ui.isBlocked(target.conversation.removePrefix("client:"))) {
+            Text(stringResource(R.string.error_member_blocked), Modifier.fillMaxWidth().background(Palette.bottom)
+                .padding(10.dp).heightIn(min = 38.dp).wrapContentHeight(), color = Palette.muted,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        } else Row(Modifier.fillMaxWidth().background(Palette.bottom).padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BasicTextField(input, { value ->
                 if (draft == null || ClientSession.editChatDraft(draft.token, value)) input = value
             }, Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(5.dp)).background(Color.Black)
@@ -1906,3 +1907,53 @@ internal fun channelSpacer(channel: Channel): String? {
 
 internal fun channelSpacerDisplayText(channel: Channel, text: String): String =
     if (channel.name.startsWith("[*") && text.isNotEmpty()) text.repeat((48 / text.length).coerceAtLeast(1)) else text
+
+@Composable
+private fun ReportForm(target: MemberTarget, ui: SessionUiState, close: () -> Unit) {
+    var reason by remember(target) { mutableStateOf("") }
+    val request = remember(target) { UUID.randomUUID().toString() }
+    var submitted by remember(target) { mutableStateOf(false) }
+    var failed by remember(target) { mutableStateOf(false) }
+    val result = ui.reportResult?.takeIf { it.request == request }
+    val waiting = submitted && result == null
+    val matches = target.matches(ui.snapshot)
+    LaunchedEffect(matches) { if (!matches && !submitted) close() }
+    AppSheet(waiting, close) { dismiss ->
+        AppForm(R.string.member_report, dismiss, waiting, if (result == null) R.string.action_cancel else R.string.action_close) {
+            AppFormSection {
+                AppFormText(target.member.name, bold = true)
+                AppFormDivider()
+                AppFormText(stringResource(R.string.report_admin), muted = true)
+                AppFormDivider()
+                if (result != null) {
+                    AppFormText(stringResource(when (result.status) {
+                        "sent" -> R.string.report_sent
+                        "permission" -> R.string.report_denied
+                        "timeout", "unconfirmed" -> R.string.report_timeout
+                        "changed" -> R.string.error_user_connection_changed
+                        "send", "busy" -> R.string.error_operation_submit
+                        else -> R.string.report_failed
+                    }))
+                    if (result.status == "rejected") result.detail?.let {
+                        AppFormText(if (it == "DatabaseDuplicateEntry") stringResource(R.string.report_duplicate) else it, muted = true)
+                    }
+                } else {
+                    AppFormText(stringResource(R.string.report_reason))
+                    AppFormDivider()
+                    AppFormField(reason, { reason = it }, R.string.report_reason, !waiting, multiline = true,
+                        showPlaceholder = false)
+                }
+            }
+            if (result == null) {
+                AppFormAction(stringResource(R.string.action_send),
+                    matches && reason.isNotBlank() && '\u0000' !in reason && reason.toByteArray().size <= 8192, waiting,
+                    if (failed) stringResource(R.string.error_operation_submit) else null) {
+                    if (!submitted) {
+                        submitted = ClientSession.report(target, request, reason)
+                        failed = !submitted
+                    }
+                }
+            }
+        }
+    }
+}

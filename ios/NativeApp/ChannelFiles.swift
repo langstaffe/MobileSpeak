@@ -296,11 +296,7 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
             button.accessibilityLabel = L10n.format("files_actions_for", menu.entry.name)
             func action(_ title: String, _ name: String, enabled: Bool = true, destructive: Bool = false,
                         perform: @escaping (ChannelFileRowMenu) -> Void) -> UIAction {
-                var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
-                if !enabled { attributes.insert(.disabled) }
-                let tint = destructive ? Palette.disconnect : Palette.accent
-                let image = UIImage(named: "Icon-" + name)?.withTintColor(UIColor(enabled ? tint : Palette.muted), renderingMode: .alwaysOriginal)
-                return UIAction(title: L10n.string(title), image: image, attributes: attributes) { [weak self] _ in
+                AppMenu.action(L10n.string(title), icon: name, enabled: enabled, destructive: destructive) { [weak self] in
                     guard let self, self.menuGeneration == generation, let displayed = self.displayed else { return }
                     perform(displayed)
                 }

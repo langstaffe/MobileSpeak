@@ -17,6 +17,7 @@ mod channel_edit;
 mod channel_files;
 mod chat;
 mod media;
+mod moderation;
 #[cfg(feature = "network-diagnostics")]
 mod network_diagnostics;
 mod network_quality;
@@ -123,6 +124,9 @@ pub enum Command {
         nickname: String,
         request_id: u64,
     },
+    BlockMember { target: moderation::Target, uid: String },
+    UnblockMember { server: String, uid: String },
+    ReportMember { target: moderation::Target, database_id: u64, request: String, message: String },
     SetUserVolume {
         server: String,
         client: u16,
@@ -293,6 +297,10 @@ impl Command {
                 target.validate_create(changes)
             }
             Self::PushToTalk { token, .. } if token.is_empty() || token.len() > 64 => Err("Invalid speech token"),
+            Self::BlockMember { target, uid } if !target.valid() || !receive_audio::valid_identity(uid) => Err("Invalid block target"),
+            Self::UnblockMember { server, uid } if !receive_audio::valid_identity(server) || !receive_audio::valid_identity(uid) => Err("Invalid block entry"),
+            Self::ReportMember { target, database_id, request, message } if !target.valid() || *database_id == 0
+                || !valid_message(request, message) || message.contains('\0') => Err("Invalid report"),
             Self::SetUserVolume {
                 server,
                 client,
@@ -695,7 +703,16 @@ impl Output {
             event["connectionId"] = json!(self.connection_id);
         }
         if self.events.len() >= 64 {
-            self.events.pop_front();
+            // A dropped terminal result can leave a modal locked indefinitely.
+            let result = |event: &Value| matches!(event["type"].as_str(),
+                Some("report_result" | "channel_command_result"));
+            if let Some(index) = self.events.iter().position(|e| !result(e)) {
+                self.events.remove(index);
+            } else if result(&event) {
+                self.events.pop_front();
+            } else {
+                return;
+            }
         }
         self.events.push_back(event);
         self.notify();
@@ -981,7 +998,7 @@ fn snapshot(
                 client.away_message.as_deref(),
             );
             json!({
-                "volumePercent":volume,"volumeToken":volume_token,
+                "databaseId":client.database_id.0,"volumePercent":volume,"volumeToken":volume_token,
                 "id":client.id.0,"channel":client.channel.0,"uid":uid,"name":client.name,
                 "avatarHash":client.avatar_hash,"avatarPath":avatar_path,
                 "badges":badges,"serverGroupIcons":server_group_icons,"channelGroupIcon":channel_group_icon,
@@ -1159,6 +1176,7 @@ fn schedule_badges(con: &Connection, storage: Option<&Path>, downloads: &mut med
 }
 
 enum PendingOperation {
+    Report(String, Instant),
     Chat { id: String },
     Channel(channel_edit::Pending),
     FilesList,
@@ -1171,6 +1189,26 @@ enum PendingOperation {
     Join,
     ProfileRename(u64),
     Other(&'static str),
+}
+
+// Temporary reconnects can reuse the connection ID. A suspended UI may never
+// observe "reconnecting", so complete the original request before losing its handle.
+fn interrupt_pending_requests(
+    operations: &mut HashMap<MessageHandle, PendingOperation>,
+    out: &Arc<Mutex<Output>>,
+) {
+    operations.retain(|_, op| match op {
+        PendingOperation::Report(request, _) => {
+            moderation::result(out, request, "unconfirmed", None);
+            false
+        }
+        PendingOperation::Channel(pending) => {
+            pending.interrupted(out);
+            false
+        }
+        PendingOperation::Chat { .. } => false,
+        _ => true,
+    });
 }
 
 fn apply_nickname(con: &mut Connection, profile: &profile::Profile, application: &mut profile::Application,
@@ -1708,6 +1746,7 @@ async fn session(
                         }
                     }
                     receive.sync(&con, receive_prefs, &mut audio);
+                    audio.get_mut_queues().retain(|id, _| !receive.blocked(*id, receive_prefs));
                     for (id, queue) in audio.get_mut_queues() { queue.volume = receive.fields(*id).0 as f32 / 100.; }
                     files.observe(&con, out);
                     avatar.observe(avatar_store, out);
@@ -1744,7 +1783,7 @@ async fn session(
                     let connected_server = server_id(&con);
                     if connected_server.is_some() && current_server != connected_server {
                         chats.fail_pending("message_unconfirmed_after_reconnect");
-                        operations.retain(|_, op| !matches!(op, PendingOperation::Chat { .. }));
+                        interrupt_pending_requests(&mut operations, out);
                         network = network_quality::History::new(Instant::now());
                         out.lock().unwrap().network_quality = None;
                         current_server = connected_server;
@@ -1772,6 +1811,7 @@ async fn session(
                             // Book events are drained in protocol order. Channel text has no explicit
                             // channel ID, so resolve it against our membership at this event.
                             if let Some(message) = received_message(event, state, &mut channel_keys) {
+                                if current_server.as_deref().is_some_and(|s| receive_prefs.blocked(s, &message.sender_uid)) { continue; }
                                 if !output_muted && unread.should_notify(&message) { playback.play_sound(sounds::Sound::Message); }
                                 unread.record(&message);
                                 received.push(message);
@@ -1813,6 +1853,7 @@ async fn session(
                             AudioData::S2C { from, .. } | AudioData::S2CWhisper { from, .. } => tsclientlib::ClientId(*from),
                             _ => continue,
                         };
+                        if receive.blocked(from, receive_prefs) { continue; }
                         received_packets += 1;
                         let sequence = packet.data().data().id();
                         let end_marker = packet.data().data().data().len() <= 1;
@@ -1836,6 +1877,14 @@ async fn session(
                     }
                 },
                 Some(Ok(StreamItem::MessageResult(handle, result))) => match operations.remove(&handle) {
+                    Some(PendingOperation::Report(request, _)) => match result {
+                        Ok(()) => moderation::result(out, &request, "sent", None),
+                        Err(error) => {
+                            let denied = error.missing_permission.is_some() || matches!(error.error,
+                                tsclientlib::TsError::Permissions | tsclientlib::TsError::PermissionsClientInsufficient);
+                            moderation::result(out, &request, if denied { "permission" } else { "rejected" }, Some(error.error.to_string()));
+                        }
+                    },
                     Some(PendingOperation::Channel(pending)) => {
                         if let Some(waiting) = pending.result(result, &con, files, out) {
                             operations.insert(handle, PendingOperation::Channel(waiting));
@@ -1949,6 +1998,7 @@ async fn session(
                     network = network_quality::History::new(Instant::now());
                     avatar.observe(avatar_store, out);
                     chats.fail_pending("message_unconfirmed_after_reconnect");
+                    interrupt_pending_requests(&mut operations, out);
                     operations.clear();
                     unread.reconnecting();
                     channel_keys = ChannelKeys::default();
@@ -2146,6 +2196,38 @@ async fn session(
                     }
                 },
                 Some(Command::SetReceiveAgc { enabled }) => { receive_prefs.set_agc(enabled, out); },
+                Some(Command::UnblockMember { server, uid }) => {
+                    receive_prefs.unblock(&server, &uid, out);
+                    receive_prefs.flush(storage.as_deref(), persist_tx, out, true);
+                },
+                Some(Command::BlockMember { target, uid }) => {
+                    if !subscribed || !target.current(connection_id.as_deref(), current_server.as_deref()) { continue; }
+                    let Some(entry) = target.block(&con, &receive, uid) else {
+                        report_code(out, "user_connection_changed", None);
+                        continue;
+                    };
+                    receive_prefs.set_block(entry, out);
+                    receive_prefs.flush(storage.as_deref(), persist_tx, out, true);
+                    audio.get_mut_queues().retain(|id, _| !receive.blocked(*id, receive_prefs));
+                    receive_traces.retain(|id, _| !receive.blocked(*id, receive_prefs));
+                    // PCM already mixed into the playback ring cannot be separated by sender.
+                    playback.clear(); playback.request();
+                    snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
+                },
+                Some(Command::ReportMember { target, database_id, request, message }) => {
+                    if !target.current(connection_id.as_deref(), current_server.as_deref()) { continue; }
+                    if !subscribed { moderation::result(out, &request, "changed", None); continue; }
+                    if let Some(pending) = operations.values().find_map(|op| match op {
+                        PendingOperation::Report(id, _) => Some(id), _ => None
+                    }) {
+                        if pending != &request { moderation::result(out, &request, "busy", None); }
+                        continue;
+                    }
+                    match target.report(&mut con, &receive, database_id, message) {
+                        Ok(handle) => { operations.insert(handle, PendingOperation::Report(request, Instant::now())); }
+                        Err(status) => moderation::result(out, &request, status, None),
+                    }
+                },
                 Some(Command::SetUserVolume { server, client, uid, token, percent }) => {
                     if !subscribed { report_code(out, "connection_recovering", None); continue; }
                     if let Err(code) = receive.set_volume(&server, client, uid.as_deref(), &token, percent, receive_prefs) { report_code(out, code, None); }
@@ -2176,6 +2258,10 @@ async fn session(
                     }
                 },
                 Some(Command::SendPrivateMessage { request_id, client, uid, message }) => {
+                    if current_server.as_deref().is_some_and(|s| receive_prefs.blocked(s, &uid)) {
+                        report_code(out, "member_blocked", None);
+                        continue;
+                    }
                     let target = MessageTarget::Client(tsclientlib::ClientId(client));
                     match outgoing_message(&con, &mut channel_keys, request_id.clone(), target, None, Some(&uid), message.clone()) {
                         Ok(chat) => submit_chat(&mut con, &chats, &mut operations, target, chat),
@@ -2236,6 +2322,10 @@ async fn session(
             },
             _ = clock.tick() => {
                 operations.retain(|_, operation| match operation {
+                    PendingOperation::Report(request, start) if start.elapsed() >= Duration::from_secs(30) => {
+                        moderation::result(out, request, "timeout", None);
+                        false
+                    }
                     PendingOperation::Channel(pending) => pending.waiting(&con, files, out),
                     _ => true,
                 });
@@ -2351,6 +2441,10 @@ impl Bridge {
                         },
                         Command::SetReceiveAgc { enabled } => receive_prefs.set_agc(enabled, &worker_output),
                         Command::SetNickname { nickname, request_id } => { profile.save(&nickname, request_id, &worker_output); },
+                        Command::UnblockMember { server, uid } => {
+                            receive_prefs.unblock(&server, &uid, &worker_output);
+                            receive_prefs.flush(storage.as_deref(), &persist_tx, &worker_output, true);
+                        },
                         Command::SetUserVolume { .. } => report_code(&worker_output, "receive_audio_context_changed", None),
                         Command::SetNoiseSuppression { mode, request_id } => {processing.request_id=request_id;processing.requested.noise=mode;processing.request(&processor,&worker_output);},
                         Command::Configure { storage: value } => {

@@ -49,7 +49,7 @@ internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Bool
         onModal(installConfirmation)
         onDispose { onModal(false) }
     }
-    val title = stringResource(if (page == "language") R.string.settings_language else R.string.settings_about)
+    val title = stringResource(when (page) { "language" -> R.string.settings_language; "blocked" -> R.string.members_blocked; else -> R.string.settings_about })
     Column(Modifier.fillMaxSize().background(Palette.background)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
@@ -60,7 +60,27 @@ internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Bool
                 fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            if (page == "language") {
+            if (page == "blocked") {
+                val ui by ClientSession.state.collectAsStateWithLifecycle()
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (ui.blocked.isEmpty()) Text(stringResource(R.string.blocked_empty), Modifier.align(Alignment.CenterHorizontally), color = Palette.muted)
+                    ui.blocked.forEach { entry ->
+                        Row(Modifier.fillMaxWidth().background(Palette.card, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            val online = if (ui.snapshot.serverId == entry.server) ui.snapshot.onlineMember(entry.uid) else null
+                            Avatar(online?.name ?: entry.name, online?.avatarPath, false, 34, accessible = false)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(online?.name ?: entry.name, fontSize = 17.sp)
+                                Text(entry.serverName, color = Palette.muted, fontSize = 15.sp)
+                            }
+                            Text(stringResource(R.string.member_unblock), Modifier.widthIn(max = 148.dp).heightIn(min = 44.dp)
+                                .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button) {
+                                    ClientSession.unblock(entry.server, entry.uid)
+                                }.wrapContentHeight(), color = Palette.disconnect, fontSize = 17.sp)
+                        }
+                    }
+                }
+            } else if (page == "language") {
                 val selected = AppLanguage.selected()
                 Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
                     AppLanguage.entries.forEachIndexed { index, option ->

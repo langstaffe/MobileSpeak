@@ -47,6 +47,7 @@ data class Member(
     val volumePercent: Int = 100,
     val volumeToken: String? = null,
     val away: Boolean = false,
+    val databaseId: Long? = null,
 ) {
     val conversation get() = uid?.takeIf { it.isNotBlank() && it.toByteArray().size <= 256 }?.let { "client:$it" }
     val statusIcon get() = if (away) "afk" else if (deafened) "speaker-off" else if (muted) "mic-off" else null
@@ -272,6 +273,19 @@ internal fun JSONObject.speech() = SpeechState(
     transmitting = optBoolean("transmitting", false),
 )
 
+data class BlockedMember(val server: String, val uid: String, val serverName: String, val name: String)
+data class ReportResult(val request: String, val status: String, val detail: String?)
+data class MemberTarget(val connection: ServerConnectionTarget, val member: Member) {
+    fun matches(snapshot: Snapshot) = connection == snapshot.serverConnectionTarget &&
+        member.id != snapshot.ownClient && member.volumeToken != null && snapshot.clients.any {
+            it.id == member.id && it.uid == member.uid && it.volumeToken == member.volumeToken && it.databaseId == member.databaseId
+        }
+    fun payload() = JSONObject().put("server", connection.serverId).put("connectionId", connection.connectionId)
+        .put("client", member.id).put("token", member.volumeToken)
+}
+
+fun SessionUiState.isBlocked(uid: String?) = blocked.any { it.server == snapshot.serverId && it.uid == uid }
+
 data class SessionUiState(
     val snapshot: Snapshot = Snapshot(),
     val soundPending: Boolean = false,
@@ -297,6 +311,9 @@ data class SessionUiState(
     val nicknameSaveErrorSource: LocalizedMessage? = null,
     val microphoneMuted: Boolean = true,
     val deafened: Boolean = false,
+    val blocked: List<BlockedMember> = emptyList(),
+    val reportRequest: String? = null,
+    val reportResult: ReportResult? = null,
     val receiveAgc: Boolean = true,
     val speech: SpeechState = SpeechState(),
     val microphonePermission: Boolean = false,
@@ -374,7 +391,7 @@ internal fun JSONObject.snapshot() = Snapshot(
             client.optJSONObject("channelGroupIcon")?.groupIcon(),
             client.getBoolean("muted"), client.getBoolean("deafened"), client.getBoolean("speaking"),
             client.optInt("volumePercent", 100), client.stringOrNull("volumeToken"),
-            client.optBoolean("away"),
+            client.optBoolean("away"), client.optLong("databaseId").takeIf { it > 0 },
         )
     },
 )

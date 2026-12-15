@@ -20,6 +20,7 @@
     <string name="bookmark_manage">Zarządzaj zakładką: %1$s</string>
     <string name="bookmarks_title">Zakładki serwerów</string>
     <string name="bookmark_add_server">Dodaj serwer</string>
+    <string name="bookmark_save">Zapisz zakładkę</string>
     <string name="bookmark_edit_server">Edytuj serwer</string>
     <string name="empty_title">Dołącz do rozmowy w każdej chwili</string>
     <string name="empty_message">Połącz się ze swoim serwerem TeamSpeak i rozmawiaj ze znajomymi</string>
@@ -387,4 +388,18 @@
     <string name="error_channel_delete_not_empty">Nie można usunąć kanału z członkami lub podkanałami.</string>
     <string name="error_channel_position_changed">Lista kanałów się zmieniła. Sprawdź pozycję i spróbuj ponownie.</string>
     <string name="error_channel_invalid_parent">Wybierz inny kanał nadrzędny.</string>
+    <string name="member_block">Zablokuj członka</string>
+    <string name="member_unblock">Odblokuj</string>
+    <string name="member_report">Zgłoś członka</string>
+    <string name="members_blocked">Zablokowani członkowie</string>
+    <string name="error_member_blocked">Odblokuj, aby wysyłać wiadomości</string>
+    <string name="report_admin">Wyślij do administratorów tego serwera</string>
+    <string name="report_reason">Powód</string>
+    <string name="report_sent">Wysłano zgłoszenie</string>
+    <string name="report_failed">Nie udało się wysłać zgłoszenia. Skontaktuj się z administratorami serwera.</string>
+    <string name="report_denied">Brak uprawnień. Skontaktuj się z administratorami serwera.</string>
+    <string name="report_timeout">Brak odpowiedzi serwera. Wysłanie niepotwierdzone.</string>
+    <string name="blocked_empty">Brak zablokowanych członków</string>
+    <string name="report_duplicate">Serwer ma już takie zgłoszenie.</string>
+    <string name="blocked_user">Zablokowany użytkownik</string>
 </resources>

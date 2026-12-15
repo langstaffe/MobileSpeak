@@ -351,6 +351,22 @@ internal object ClientSession {
     fun setReceiveAgc(enabled: Boolean) { send(JSONObject().put("type", "set_receive_agc").put("enabled", enabled)) }
     fun openUserVolumes() { mutableState.update { it.copy(userVolumesOpen = true) } }
     fun closeUserVolumes() { mutableState.update { it.copy(userVolumesOpen = false) } }
+    fun unblock(server: String, uid: String) {
+        send(JSONObject().put("type", "unblock_member").put("server", server).put("uid", uid))
+    }
+    fun block(target: MemberTarget) {
+        if (!target.matches(state.value.snapshot)) return
+        send(JSONObject().put("type", "block_member").put("target", target.payload()).put("uid", target.member.uid))
+    }
+    fun report(target: MemberTarget, request: String, reason: String): Boolean {
+        if (!target.matches(state.value.snapshot) || target.member.databaseId == null) return false
+        // Register before enqueueing: the core can reply on its executor immediately.
+        mutableState.update { it.copy(reportRequest = request, reportResult = null) }
+        val accepted = send(JSONObject().put("type", "report_member").put("target", target.payload())
+            .put("database_id", target.member.databaseId).put("request", request).put("message", reason))
+        if (!accepted) mutableState.update { if (it.reportRequest == request) it.copy(reportRequest = null) else it }
+        return accepted
+    }
     fun setUserVolume(server: String, member: Member, percent: Int) {
         val token = member.volumeToken ?: return
         send(JSONObject().put("type", "set_user_volume").put("server", server).put("client", member.id)
@@ -379,9 +395,12 @@ internal object ClientSession {
         return request
     }
 
-    fun saveBookmark(id: String?, title: String, host: String, port: String, password: String): Bookmark? {
+    fun saveBookmark(
+        id: String?, title: String, host: String, port: String, password: String,
+        onError: (LocalizedMessage) -> Unit = ::fail,
+    ): Bookmark? {
         val bookmark = runCatching { Bookmark.create(id, title, host, port, password) }.getOrElse {
-            fail(LocalizedMessage(R.string.error_bookmark_invalid))
+            onError(LocalizedMessage(R.string.error_bookmark_invalid))
             return null
         }
         return runCatching {
@@ -404,7 +423,7 @@ internal object ClientSession {
                 next to resolved
             }.also { mutableState.update { it.copy(error = null, errorSource = null) } }
         }.getOrElse {
-            fail(localizedFailureSource(R.string.error_bookmark_save, it))
+            onError(localizedFailureSource(R.string.error_bookmark_save, it))
             null
         }
     }
@@ -446,6 +465,7 @@ internal object ClientSession {
 
     fun sendPrivateMessage(member: Member, text: String): Boolean {
         val uid = member.uid ?: return false.also { fail(LocalizedMessage(R.string.error_user_identity_unavailable)) }
+        if (state.value.isBlocked(uid)) return false
         return send(JSONObject().put("type", "send_private_message").put("request_id", UUID.randomUUID().toString())
             .put("client", member.id).put("uid", uid).put("message", text))
     }
@@ -550,6 +570,14 @@ internal object ClientSession {
             val event = events.getJSONObject(index)
             if (event.has("connectionId") && !connectionGate.accepts(event.stringOrNull("connectionId"))) continue
             when (event.getString("type")) {
+                "report_result" -> {
+                    val request = event.getString("request")
+                    mutableState.update { ui ->
+                        if (ui.reportRequest != request) ui
+                        else ui.copy(reportRequest = null, reportResult = ReportResult(
+                            request, event.getString("status"), event.stringOrNull("detail")))
+                    }
+                }
                 "channel_command_result" -> channelCommandResult(
                     event.getString("operation"),
                     ChannelCommandResult(event.getString("requestId"), event.stringOrNull("error"), event.stringOrNull("detail"),
@@ -627,7 +655,12 @@ internal object ClientSession {
             error = eventError?.render(context.languageContext()) ?: it.error,
             errorSource = eventError ?: it.errorSource, microphoneMuted = audioMuted || it.microphoneMuted) }
         envelope.optJSONObject("fileCache")?.let { cache -> mutableState.update { it.copy(fileCache = cache.fileCache()) } }
-        envelope.optJSONObject("receiveAudio")?.let { audio -> mutableState.update { it.copy(receiveAgc = audio.optBoolean("agc", true)) } }
+        envelope.optJSONObject("receiveAudio")?.let { audio ->
+            val blocked = audio.optJSONArray("blocked").objects().map {
+                BlockedMember(it.getString("server"), it.getString("uid"), it.getString("serverName"), it.getString("name"))
+            }
+            mutableState.update { it.copy(receiveAgc = audio.optBoolean("agc", true), blocked = blocked) }
+        }
         envelope.optJSONObject("speech")?.let { speech -> mutableState.update { it.copy(speech = speech.speech()) } }
         // Global events above remain valid even while Rust has not consumed Connect yet.
         val snapshotJson = envelope.getJSONObject("snapshot")

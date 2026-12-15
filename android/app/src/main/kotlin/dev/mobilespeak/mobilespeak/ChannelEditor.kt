@@ -11,10 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,13 +27,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
@@ -49,66 +42,7 @@ import kotlin.math.roundToInt
 
 internal data class ChannelEditSelection(val channel: Channel, val target: ServerConnectionTarget)
 
-internal val channelFormBackground = Color(0xFF1C1C1E)
-private val channelFormGroup = Color(0xFF2C2C2E)
-private val formShape = RoundedCornerShape(24.dp)
 private val channelMoveEasing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ChannelManagementSheet(
-    saving: Boolean, onClose: () -> Unit, swipeToClose: Boolean = true, containerColor: Color = Color.Black,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = { if (!saving) onClose() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.imePadding(),
-        containerColor = containerColor, contentColor = Palette.text,
-        shape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
-        dragHandle = null, scrimColor = Color.Black.copy(alpha = .55f),
-        sheetGesturesEnabled = !saving && swipeToClose,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !saving, shouldDismissOnClickOutside = !saving),
-        content = content,
-    )
-}
-
-@Composable
-private fun ChannelFormHeader(title: String, enabled: Boolean, onClose: () -> Unit) {
-    Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-        Box(Modifier.align(Alignment.CenterStart)) {
-            PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                TextButton(onClick = onClose, enabled = enabled, interactionSource = source, modifier = feedback) {
-                    Text(stringResource(R.string.action_cancel), fontSize = 17.sp)
-                }
-            }
-        }
-        Text(title, Modifier.align(Alignment.Center), fontSize = 17.sp, lineHeight = 22.sp,
-            fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun ChannelFormSubmit(
-    text: String, enabled: Boolean, saving: Boolean, containerColor: Color = channelFormBackground, onClick: () -> Unit,
-) {
-    Box(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(formShape).background(containerColor)
-            .clickable(interactionSource = null, indication = RowPressFeedback, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        if (saving) CircularProgressIndicator(Modifier.size(20.dp), color = Palette.accent, strokeWidth = 2.dp)
-        else Text(text, fontSize = 17.sp, color = if (enabled) Palette.accent else Palette.muted.copy(alpha = 0.55f))
-    }
-}
-
-@Composable
-private fun ChannelFormError(error: ChannelCommandResult?) {
-    error?.let {
-        Text(LocalContext.current.localizedCoreError(it.error, it.detail), Modifier.padding(bottom = 12.dp), color = Palette.disconnect)
-    }
-}
 
 @Composable
 internal fun ChannelCreator(
@@ -131,35 +65,27 @@ internal fun ChannelCreator(
             else error = result.takeIf { it.error != null } ?: result.copy(error = "channel_create_failed")
         }
     }
-    Column(Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState())
-        .padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
-        ChannelFormHeader(stringResource(if (parent == null) R.string.channel_create_title else R.string.channel_create_child), enabled, onClose)
-        if (parent == null) {
-            Spacer(Modifier.height(32.dp))
-        } else {
-            Text(stringResource(R.string.channel_create_under, parent.name), Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                fontSize = 15.sp, color = Palette.muted)
-        }
-        Column(Modifier.fillMaxWidth().clip(formShape).background(channelFormBackground)) {
-            EditField(name, { name = it }, R.string.channel_edit_name, enabled)
-            EditDivider()
-            EditField(password, { password = it }, R.string.channel_password, enabled, keyboard = KeyboardType.Password)
-            EditDivider()
+    AppForm(if (parent == null) R.string.channel_create_title else R.string.channel_create_child, onClose, !enabled,
+        firstHeader = parent?.let { stringResource(R.string.channel_create_under, it.name) }) {
+        AppFormSection {
+            AppFormField(name, { name = it }, R.string.channel_edit_name, enabled)
+            AppFormDivider()
+            AppFormField(password, { password = it }, R.string.channel_password, enabled, keyboard = KeyboardType.Password)
+            AppFormDivider()
             EditChoice(R.string.channel_edit_type, type, listOf(
                 "temporary" to R.string.channel_edit_temporary,
                 "semi_permanent" to R.string.channel_edit_semi_permanent,
                 "permanent" to R.string.channel_edit_permanent,
             ), enabled) { type = it }
             if (parent == null) {
-                EditDivider()
+                AppFormDivider()
                 EditChoice(R.string.channel_position, position, listOf(
                     "top" to R.string.channel_position_top, "bottom" to R.string.channel_position_bottom,
                 ), enabled) { position = it }
             }
         }
-        Spacer(Modifier.height(36.dp))
-        ChannelFormError(error)
-        ChannelFormSubmit(stringResource(R.string.channel_create_action), enabled && name.isNotBlank(), !enabled) {
+        AppFormAction(stringResource(R.string.channel_create_action), enabled && name.isNotBlank(), !enabled,
+            error?.let { LocalContext.current.localizedCoreError(it.error, it.detail) }) {
             val id = UUID.randomUUID().toString()
             val changes = JSONObject().put("name", name).put("password", password).put("channel_type", type)
             if (parent == null) changes.put("position", position)
@@ -262,11 +188,11 @@ internal fun ChannelMover(
         }
     }
     Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
-        ChannelFormHeader(stringResource(if (choosing) R.string.channel_choose_parent else R.string.channel_move_title), enabled) {
+        AppSheetHeader(stringResource(if (choosing) R.string.channel_choose_parent else R.string.channel_move_title), enabled) {
             if (choosing) choosing = false else onClose()
         }
         if (choosing) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            LazyColumn(Modifier.padding(top = 32.dp).clip(formShape), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 item {
                     ChannelParentRow(stringResource(R.string.channel_root_level), parent == 0L, 0) {
                         if (parent != 0L) selectParent(0)
@@ -282,7 +208,7 @@ internal fun ChannelMover(
             }
         } else {
             Spacer(Modifier.height(32.dp))
-            Row(Modifier.fillMaxWidth().clip(formShape).background(channelFormGroup).heightIn(min = 72.dp)
+            Row(Modifier.fillMaxWidth().clip(formShape).background(formGroup).heightIn(min = 72.dp)
                 .clickable(interactionSource = null, indication = RowPressFeedback, enabled = enabled && dragY == null,
                     role = Role.Button) { choosing = true }
                 .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -352,29 +278,17 @@ internal fun ChannelMover(
                 }
             }
             Column(Modifier.padding(vertical = 8.dp)) {
-                ChannelFormError(error)
-                PressFeedback(RowPressFeedback) { source, feedback, _ ->
-                    Button(
-                        onClick = {
-                            val id = UUID.randomUUID().toString()
-                            request = id; error = null; onSaving(true)
-                            val siblings = JSONArray().apply {
-                                expected.forEach { put(JSONObject().put("id", it.id).put("order", it.order)) }
-                            }
-                            ClientSession.channelCommand("move", selection.target, original.id, id,
-                                JSONObject().put("parent", parent).put("order", order).put("original_parent", original.parent)
-                                    .put("original_order", original.order).put("siblings", siblings))
-                        },
-                        enabled = enabled && dragY == null && index >= 0 && (parent != original.parent || order != original.order),
-                        modifier = feedback.fillMaxWidth().heightIn(min = 68.dp),
-                        shape = RoundedCornerShape(14.dp), interactionSource = source,
-                        colors = ButtonDefaults.buttonColors(containerColor = Palette.accent, contentColor = Palette.text,
-                            disabledContainerColor = if (enabled) Palette.card else Palette.accent,
-                            disabledContentColor = if (enabled) Palette.muted else Palette.text),
-                    ) {
-                        if (enabled) Text(stringResource(R.string.channel_move_save), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        else CircularProgressIndicator(Modifier.size(20.dp), color = Palette.text, strokeWidth = 2.dp)
+                AppFormAction(stringResource(R.string.channel_move_save),
+                    enabled && dragY == null && index >= 0 && (parent != original.parent || order != original.order),
+                    !enabled, error?.let { LocalContext.current.localizedCoreError(it.error, it.detail) }) {
+                    val id = UUID.randomUUID().toString()
+                    request = id; error = null; onSaving(true)
+                    val siblings = JSONArray().apply {
+                        expected.forEach { put(JSONObject().put("id", it.id).put("order", it.order)) }
                     }
+                    ClientSession.channelCommand("move", selection.target, original.id, id,
+                        JSONObject().put("parent", parent).put("order", order).put("original_parent", original.parent)
+                            .put("original_order", original.order).put("siblings", siblings))
                 }
             }
         }
@@ -383,7 +297,7 @@ internal fun ChannelMover(
 
 @Composable
 private fun ChannelParentRow(name: String, selected: Boolean, depth: Int, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(channelFormGroup).heightIn(min = 48.dp)
+    Row(Modifier.fillMaxWidth().background(formGroup).heightIn(min = 48.dp)
         .clickable(interactionSource = null, indication = RowPressFeedback, role = Role.Button, onClick = onClick)
         .padding(horizontal = 16.dp, vertical = 8.dp).padding(start = (depth.coerceAtMost(4) * 10).dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -452,18 +366,14 @@ internal fun ChannelEditor(
     }
     val unknown = "unknown" to R.string.channel_edit_unknown
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding().verticalScroll(rememberScrollState())
-        .padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
-        ChannelFormHeader(stringResource(R.string.channel_edit_title), enabled, onClose)
-        Text(channel.name, Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Palette.muted)
-        Column(Modifier.fillMaxWidth().clip(formShape).background(channelFormGroup)) {
-            EditField(name, { name = it }, R.string.channel_edit_name, enabled)
-            EditDivider()
-            EditField(topic, { topic = it }, R.string.channel_edit_topic, enabled)
-            EditDivider()
+    AppForm(R.string.channel_edit_title, onClose, !enabled, firstHeader = channel.name) {
+        AppFormSection {
+            AppFormField(name, { name = it }, R.string.channel_edit_name, enabled, labeled = true)
+            AppFormDivider()
+            AppFormField(topic, { topic = it }, R.string.channel_edit_topic, enabled, labeled = true)
+            AppFormDivider()
             if (originalDescription != null) {
-                EditField(description, { description = it }, R.string.channel_edit_description, enabled, multiline = true)
+                AppFormField(description, { description = it }, R.string.channel_edit_description, enabled, multiline = true, labeled = true)
             } else {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(stringResource(R.string.channel_edit_description), color = Palette.muted, fontSize = 15.sp)
@@ -475,28 +385,27 @@ internal fun ChannelEditor(
                 }
             }
         }
-        Spacer(Modifier.height(36.dp))
-        Column(Modifier.fillMaxWidth().clip(formShape).background(channelFormGroup)) {
+        AppFormSection {
             EditChoice(R.string.channel_password, passwordMode, listOf(
                 "keep" to R.string.channel_edit_password_keep,
                 "set" to R.string.channel_edit_password_set,
                 "remove" to R.string.channel_edit_password_remove,
             ), enabled) { passwordMode = it; if (it != "set") password = "" }
             if (passwordMode == "set") {
-                EditDivider()
-                EditField(password, { password = it }, R.string.channel_edit_password_set, enabled, keyboard = KeyboardType.Password)
+                AppFormDivider()
+                AppFormField(password, { password = it }, R.string.channel_edit_password_set, enabled, keyboard = KeyboardType.Password)
             }
-            EditDivider()
+            AppFormDivider()
             EditChoice(R.string.channel_edit_max_clients, limitMode,
                 listOfNotNull(unknown.takeIf { channel.maxClients == null }) + listOf(
                     "unlimited" to R.string.channel_edit_unlimited,
                     "limited" to R.string.channel_edit_limited,
                 ), enabled) { limitMode = it }
             if (limitMode == "limited") {
-                EditDivider()
-                EditField(limit, { limit = it }, R.string.channel_edit_max_clients, enabled, keyboard = KeyboardType.Number)
+                AppFormDivider()
+                AppFormField(limit, { limit = it }, R.string.channel_edit_max_clients, enabled, keyboard = KeyboardType.Number)
             }
-            EditDivider()
+            AppFormDivider()
             EditChoice(R.string.channel_edit_type, type,
                 listOfNotNull(unknown.takeIf { channel.channelType == null }) + listOf(
                     "temporary" to R.string.channel_edit_temporary,
@@ -504,46 +413,13 @@ internal fun ChannelEditor(
                     "permanent" to R.string.channel_edit_permanent,
                 ), enabled) { type = it }
         }
-        Spacer(Modifier.height(36.dp))
-        ChannelFormError(error)
-        ChannelFormSubmit(stringResource(R.string.action_save), enabled && valid && changes.length() != 0, !enabled, channelFormGroup) {
+        AppFormAction(stringResource(R.string.action_save), enabled && valid && changes.length() != 0, !enabled,
+            error?.let { LocalContext.current.localizedCoreError(it.error, it.detail) }) {
             val id = UUID.randomUUID().toString()
             request = id; error = null; focus.clearFocus(); onSaving(true)
             ClientSession.channelCommand("edit", selection.target, channel.id, id, changes)
         }
     }
-}
-
-@Composable
-private fun EditField(
-    value: String, onChange: (String) -> Unit, label: Int, enabled: Boolean,
-    keyboard: KeyboardType = KeyboardType.Text, multiline: Boolean = false,
-) {
-    val height = when {
-        multiline -> 148.dp
-        keyboard != KeyboardType.Text -> 52.dp
-        else -> 74.dp
-    }
-    TextField(
-        value, onChange, Modifier.fillMaxWidth().heightIn(min = height), enabled = enabled,
-        label = if (keyboard == KeyboardType.Text) { { Text(stringResource(label), fontSize = 15.sp) } } else null,
-        placeholder = if (keyboard != KeyboardType.Text) { { Text(stringResource(label), color = Palette.muted) } } else null,
-        singleLine = !multiline, minLines = if (multiline) 3 else 1,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        visualTransformation = if (keyboard == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-            disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
-            focusedTextColor = Palette.text, unfocusedTextColor = Palette.text,
-            focusedLabelColor = Palette.muted, unfocusedLabelColor = Palette.muted,
-        ),
-    )
-}
-
-@Composable
-private fun EditDivider() {
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Color(0xFF38383A))
 }
 
 @Composable
@@ -559,22 +435,12 @@ private fun EditChoice(label: Int, value: String, options: List<Pair<String, Int
                 textAlign = TextAlign.End, color = Palette.accent)
             Icon(UiIcons.ChevronsUpDown, null, Modifier.padding(start = 6.dp).size(14.dp), tint = Palette.accent)
         }
-        DropdownMenu(expanded && enabled, onDismissRequest = { expanded = false }, containerColor = Palette.card) {
+        AppChoiceMenu(expanded && enabled, { expanded = false }) {
             options.forEach { (key, text) ->
-                val isSelected = key == value
-                DropdownMenuItem(
-                    text = { Text(stringResource(text)) },
-                    onClick = { expanded = false; select(key) },
-                    modifier = Modifier.semantics {
-                        role = Role.RadioButton
-                        selected = isSelected
-                    },
-                    leadingIcon = {
-                        Box(Modifier.size(18.dp)) {
-                            if (isSelected) Icon(UiIcons.Check, null, Modifier.fillMaxSize(), tint = Palette.text)
-                        }
-                    },
-                )
+                AppMenuItem(text, isSelected = key == value) {
+                    expanded = false
+                    select(key)
+                }
             }
         }
     }

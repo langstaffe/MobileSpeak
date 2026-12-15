@@ -209,6 +209,7 @@ internal fun coreErrorSource(code: String?, detail: String? = null): LocalizedMe
             "channel_invalid_parent" -> R.string.error_channel_invalid_parent
             "user_offline" -> R.string.error_user_offline
             "user_identity_unavailable" -> R.string.error_user_identity_unavailable
+            "member_blocked" -> R.string.error_member_blocked
             "user_connection_changed" -> R.string.error_user_connection_changed
             "unsupported_message_target" -> R.string.error_unsupported_message_target
             else -> R.string.error_generic

@@ -20,6 +20,7 @@
     <string name="bookmark_manage">Gestionar %1$s</string>
     <string name="bookmarks_title">Servidores guardados</string>
     <string name="bookmark_add_server">Añadir servidor</string>
+    <string name="bookmark_save">Guardar marcador</string>
     <string name="bookmark_edit_server">Editar servidor</string>
     <string name="empty_title">Únete a la conversación cuando quieras</string>
     <string name="empty_message">Conecta con tu servidor de TeamSpeak y habla con tus amigos</string>
@@ -386,4 +387,18 @@
     <string name="error_channel_delete_not_empty">No se puede eliminar un canal con miembros o subcanales.</string>
     <string name="error_channel_position_changed">La lista de canales ha cambiado. Revisa la posición e inténtalo de nuevo.</string>
     <string name="error_channel_invalid_parent">Elige otro canal principal.</string>
+    <string name="member_block">Bloquear miembro</string>
+    <string name="member_unblock">Desbloquear</string>
+    <string name="member_report">Denunciar miembro</string>
+    <string name="members_blocked">Miembros bloqueados</string>
+    <string name="error_member_blocked">Desbloquea para enviar mensajes</string>
+    <string name="report_admin">Enviar a los administradores de este servidor</string>
+    <string name="report_reason">Motivo</string>
+    <string name="report_sent">Denuncia enviada</string>
+    <string name="report_failed">No se pudo enviar la denuncia. Contacta con los administradores del servidor.</string>
+    <string name="report_denied">Permisos insuficientes. Contacta con los administradores del servidor.</string>
+    <string name="report_timeout">El servidor no responde. Envío sin confirmar.</string>
+    <string name="blocked_empty">No hay miembros bloqueados</string>
+    <string name="report_duplicate">El servidor ya tiene esta denuncia.</string>
+    <string name="blocked_user">Usuario bloqueado</string>
 </resources>

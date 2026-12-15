@@ -20,6 +20,7 @@
     <string name="bookmark_manage">Manage %1$s</string>
     <string name="bookmarks_title">Server Bookmarks</string>
     <string name="bookmark_add_server">Add Server</string>
+    <string name="bookmark_save">Save Bookmark</string>
     <string name="bookmark_edit_server">Edit Server</string>
     <string name="empty_title">Join the conversation anytime</string>
     <string name="empty_message">Connect to your TeamSpeak server and chat with friends</string>
@@ -385,4 +386,18 @@
     <string name="error_channel_delete_not_empty">A channel with members or subchannels cannot be deleted here.</string>
     <string name="error_channel_position_changed">The channel list changed. Review the position and try again.</string>
     <string name="error_channel_invalid_parent">Choose a different parent channel.</string>
+    <string name="member_block">Block Member</string>
+    <string name="member_unblock">Unblock</string>
+    <string name="member_report">Report Member</string>
+    <string name="members_blocked">Blocked Members</string>
+    <string name="error_member_blocked">Unblock to send messages</string>
+    <string name="report_admin">Submit to the administrators of this server</string>
+    <string name="report_reason">Reason</string>
+    <string name="report_sent">Report submitted</string>
+    <string name="report_failed">Report failed. Contact this server’s administrators.</string>
+    <string name="report_denied">Insufficient permissions. Contact this server’s administrators.</string>
+    <string name="report_timeout">No response from the server. Submission unconfirmed.</string>
+    <string name="blocked_empty">No blocked members</string>
+    <string name="report_duplicate">The server already has this report.</string>
+    <string name="blocked_user">Blocked User</string>
 </resources>

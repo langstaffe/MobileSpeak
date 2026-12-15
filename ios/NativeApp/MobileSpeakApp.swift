@@ -16,11 +16,25 @@ enum Palette {
     static let accent = Color(hex: 0x5865F2)
     static let green = Color(hex: 0x23A559)
     static let disconnect = Color(hex: 0xC83F4A)
+    static let warning = Color(hex: 0xFFB340)
     static var menuDestructive: UIColor {
         // ponytail: measured for the dark iOS 26 Menu; recheck if its native palette changes.
         // Its destructive text is lighter than systemRed.
         if #available(iOS 26.0, *) { return UIColor(red: 1, green: 85 / 255, blue: 90 / 255, alpha: 1) }
         return .systemRed
+    }
+}
+
+// Keep native menu presentation and coordinator lifetimes at the call site.
+@MainActor enum AppMenu {
+    static func action(_ title: String, icon: String, enabled: Bool = true, destructive: Bool = false,
+                       tint: UIColor? = nil, perform: @escaping () -> Void) -> UIAction {
+        var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
+        if !enabled { attributes.insert(.disabled) }
+        let color = tint ?? UIColor(destructive ? Palette.disconnect : Palette.accent)
+        let image = UIImage(named: "Icon-" + icon)?.withTintColor(enabled ? color : UIColor(Palette.muted),
+                                                                  renderingMode: .alwaysOriginal)
+        return UIAction(title: title, image: image, attributes: attributes) { _ in perform() }
     }
 }
 
@@ -697,7 +711,20 @@ struct Avatar: View {
             .accessibilityLabel(member?.accessibilityLabel ?? name)
     }
 }
+private struct BlockedAvatar: View {
+    var size: CGFloat = 34
+
+    var body: some View {
+        Circle().fill(Color(hex: 0x202225))
+            .frame(width: size, height: size)
+            .overlay(AppIcon(name: "member-block", size: size == 24 ? 16 : 22).foregroundStyle(Palette.disconnect))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.string("blocked_user"))
+    }
+}
+
 struct ChannelCard<ChatDestination: View>: View {
+    var blockedIDs: Set<UInt64> = []
     let channel: Channel
     let members: [Member]
     let selected: Bool
@@ -724,7 +751,8 @@ struct ChannelCard<ChatDestination: View>: View {
                     }.frame(minHeight: 48)
                         .padding(.trailing, selected || unread > 0 ? 56 : 0)
                     if !members.isEmpty {
-                        ChannelMemberPreview(members: members, summary: L10n.channelMembers(count: members.count)).padding(.leading, 30)
+                        ChannelMemberPreview(members: members, summary: L10n.channelMembers(count: members.count),
+                                             blockedIDs: blockedIDs).padding(.leading, 30)
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
@@ -747,6 +775,12 @@ struct ChannelCard<ChatDestination: View>: View {
 struct ChannelMemberPreview: View {
     let members: [Member]
     let summary: String
+    var blockedIDs: Set<UInt64> = []
+
+    @ViewBuilder private func avatar(_ member: Member) -> some View {
+        if blockedIDs.contains(member.id) { BlockedAvatar(size: 24) }
+        else { Avatar(name: member.name, path: member.avatarPath, speaking: member.speaking, size: 24, member: member) }
+    }
     @Environment(\.legibilityWeight) private var legibilityWeight
 
     static func avatarCount(width: CGFloat, textWidth: CGFloat, memberCount: Int) -> Int {
@@ -768,23 +802,25 @@ struct ChannelMemberPreview: View {
             GeometryReader { proxy in
                 Group {
                     if members.count == 1, let member = members.first {
-                        let name = ChannelMemberPreviewText(text: member.name, font: font)
-                        let minimum = ChannelMemberPreviewText(text: String(member.name.prefix(1)) + "…", font: font).size.width
+                        let blocked = blockedIDs.contains(member.id)
+                        let displayName = blocked ? L10n.string("blocked_user") : member.name
+                        let name = ChannelMemberPreviewText(text: displayName, font: font, color: blocked ? Palette.disconnect : Palette.muted)
+                        let minimum = ChannelMemberPreviewText(text: String(displayName.prefix(1)) + "…", font: font).size.width
                         let nameWidth = Self.nicknameWidth(width: proxy.size.width, textWidth: textSize.width,
                             memberCount: members.count, nameWidth: name.size.width, minimumNameWidth: minimum)
                         HStack(spacing: 5) {
                             if Self.avatarCount(width: proxy.size.width, textWidth: textSize.width, memberCount: 1) == 1 {
-                                Avatar(name: member.name, path: member.avatarPath, speaking: member.speaking, size: 24, member: member)
+                                avatar(member)
                             }
                             if nameWidth > 0 { name.frame(width: nameWidth, height: name.size.height) }
                             text.frame(width: min(textSize.width, proxy.size.width), height: textSize.height)
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(member.accessibilityLabel + ", " + summary)
+                        .accessibilityLabel((blocked ? displayName : member.accessibilityLabel) + ", " + summary)
                     } else {
                         HStack(spacing: 5) {
                             ForEach(Array(members.prefix(Self.avatarCount(width: proxy.size.width, textWidth: textSize.width, memberCount: members.count)))) { member in
-                                Avatar(name: member.name, path: member.avatarPath, speaking: member.speaking, size: 24, member: member)
+                                avatar(member)
                             }
                             text.frame(width: min(textSize.width, proxy.size.width), height: textSize.height)
                         }
@@ -797,6 +833,7 @@ struct ChannelMemberPreview: View {
 private struct ChannelMemberPreviewText: UIViewRepresentable {
     let text: String
     let font: UIFont
+    var color = Palette.muted
 
     var size: CGSize {
         let label = UILabel()
@@ -815,7 +852,7 @@ private struct ChannelMemberPreviewText: UIViewRepresentable {
     private func configure(_ label: UILabel) {
         label.text = text
         label.font = font
-        label.textColor = UIColor(Palette.muted)
+        label.textColor = UIColor(color)
         label.lineBreakMode = .byTruncatingTail
         // Let a text-only row stay within its width when the full summary cannot fit.
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1527,6 +1564,8 @@ struct HomeView: View {
     @State private var nicknamePresented = false
     @State private var avatarClearPresented = false
     @State private var avatarSelection: AvatarSelectionRequest?
+    @State private var channelReport: MemberTarget?
+    @State private var memberReport: MemberTarget?
     @State private var channelSheet = ChannelSheetState()
     @State private var privateChatMember: Member?
     @State private var channelPrivateChatTransition = ChannelPrivateChatTransition()
@@ -1647,14 +1686,16 @@ struct HomeView: View {
                 .onAppear { viewportHeight = proxy.size.height }
                 .onChange(of: proxy.size.height) { viewportHeight = $0 }
         })
-        .onChange(of: client.connected) { connected in
-            if !connected {
-                drawerExpanded = false; drawerBlocksClick = false; userVolumesOpen = false
-                editingChannel = nil; channelSheet.selected = nil
-                channelSheet.cancelAfterDismissal()
-                rootChannelCreation = nil; childChannelCreation = nil; movingChannel = nil
-                deletingChannel = nil; channelDeleteRequest = nil; channelDeleteError = nil; channelToReveal = nil
-            }
+        .onChange(of: client.state.serverConnectionTarget) { _ in
+            // A backgrounded view can miss the disconnected snapshot and see a
+            // different server with the same numeric channel and client IDs.
+            drawerExpanded = false; drawerBlocksClick = false; userVolumesOpen = false
+            editingChannel = nil; channelSheet.selected = nil
+            channelSheet.cancelAfterDismissal()
+            channelReport = nil; memberReport = nil
+            lockedChannel = nil; channelPassword = ""
+            rootChannelCreation = nil; childChannelCreation = nil; movingChannel = nil
+            deletingChannel = nil; channelDeleteRequest = nil; channelDeleteError = nil; channelToReveal = nil
         }
         .navigationTitle(tab == 2 ? L10n.string("tab_settings") : "")
         .onChange(of: tab) { _ in client.endPushToTalk() }
@@ -1704,17 +1745,15 @@ struct HomeView: View {
                             Text(L10n.string("channel_no_members")).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, minHeight: 52)
                         } else {
                             ForEach(members) { member in
-                                if let connection, member.id != client.state.ownClient,
-                                   member.conversation != nil, channelDeleteRequest == nil {
-                                    Button {
-                                        openChannelMemberChat(member, channelID: channel.id, connection: connection)
-                                    } label: {
-                                        memberRow(member)
-                                    }
-                                    .buttonStyle(.plain)
-                                } else {
-                                    memberRow(member)
-                                }
+                                if let connection, member.id != client.state.ownClient, channelDeleteRequest == nil {
+                                    let row = memberRow(member)
+                                        .modifier(MemberActions(client: client, member: member, report: $channelReport))
+                                    if member.conversation != nil {
+                                        Button {
+                                            openChannelMemberChat(member, channelID: channel.id, connection: connection)
+                                        } label: { row }.buttonStyle(.plain)
+                                    } else { row }
+                                } else { memberRow(member) }
                             }
                         }
                     }
@@ -1723,7 +1762,10 @@ struct HomeView: View {
                     .background(GeometryReader { proxy in
                         Color.clear.preference(key: ChannelMemberListHeightKey.self, value: proxy.size.height)
                     })
+                    // Leave room for UIKit's expanding highlight inside the scroll clip.
+                    .padding(.horizontal, 12)
                 }
+                .padding(.horizontal, -12)
                 .frame(height: layout.list)
                 Button { channelSheet.selected = nil; join(current) } label: {
                     Text(L10n.string("channel_join")).font(.headline).frame(maxWidth: .infinity, minHeight: 56)
@@ -1773,6 +1815,7 @@ struct HomeView: View {
             )) {
                 Button(L10n.string("action_close"), role: .cancel) {}
             } message: { Text(channelDeleteError ?? "") }
+            .sheet(item: $channelReport) { ReportForm(client: client, target: $0) }
             .sheet(item: $editingChannel) { selection in
                 ChannelEditView(client: client, selection: selection)
             }
@@ -1846,7 +1889,8 @@ struct HomeView: View {
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private var channels: some View {
-        ScrollViewReader { reader in
+        let blockedIDs = Set(client.state.clients.filter { isBlockedMember($0) }.map(\.id))
+        return ScrollViewReader { reader in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 9) {
                 HStack {
@@ -1879,7 +1923,7 @@ struct HomeView: View {
                             .accessibilityLabel(spacer.text).accessibilityHidden(spacer.text.isEmpty)
                             .allowsHitTesting(false)
                     } else {
-                        ChannelCard(channel: channel, members: client.state.clients.filter { $0.channel == channel.id },
+                        ChannelCard(blockedIDs: blockedIDs, channel: channel, members: client.state.clients.filter { $0.channel == channel.id },
                                     selected: client.currentChannel == channel.id, unread: client.channelUnread(channel)) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showChannel(channel)
@@ -1966,14 +2010,43 @@ struct HomeView: View {
                 PageTitle(key: "tab_members").padding(.horizontal, PageTitle.inset)
                 ForEach(client.state.clients) { member in
                     let isSelf = member.id == client.state.ownClient
-                    if !isSelf && member.conversation != nil {
-                        NavigationLink(destination: PrivateChatView(client: client, member: member)) { memberRow(member, showUnread: true) }.buttonStyle(.plain).padding(.horizontal, 16)
-                    } else { memberRow(member, isSelf: isSelf).padding(.horizontal, 16) }
+                    if isSelf {
+                        memberRow(member, isSelf: true).padding(.horizontal, 16)
+                    } else {
+                        let row = memberRow(member, showUnread: member.conversation != nil)
+                            .modifier(MemberActions(client: client, member: member, report: $memberReport))
+                        Group {
+                            if member.conversation != nil {
+                                NavigationLink(destination: PrivateChatView(client: client, member: member)) {
+                                    row
+                                }.buttonStyle(.plain)
+                            } else { row }
+                        }
+                        .padding(.horizontal, 16)
+                    }
                 }
             }.padding(.top, PageTitle.inset).padding(.bottom, 16)
         }
+        .sheet(item: $memberReport) { ReportForm(client: client, target: $0) }
     }
-    private func memberRow(_ m: Member, showUnread: Bool = false, isSelf: Bool = false) -> some View {
+    private func isBlockedMember(_ member: Member) -> Bool {
+        member.id != client.state.ownClient && client.isBlocked(member.uid)
+    }
+
+    @ViewBuilder private func memberRow(_ m: Member, showUnread: Bool = false, isSelf: Bool = false) -> some View {
+        if isBlockedMember(m) {
+            HStack(spacing: 12) {
+                BlockedAvatar().accessibilityHidden(true)
+                Text(L10n.string("blocked_user")).foregroundStyle(Palette.disconnect).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        } else {
+            visibleMemberRow(m, showUnread: showUnread, isSelf: isSelf)
+        }
+    }
+
+    private func visibleMemberRow(_ m: Member, showUnread: Bool, isSelf: Bool) -> some View {
         // ponytail: show the first four; use a width-aware strip if people routinely select more.
         let visibleBadges = m.badges.filter { $0.iconPath != nil }.prefix(4)
         let channelGroupIcon = m.channelGroupIcon?.canDisplay == true ? m.channelGroupIcon : nil
@@ -2139,6 +2212,9 @@ struct HomeView: View {
                         .accessibilityLabel(L10n.string("settings_language"))
                         .accessibilityValue(L10n.string(language.selection.titleKey))
                         .accessibilityHint(L10n.string("accessibility_choose_language"))
+                    NavigationLink(destination: BlockedMembers(client: client)) {
+                        SettingsEntry(title: L10n.string("members_blocked"))
+                    }.buttonStyle(.plain)
                     FileCacheSettings(client: client)
                     NavigationLink(destination: SettingsDetailPage(page: .about)) {
                         SettingsEntry(title: L10n.string("settings_about"))
@@ -2403,9 +2479,8 @@ struct ChannelManagementMenu: UIViewRepresentable {
             displayed = items
             button.accessibilityLabel = L10n.string("channel_manage")
             func action(_ kind: Action, _ title: String, _ icon: String, destructive: Bool = false) -> UIAction {
-                let tint = destructive ? Palette.menuDestructive : UIColor(Palette.accent)
-                let image = UIImage(named: "Icon-" + icon)?.withTintColor(tint, renderingMode: .alwaysOriginal)
-                return UIAction(title: L10n.string(title), image: image, attributes: destructive ? .destructive : []) { [weak self] _ in
+                AppMenu.action(L10n.string(title), icon: icon, destructive: destructive,
+                               tint: destructive ? Palette.menuDestructive : nil) { [weak self] in
                     if let self, self.displayed == items {
                         self.onAction?(kind)
                     }
@@ -2548,6 +2623,46 @@ struct ChannelFormChoiceMenu: UIViewControllerRepresentable {
     }
 }
 
+// Form sheets share native navigation, grouped surfaces and one final action.
+struct AppSheet<Content: View>: View {
+    let title: String
+    var saving = false
+    var closeLabel = "action_cancel"
+    let onClose: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        NavigationView {
+            content()
+                .navigationTitle(L10n.string(title))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.string(closeLabel), action: onClose).disabled(saving)
+                    }
+                }
+        }
+        .navigationViewStyle(.stack)
+        .tint(Palette.accent)
+        .interactiveDismissDisabled(saving)
+    }
+}
+
+struct AppFormAction: View {
+    let title: String
+    var enabled = true
+    var saving = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if saving { ProgressView().accessibilityLabel(L10n.string(title)) }
+            else { Text(L10n.string(title)) }
+        }
+        .disabled(saving || !enabled)
+    }
+}
+
 struct ChannelCreateView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var client: Client
@@ -2563,7 +2678,7 @@ struct ChannelCreateView: View {
     private var nameValid: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        NavigationView {
+        AppSheet(title: selection.parent == nil ? "channel_create_title" : "channel_create_child", saving: request != nil, onClose: { dismiss() }) {
             Form {
                 Section {
                     TextField(L10n.string("channel_edit_name"), text: $name)
@@ -2581,27 +2696,16 @@ struct ChannelCreateView: View {
                 }.disabled(request != nil)
                 Section {
                     if let error { Text(error).foregroundStyle(Palette.disconnect) }
-                    Button { save() } label: {
-                        if request != nil { ProgressView().accessibilityLabel(L10n.string("channel_create_action")) }
-                        else { Text(L10n.string("channel_create_action")) }
-                    }.disabled(request != nil || !nameValid)
+                    AppFormAction(title: "channel_create_action", enabled: nameValid, saving: request != nil, action: save)
                 }
             }
-            .navigationTitle(L10n.string(selection.parent == nil ? "channel_create_title" : "channel_create_child"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action_cancel")) { dismiss() }.disabled(request != nil)
-                }
-            }
-        }.navigationViewStyle(.stack)
-            .interactiveDismissDisabled(request != nil)
-            .onChange(of: client.channelCommandResults["create"]) { result in
-                guard let result, result.requestId == request else { return }
-                request = nil
-                if let id = result.channel, result.error == nil { onCreated(id) }
-                else { error = L10n.coreError(result.error ?? "channel_create_failed", detail: result.detail) }
-            }
+        }
+        .onChange(of: client.channelCommandResults["create"]) { result in
+            guard let result, result.requestId == request else { return }
+            request = nil
+            if let id = result.channel, result.error == nil { onCreated(id) }
+            else { error = L10n.coreError(result.error ?? "channel_create_failed", detail: result.detail) }
+        }
     }
 
     private func save() {
@@ -2666,7 +2770,9 @@ struct ChannelMoveView: View {
     }
 
     var body: some View {
-        NavigationView {
+        AppSheet(title: choosingParent ? "channel_choose_parent" : "channel_move_title", saving: request != nil, onClose: {
+            if choosingParent { choosingParent = false } else { dismiss() }
+        }) {
             Group {
                 if choosingParent {
                     List {
@@ -2719,28 +2825,18 @@ struct ChannelMoveView: View {
                     }
                 }
             }
-            .navigationTitle(L10n.string(choosingParent ? "channel_choose_parent" : "channel_move_title"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action_cancel")) {
-                        if choosingParent { choosingParent = false } else { dismiss() }
-                    }.disabled(request != nil)
+        }
+        .onChange(of: client.channelCommandResults["move"]) { result in
+            guard let result, result.requestId == request else { return }
+            request = nil
+            if let code = result.error {
+                error = L10n.coreError(code, detail: result.detail)
+                if code == "channel_position_changed", let latest = client.state.channels.first(where: { $0.id == original.id }) {
+                    original = latest
+                    setParent(client.state.channels.contains { $0.id == parent } || parent == 0 ? parent : latest.parent)
                 }
-            }
-        }.navigationViewStyle(.stack)
-            .interactiveDismissDisabled(request != nil)
-            .onChange(of: client.channelCommandResults["move"]) { result in
-                guard let result, result.requestId == request else { return }
-                request = nil
-                if let code = result.error {
-                    error = L10n.coreError(code, detail: result.detail)
-                    if code == "channel_position_changed", let latest = client.state.channels.first(where: { $0.id == original.id }) {
-                        original = latest
-                        setParent(client.state.channels.contains { $0.id == parent } || parent == 0 ? parent : latest.parent)
-                    }
-                } else { dismiss() }
-            }
+            } else { dismiss() }
+        }
     }
 
     private var moveTarget: some View {
@@ -2889,17 +2985,10 @@ struct ChannelMoveView: View {
     }
 
     private var saveBar: some View {
-        let submitting = request != nil
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             if let error { Text(error).foregroundStyle(Palette.disconnect) }
-            Button { save() } label: {
-                ZStack {
-                    Text(L10n.string("channel_move_save")).opacity(submitting ? 0 : 1)
-                    if submitting { ProgressView().tint(Palette.text).accessibilityHidden(true) }
-                }
-            }.buttonStyle(ChannelMoveSaveStyle(submitting: submitting))
-                .accessibilityLabel(L10n.string("channel_move_save"))
-                .disabled(!canSave)
+            AppFormAction(title: "channel_move_save", enabled: canSave, saving: request != nil, action: save)
+                .buttonStyle(ChannelMoveSaveStyle())
         }.padding(.horizontal, 16).padding(.vertical, 8)
             .background(Color(uiColor: .systemGroupedBackground))
     }
@@ -2955,14 +3044,13 @@ private struct ChannelMoveDrag {
 private struct ChannelMoveSaveStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let submitting: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        let emphasized = enabled || submitting
         let recovery = Animation.timingCurve(0, 0, 0.2, 1, duration: 0.35)
-        configuration.label.font(.headline).frame(maxWidth: .infinity, minHeight: 68)
-            .foregroundStyle(emphasized ? Palette.text : Palette.muted)
-            .background(emphasized ? Palette.accent : Palette.card, in: RoundedRectangle(cornerRadius: 14))
+        configuration.label.font(.body).foregroundStyle(enabled ? Palette.accent : Color(uiColor: .tertiaryLabel))
+            .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26))
+            .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.75 : 1)
             .animation(configuration.isPressed || reduceMotion ? nil : recovery, value: configuration.isPressed)
     }
@@ -3027,7 +3115,7 @@ struct ChannelEditView: View {
     }
 
     var body: some View {
-        NavigationView {
+        AppSheet(title: "channel_edit_title", saving: request != nil, onClose: { dismiss() }) {
             Form {
                 Section(selection.channel.name) {
                     field("channel_edit_name") {
@@ -3065,22 +3153,10 @@ struct ChannelEditView: View {
                 }.disabled(request != nil)
                 Section {
                     if let error { Text(error).foregroundStyle(Palette.disconnect) }
-                    Button { save() } label: {
-                        if request != nil { ProgressView().accessibilityLabel(L10n.string("action_save")) }
-                        else { Text(L10n.string("action_save")) }
-                    }.disabled(request != nil || !valid || changes.isEmpty)
-                }
-            }
-            .navigationTitle(L10n.string("channel_edit_title"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action_cancel")) { dismiss() }.disabled(request != nil)
+                    AppFormAction(title: "action_save", enabled: valid && !changes.isEmpty, saving: request != nil, action: save)
                 }
             }
         }
-        .navigationViewStyle(.stack)
-        .interactiveDismissDisabled(request != nil)
         .onChange(of: passwordMode) { if $0 != "set" { password = "" } }
         .onAppear { loadDescription(latestDescription) }
         .onChange(of: latestDescription, perform: loadDescription)
@@ -3225,20 +3301,25 @@ struct ChatView: View {
             }
             Divider()
             PushToTalkBar(client: client, showsTarget: true)
-            HStack(alignment: .bottom, spacing: 10) {
-                ChatComposer(placeholder: L10n.string("chat_input_placeholder"), text: Binding(
-                    get: { text }, set: { value in
-                        guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
-                        client.chatDrafts.edit(value, token: editorToken)
-                        text = value
-                    }))
-                Button { send(draftToken: editorToken) } label: {
-                    AppIcon(name: "send", size: 22).frame(width: 38, height: 38)
-                        .foregroundStyle(sendEnabled ? Color(hex: 0xF2F3F5) : Palette.muted)
-                }
-                .disabled(!sendEnabled)
-                .accessibilityLabel(L10n.string("action_send"))
-            }.padding(10).background(Palette.bottom)
+            if client.isBlocked(member?.uid) {
+                Text(L10n.string("error_member_blocked")).foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, minHeight: 38).padding(10).background(Palette.bottom)
+            } else {
+                HStack(alignment: .bottom, spacing: 10) {
+                    ChatComposer(placeholder: L10n.string("chat_input_placeholder"), text: Binding(
+                        get: { text }, set: { value in
+                            guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
+                            client.chatDrafts.edit(value, token: editorToken)
+                            text = value
+                        }))
+                    Button { send(draftToken: editorToken) } label: {
+                        AppIcon(name: "send", size: 22).frame(width: 38, height: 38)
+                            .foregroundStyle(sendEnabled ? Color(hex: 0xF2F3F5) : Palette.muted)
+                    }
+                    .disabled(!sendEnabled)
+                    .accessibilityLabel(L10n.string("action_send"))
+                }.padding(10).background(Palette.bottom)
+            }
         }
         .background(Palette.background.ignoresSafeArea())
         .foregroundStyle(Color(hex: 0xF2F3F5))
@@ -3493,21 +3574,20 @@ struct NicknameEditor: View {
         _draft = State(initialValue: client.profile.nickname)
     }
     var body: some View {
-        NavigationView {
+        AppSheet(title: "profile_nickname_edit", onClose: { dismiss() }) {
             Form {
-                TextField(L10n.string("nickname"), text: $draft)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .accessibilityIdentifier("nickname-input")
-                if submitted != nil, let error = client.nicknameSaveError {
-                    Text(error).font(.footnote).foregroundStyle(Palette.disconnect)
+                Section {
+                    TextField(L10n.string("nickname"), text: $draft)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("nickname-input")
                 }
-            }
-            .navigationTitle(L10n.string("profile_nickname_edit")).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(L10n.string("action_cancel")) { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.string("action_save")) { submitted = client.saveNickname(draft) }
-                        .disabled(client.nicknameSaving).accessibilityIdentifier("nickname-save")
+                Section {
+                    if submitted != nil, let error = client.nicknameSaveError {
+                        Text(error).foregroundStyle(Palette.disconnect)
+                    }
+                    AppFormAction(title: "action_save", saving: client.nicknameSaving) {
+                        submitted = client.saveNickname(draft)
+                    }.accessibilityIdentifier("nickname-save")
                 }
             }
         }
@@ -3528,7 +3608,7 @@ struct ConnectView: View {
     @State private var port = "9987"
     @State private var password = ""
     var body: some View {
-        NavigationView {
+        AppSheet(title: bookmark == nil ? "bookmark_add_server" : "bookmark_edit_server", onClose: { dismiss() }) {
             Form {
                 Section(L10n.string("server_section")) {
                     TextField(L10n.string("bookmark_name_optional"), text: $title)
@@ -3539,17 +3619,19 @@ struct ConnectView: View {
                         .autocorrectionDisabled()
                 }
                 Section {
-                    Button(L10n.string(bookmark != nil || client.connected || client.busy ? "bookmark_save" : "action_save_and_connect")) {
+                    if let error = formError {
+                        Text(LocalizedNotice.source(of: error)?.text ?? error.localizedDescription).foregroundStyle(Palette.disconnect)
+                    }
+                    AppFormAction(title: bookmark != nil || client.connected || client.busy ? "bookmark_save" : "action_save_and_connect",
+                                  enabled: passwordLoaded) {
                         do {
                             let saved = try client.saveBookmark(id: bookmark?.id, title: title, host: host, port: port, password: password)
                             if bookmark == nil && !client.connected && !client.busy { client.connectBookmark(saved) }
                             dismiss()
                         } catch { formError = error }
-                    }.disabled(!passwordLoaded)
-                    if let error = formError { Text(LocalizedNotice.source(of: error)?.text ?? error.localizedDescription).foregroundStyle(.red) }
+                    }
                 }
-            }.navigationTitle(L10n.string(bookmark == nil ? "bookmark_add_server" : "bookmark_edit_server")).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.string("action_cancel")) { dismiss() } } }
+            }
         }.onAppear {
             let url = URLComponents(string: "ts://" + client.address)
             host = bookmark?.host ?? url?.host ?? ""; port = String(bookmark?.port ?? UInt16(url?.port ?? 9987))
@@ -3694,5 +3776,201 @@ private struct UserVolumeRow: View {
                 .accessibilityIdentifier("user-volume-\(member.id)")
         }.padding(.horizontal, 16).padding(.vertical, 4)
             .onChange(of: member.volumePercent) { percent in if !editing { value = Double(percent ?? 100) } }
+    }
+}
+
+private extension View {
+    @ViewBuilder func memberAction(_ title: String, enabled: Bool, perform: @escaping () -> Void) -> some View {
+        if enabled { accessibilityAction(named: Text(title), perform) }
+        else { self }
+    }
+}
+
+private struct MemberActions: ViewModifier {
+    @ObservedObject var client: Client
+    let member: Member
+    @Binding var report: MemberTarget?
+
+    func body(content: Content) -> some View {
+        if let connection = client.state.serverConnectionTarget, member.id != client.state.ownClient {
+            let blocked = client.isBlocked(member.uid)
+            let items = MemberContextMenu.Items(connection: connection, id: member.id, uid: member.uid,
+                token: member.volumeToken, databaseID: member.databaseId, blocked: blocked,
+                canBlock: member.conversation != nil && member.volumeToken != nil,
+                blockTitle: L10n.string(blocked ? "member_unblock" : "member_block"),
+                reportTitle: L10n.string("member_report"))
+            let menu = MemberContextMenu(items: items) { action in
+                guard let live = client.state.clients.first(where: { $0.id == items.id }),
+                      live.volumeToken == items.token, live.uid == items.uid, live.databaseId == items.databaseID else { return }
+                let target = MemberTarget(connection: connection, member: live)
+                guard target.matches(client.state) else { return }
+                switch action {
+                case .toggle:
+                    guard let uid = live.uid, client.isBlocked(uid) == blocked else { return }
+                    if blocked { client.unblock(server: connection.serverId, uid: uid) }
+                    else { client.block(target) }
+                case .report: report = target
+                }
+            }
+            content.overlay(menu.accessibilityHidden(true))
+                .memberAction(items.blockTitle, enabled: items.canBlock) { menu.select(.toggle) }
+                .memberAction(items.reportTitle, enabled: items.canReport) { menu.select(.report) }
+        } else { content }
+    }
+}
+
+// Build actions only when a long press succeeds. Replacing a visible context
+// menu on each network or speaking update replays its text animation.
+private struct MemberContextMenu: UIViewRepresentable {
+    enum Action { case toggle, report }
+    struct Items: Equatable {
+        let connection: ServerConnectionTarget
+        let id: UInt64
+        let uid: String?
+        let token: String?
+        let databaseID: UInt64?
+        let blocked: Bool
+        let canBlock: Bool
+        let blockTitle, reportTitle: String
+        var canReport: Bool { token != nil && (databaseID ?? 0) > 0 }
+    }
+
+    let items: Items
+    let select: (Action) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.addInteraction(context.coordinator.interaction)
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.menu.items != items { coordinator.interaction.dismissMenu() }
+        coordinator.menu = self
+    }
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.interaction.dismissMenu()
+        view.removeInteraction(coordinator.interaction)
+    }
+
+    @MainActor final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
+        var menu: MemberContextMenu
+        lazy var interaction = UIContextMenuInteraction(delegate: self)
+        init(_ menu: MemberContextMenu) { self.menu = menu }
+
+        // The SwiftUI row stays visible under this transparent interaction.
+        // Lift just the highlight so the avatar and text are drawn only once.
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+            guard let view = interaction.view else { return nil }
+            let parameters = UIPreviewParameters()
+            parameters.backgroundColor = UIColor.label.withAlphaComponent(0.06)
+            // Match the lifted menu outline from the first frame of the press.
+            parameters.visiblePath = UIBezierPath(roundedRect: view.bounds, cornerRadius: 14)
+            return UITargetedPreview(view: view, parameters: parameters)
+        }
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+            let items = menu.items
+            func action(_ kind: Action, _ title: String, _ enabled: Bool) -> UIAction {
+                let toggle = kind == .toggle
+                let icon = toggle ? (items.blocked ? "member-unblock" : "member-block") : "member-report"
+                return AppMenu.action(title, icon: icon, enabled: enabled, destructive: toggle,
+                                      tint: toggle ? nil : UIColor(Palette.warning)) { [weak self] in
+                    guard let self, self.menu.items == items else { return }
+                    self.menu.select(kind)
+                }
+            }
+            let actions = [action(.toggle, items.blockTitle, items.canBlock),
+                           action(.report, items.reportTitle, items.canReport)]
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+                UIMenu(children: actions)
+            }
+        }
+    }
+}
+
+private struct ReportForm: View {
+    @ObservedObject var client: Client
+    let target: MemberTarget
+    @Environment(\.dismiss) private var dismiss
+    @State private var reason = ""
+    @State private var submitting = false
+    @State private var error: String?
+    private var result: ReportResult? {
+        client.reportResult?.request == target.id.uuidString ? client.reportResult : nil
+    }
+    var body: some View {
+        AppSheet(title: "member_report", saving: submitting && result == nil,
+                 closeLabel: result == nil ? "action_cancel" : "action_close", onClose: { dismiss() }) {
+            Form {
+                Section {
+                    Text(target.member.name).font(.headline)
+                    Text(L10n.string("report_admin")).foregroundStyle(Palette.muted)
+                    if let result {
+                        let key: String = switch result.status {
+                        case "sent": "report_sent"
+                        case "permission": "report_denied"
+                        case "timeout", "unconfirmed": "report_timeout"
+                        case "changed": "error_user_connection_changed"
+                        case "send", "busy": "error_operation_submit"
+                        default: "report_failed"
+                        }
+                        Text(L10n.string(key))
+                        if result.status == "rejected", let detail = result.detail {
+                            Text(detail == "DatabaseDuplicateEntry" ? L10n.string("report_duplicate") : detail)
+                                .foregroundStyle(Palette.muted)
+                        }
+                    } else {
+                        Text(L10n.string("report_reason"))
+                        TextEditor(text: $reason).frame(minHeight: 120).disabled(submitting)
+                            .accessibilityLabel(L10n.string("report_reason"))
+                    }
+                }
+                if result == nil {
+                    Section {
+                        if let error { Text(error).foregroundStyle(Palette.disconnect) }
+                        AppFormAction(title: "action_send",
+                                      enabled: !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                          !reason.utf8.contains(0) && reason.utf8.count <= 8192 && target.matches(client.state),
+                                      saving: submitting) {
+                            guard !submitting else { return }
+                            do { try client.report(target, reason: reason); submitting = true }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }
+                }
+            }
+        }
+        .onChange(of: client.state.serverConnectionTarget) { if $0 != target.connection { dismiss() } }
+        .onChange(of: target.matches(client.state)) { if !$0 && !submitting { dismiss() } }
+    }
+}
+
+private struct BlockedMembers: View {
+    @ObservedObject var client: Client
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 12) {
+                if client.blocked.isEmpty { Text(L10n.string("blocked_empty")).foregroundStyle(Palette.muted) }
+                ForEach(client.blocked, id: \.self) { entry in
+                    let online = client.state.serverId == entry.server ? client.state.onlineMember(uid: entry.uid) : nil
+                    HStack(spacing: 12) {
+                        Avatar(name: online?.name ?? entry.name, path: online?.avatarPath).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(online?.name ?? entry.name)
+                            Text(entry.serverName).font(.subheadline).foregroundStyle(Palette.muted)
+                        }
+                        Spacer(minLength: 0)
+                        Button { client.unblock(server: entry.server, uid: entry.uid) } label: {
+                            Text(L10n.string("member_unblock")).frame(minHeight: 44).contentShape(Rectangle())
+                        }.foregroundStyle(Palette.disconnect)
+                    }.padding(.horizontal, 16).padding(.vertical, 8).background(Palette.card, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }.padding(20)
+        }.background(Palette.background.ignoresSafeArea())
+            .navigationBarHidden(false).navigationTitle(L10n.string("members_blocked")).navigationBarTitleDisplayMode(.inline)
     }
 }

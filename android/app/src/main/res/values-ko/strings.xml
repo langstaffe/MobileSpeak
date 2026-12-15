@@ -20,6 +20,7 @@
     <string name="bookmark_manage">북마크 관리: %1$s</string>
     <string name="bookmarks_title">서버 북마크</string>
     <string name="bookmark_add_server">서버 추가</string>
+    <string name="bookmark_save">북마크 저장</string>
     <string name="bookmark_edit_server">서버 편집</string>
     <string name="empty_title">언제든 대화에 참여하세요</string>
     <string name="empty_message">TeamSpeak 서버에 연결해 친구들과 대화하세요</string>
@@ -384,4 +385,18 @@
     <string name="error_channel_delete_not_empty">멤버나 하위 채널이 있는 채널은 삭제할 수 없습니다.</string>
     <string name="error_channel_position_changed">채널 목록이 변경되었습니다. 위치를 확인하고 다시 시도하세요.</string>
     <string name="error_channel_invalid_parent">다른 상위 채널을 선택하세요.</string>
+    <string name="member_block">멤버 차단</string>
+    <string name="member_unblock">차단 해제</string>
+    <string name="member_report">멤버 신고</string>
+    <string name="members_blocked">차단한 멤버</string>
+    <string name="error_member_blocked">차단을 해제하면 보낼 수 있습니다</string>
+    <string name="report_admin">이 서버의 관리자에게 제출합니다</string>
+    <string name="report_reason">신고 사유</string>
+    <string name="report_sent">신고가 접수되었습니다</string>
+    <string name="report_failed">신고하지 못했습니다. 이 서버의 관리자에게 문의하세요.</string>
+    <string name="report_denied">권한이 부족합니다. 이 서버의 관리자에게 문의하세요.</string>
+    <string name="report_timeout">서버 응답이 없어 접수 여부를 확인할 수 없습니다.</string>
+    <string name="blocked_empty">차단한 멤버가 없습니다</string>
+    <string name="report_duplicate">서버에 이미 같은 신고가 있습니다.</string>
+    <string name="blocked_user">차단한 사용자</string>
 </resources>

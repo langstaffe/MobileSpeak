@@ -462,20 +462,20 @@ private enum class DrawerPage { Home, Volumes, Files }
                                         Icon(UiIcons.More, stringResource(R.string.files_actions_for, entry.name), Modifier.size(22.dp), tint = Palette.text)
                                     }
                                 }
-                                DropdownMenu(menu && active, { menu = false }) {
+                                AppMenu(menu && active, { menu = false }) {
                                     if (!entry.directory) {
-                                        ChannelFileMenuItem(R.string.files_download, UiIcons.Download) {
+                                        AppMenuItem(R.string.files_download, UiIcons.Download) {
                                             menu = false
                                             if (active) target?.let { ClientSession.downloadChannelFile(entry.name, it) }
                                         }
-                                        ChannelFileMenuItem(R.string.files_info, UiIcons.Info) { menu = false; info = entry }
+                                        AppMenuItem(R.string.files_info, UiIcons.Info) { menu = false; info = entry }
                                     }
-                                    ChannelFileMenuItem(R.string.files_rename, UiIcons.Pencil,
+                                    AppMenuItem(R.string.files_rename, UiIcons.Pencil,
                                         enabled = target?.directoryToken != null && files.allows(ChannelFileMutation.Rename, entry.name)) {
                                         menu = false
                                         beginMutation(ChannelFileMutation.Rename, entry)
                                     }
-                                    ChannelFileMenuItem(R.string.action_delete, UiIcons.Trash,
+                                    AppMenuItem(R.string.action_delete, UiIcons.Trash,
                                         enabled = target?.directoryToken != null && files.allows(ChannelFileMutation.Delete, entry.name),
                                         destructive = true) {
                                         menu = false
@@ -566,9 +566,9 @@ private enum class DrawerPage { Home, Volumes, Files }
             Box(item) {
                 ChannelFileToolbarButton(sortLabel, UiIcons.Sort, "files-sort", active, textStyle,
                     if (compact) Modifier.fillMaxWidth() else Modifier, { sortMenu = true }, menu = true)
-                DropdownMenu(expanded = sortMenu && active, onDismissRequest = { sortMenu = false }) {
+                AppMenu(expanded = sortMenu && active, onDismissRequest = { sortMenu = false }) {
                     for ((key, newest) in listOf(R.string.files_sort_name to false, R.string.files_sort_newest to true)) {
-                        DropdownMenuItem(text = { Text(stringResource(key)) }, onClick = { sortMenu = false; sort(newest) })
+                        AppMenuItem(key) { sortMenu = false; sort(newest) }
                     }
                 }
             }
@@ -605,15 +605,6 @@ private enum class DrawerPage { Home, Volumes, Files }
     }
 }
 
-@Composable private fun ChannelFileMenuItem(
-    title: Int, icon: ImageVector, enabled: Boolean = true, destructive: Boolean = false, onClick: () -> Unit
-) {
-    DropdownMenuItem(text = { Text(stringResource(title)) }, leadingIcon = { Icon(icon, null) },
-        enabled = enabled, onClick = onClick,
-        colors = MenuDefaults.itemColors(
-            textColor = if (destructive) Palette.disconnect else Palette.text,
-            leadingIconColor = if (destructive) Palette.disconnect else Palette.accent))
-}
 @Composable private fun ChannelFileName(name: String) {
     val dot = name.lastIndexOf('.')
     if (dot > 0 && name.length - dot <= 9) Row(Modifier.clearAndSetSemantics { contentDescription = name }) {

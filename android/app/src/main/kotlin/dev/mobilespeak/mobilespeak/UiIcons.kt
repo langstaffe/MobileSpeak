@@ -12,6 +12,12 @@ import androidx.compose.ui.unit.dp
 
 /** Resource-backed vectors; state tint remains at each call site. */
 internal object UiIcons {
+    val MemberBlock: ImageVector
+        @Composable get() = ImageVector.vectorResource(R.drawable.ic_member_block)
+    val MemberUnblock: ImageVector
+        @Composable get() = ImageVector.vectorResource(R.drawable.ic_member_unblock)
+    val MemberReport: ImageVector
+        @Composable get() = ImageVector.vectorResource(R.drawable.ic_member_report)
     val Afk: ImageVector
         @Composable get() = ImageVector.vectorResource(R.drawable.ic_afk)
     val Number: ImageVector

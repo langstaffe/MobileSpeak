@@ -60,6 +60,32 @@ struct GroupIcon: Decodable, Identifiable, Equatable {
     }
     var canDisplay: Bool { iconPath != nil || builtinLabel != nil }
 }
+struct BlockedMember: Decodable, Equatable, Hashable {
+    let server, uid, serverName, name: String
+}
+
+struct MemberTarget: Identifiable {
+    let id = UUID()
+    let connection: ServerConnectionTarget
+    let member: Member
+    var payload: [String: Any] {
+        ["connectionId": connection.connectionId, "server": connection.serverId,
+         "client": member.id, "token": member.volumeToken ?? ""]
+    }
+    func matches(_ snapshot: Snapshot) -> Bool {
+        snapshot.serverConnectionTarget == connection && snapshot.ownClient != member.id &&
+            member.volumeToken != nil && snapshot.clients.contains {
+                $0.id == member.id && $0.volumeToken == member.volumeToken &&
+                $0.databaseId == member.databaseId && $0.uid == member.uid
+            }
+    }
+}
+
+struct ReportResult {
+    let request, status: String
+    let detail: String?
+}
+
 struct Member: Decodable, Identifiable, Equatable {
     let id: UInt64
     let channel: UInt64
@@ -73,6 +99,7 @@ struct Member: Decodable, Identifiable, Equatable {
     let muted: Bool
     let deafened: Bool
     let speaking: Bool
+    var databaseId: UInt64? = nil
     var volumePercent: Int? = nil
     var volumeToken: String? = nil
     var away: Bool? = nil
@@ -405,6 +432,9 @@ private func coreChanged(_ context: Int) {
     private var avatarRoot: URL?
     @Published private(set) var microphoneMuted = false
     @Published private(set) var deafened = false
+    @Published private(set) var blocked: [BlockedMember] = []
+    private var reportRequest: String?
+    @Published private(set) var reportResult: ReportResult?
     @Published private(set) var receiveAgc = true
     @Published private(set) var noiseSuppression = NoiseSuppressionMode.stored(in: .standard)
     @Published private(set) var appliedNoise = NoiseSuppressionMode.rnnoise
@@ -768,6 +798,11 @@ private func coreChanged(_ context: Int) {
                     do { try saveIdentity(JSONSerialization.data(withJSONObject: identity)) }
                     catch { self.error = localized(error, for: .error) }
                     connectionLogger.info("Connection startup phase=identity_save elapsed_ms=\(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))")
+                } else if event["type"] as? String == "report_result",
+                          let request = event["request"] as? String, request == reportRequest,
+                          let status = event["status"] as? String {
+                    reportRequest = nil
+                    reportResult = ReportResult(request: request, status: status, detail: event["detail"] as? String)
                 } else if event["type"] as? String == "channel_command_result",
                           let operation = event["operation"] as? String, let request = event["requestId"] as? String,
                           channelCommandRequests[operation] == request {
@@ -827,7 +862,12 @@ private func coreChanged(_ context: Int) {
             if let cache = envelope["fileCache"], !(cache is NSNull) {
                 fileCache = try JSONDecoder().decode(FileCacheState.self, from: JSONSerialization.data(withJSONObject: cache))
             }
-            if let receive = envelope["receiveAudio"] as? [String: Any], let agc = receive["agc"] as? Bool { receiveAgc = agc }
+            if let receive = envelope["receiveAudio"] as? [String: Any], let agc = receive["agc"] as? Bool {
+                receiveAgc = agc
+                let rows = receive["blocked"] as? [[String: Any]] ?? []
+                let list = try JSONDecoder().decode([BlockedMember].self, from: JSONSerialization.data(withJSONObject: rows))
+                if blocked != list { blocked = list }
+            }
             if let value = envelope["speech"], !(value is NSNull) {
                 let updated = try JSONDecoder().decode(SpeechState.self, from: JSONSerialization.data(withJSONObject: value))
                 if let pushToTalkToken, pushToTalkToken != updated.token { self.pushToTalkToken = nil; audio.resetCaptureBuffer() }
@@ -999,6 +1039,27 @@ private func coreChanged(_ context: Int) {
         do { try send(["type": "set_receive_agc", "enabled": enabled]) }
         catch { self.error = localizedDetail("error_generic", error: error, for: .error) }
     }
+    func isBlocked(_ uid: String?) -> Bool {
+        blocked.contains { $0.server == state.serverId && $0.uid == uid }
+    }
+    func unblock(server: String, uid: String) {
+        do { try send(["type": "unblock_member", "server": server, "uid": uid]) }
+        catch { self.error = localized(error, for: .error) }
+    }
+    func block(_ target: MemberTarget) {
+        guard target.matches(state), let uid = target.member.uid else { return }
+        do { try send(["type": "block_member", "target": target.payload, "uid": uid]) }
+        catch { self.error = localized(error, for: .error) }
+    }
+    func report(_ target: MemberTarget, reason: String) throws {
+        guard target.matches(state), let db = target.member.databaseId, db > 0 else {
+            throw LocalizedNotice.key("error_user_connection_changed").error(domain: "MobileSpeak", code: -1)
+        }
+        try send(["type": "report_member", "target": target.payload, "database_id": db,
+                  "request": target.id.uuidString, "message": reason])
+        reportRequest = target.id.uuidString
+        reportResult = nil
+    }
     func setUserVolume(server: String, member: Member, percent: Int) {
         guard let token = member.volumeToken else { return }
         do { try send(["type": "set_user_volume", "server": server, "client": member.id,
@@ -1022,6 +1083,7 @@ private func coreChanged(_ context: Int) {
     }
     @discardableResult func sendPrivateMessage(_ text: String, member: Member) -> Bool {
         guard let uid = member.uid else { error = localized(.key("error_user_identity_unavailable"), for: .error); return false }
+        guard !isBlocked(uid) else { return false }
         do {
             try send(["type": "send_private_message", "request_id": UUID().uuidString,
                       "client": member.id, "uid": uid, "message": text])

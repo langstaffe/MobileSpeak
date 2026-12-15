@@ -20,6 +20,7 @@
     <string name="bookmark_manage">Favorit verwalten: %1$s</string>
     <string name="bookmarks_title">Serverfavoriten</string>
     <string name="bookmark_add_server">Server hinzufügen</string>
+    <string name="bookmark_save">Favorit speichern</string>
     <string name="bookmark_edit_server">Server bearbeiten</string>
     <string name="empty_title">Jederzeit mitreden</string>
     <string name="empty_message">Verbinde dich mit deinem TeamSpeak-Server und chatte mit Freunden</string>
@@ -385,4 +386,18 @@
     <string name="error_channel_delete_not_empty">Ein Kanal mit Mitgliedern oder Unterkanälen kann hier nicht gelöscht werden.</string>
     <string name="error_channel_position_changed">Die Kanalliste wurde geändert. Prüfe die Position und versuche es erneut.</string>
     <string name="error_channel_invalid_parent">Wähle einen anderen übergeordneten Kanal.</string>
+    <string name="member_block">Mitglied blockieren</string>
+    <string name="member_unblock">Freigeben</string>
+    <string name="member_report">Mitglied melden</string>
+    <string name="members_blocked">Blockierte Mitglieder</string>
+    <string name="error_member_blocked">Zum Senden Blockierung aufheben</string>
+    <string name="report_admin">An die Administratoren dieses Servers senden</string>
+    <string name="report_reason">Grund</string>
+    <string name="report_sent">Meldung übermittelt</string>
+    <string name="report_failed">Meldung fehlgeschlagen. Wende dich an die Serveradministratoren.</string>
+    <string name="report_denied">Fehlende Rechte. Wende dich an die Serveradministratoren.</string>
+    <string name="report_timeout">Keine Serverantwort. Versand unbestätigt.</string>
+    <string name="blocked_empty">Keine blockierten Mitglieder</string>
+    <string name="report_duplicate">Diese Meldung liegt dem Server bereits vor.</string>
+    <string name="blocked_user">Blockierter Benutzer</string>
 </resources>

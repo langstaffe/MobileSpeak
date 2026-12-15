@@ -28,10 +28,11 @@ fn enabled() -> bool {
 
 #[derive(Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Preferences {
+pub(crate) struct Preferences {
     pub agc: bool,
     pub speech_mode: crate::speech::Mode,
     users: HashMap<String, HashMap<String, u16>>,
+    blocked: Vec<crate::moderation::Block>,
     #[serde(skip, default = "enabled")]
     writable: bool,
     #[serde(skip)]
@@ -45,6 +46,7 @@ impl Default for Preferences {
             agc: enabled(),
             speech_mode: crate::speech::Mode::default(),
             users: HashMap::new(),
+            blocked: Vec::new(),
             writable: true,
             dirty: None,
             last_change: None,
@@ -61,7 +63,7 @@ impl Preferences {
         };
         match loaded {
             Ok(value)
-                if value.users.iter().all(|(s, users)| {
+                if value.blocked.iter().all(|b| valid_identity(&b.server) && valid_identity(&b.uid)) && value.users.iter().all(|(s, users)| {
                     valid_identity(s) && users.iter().all(|(u, v)| valid_identity(u) && *v <= MAX_VOLUME_PERCENT)
                 }) =>
             {
@@ -86,8 +88,24 @@ impl Preferences {
     }
     pub fn publish(&self, out: &Arc<Mutex<Output>>) {
         let mut out = out.lock().unwrap();
-        out.receive_audio = json!({"agc":self.agc});
+        out.receive_audio = json!({"agc":self.agc,"blocked":self.blocked});
         out.notify();
+    }
+    pub fn blocked(&self, server: &str, uid: &str) -> bool {
+        self.blocked.iter().any(|b| b.server == server && b.uid == uid)
+    }
+    pub fn set_block(&mut self, entry: crate::moderation::Block, out: &Arc<Mutex<Output>>) {
+        if !self.writable { report_code(out, "receive_audio_read_failed", None); return; }
+        if self.blocked(&entry.server, &entry.uid) { return; }
+        self.blocked.push(entry);
+        self.changed();
+        self.publish(out);
+    }
+    pub fn unblock(&mut self, server: &str, uid: &str, out: &Arc<Mutex<Output>>) {
+        if !self.writable { report_code(out, "receive_audio_read_failed", None); return; }
+        self.blocked.retain(|b| b.server != server || b.uid != uid);
+        self.changed();
+        self.publish(out);
     }
     fn changed(&mut self) {
         let now = Instant::now();
@@ -171,7 +189,7 @@ struct User {
     dsp: Option<Gain>,
 }
 #[derive(Default)]
-pub struct Session {
+pub(crate) struct Session {
     server: String,
     users: HashMap<ClientId, User>,
 }
@@ -246,6 +264,10 @@ impl Session {
         audio
             .get_mut_queues()
             .retain(|id, _| self.users.contains_key(id));
+    }
+    pub fn blocked(&self, id: ClientId, prefs: &Preferences) -> bool {
+        self.users.get(&id).and_then(|user| user.uid.as_deref())
+            .is_some_and(|uid| prefs.blocked(&self.server, uid))
     }
     pub fn fields(&self, id: ClientId) -> (u16, Option<&str>) {
         self.users

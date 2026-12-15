@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
@@ -34,14 +35,15 @@ internal fun channelPreviewNicknameWidth(width: Int, textWidth: Int, memberCount
 }
 
 @Composable
-internal fun ChannelMemberPreview(members: List<Member>, modifier: Modifier = Modifier) {
+internal fun ChannelMemberPreview(members: List<Member>, modifier: Modifier = Modifier, blockedIDs: Set<Long> = emptySet()) {
     if (members.isEmpty()) return
     val summary = pluralStringResource(R.plurals.channel_members_summary, members.size, members.size)
     val member = members.singleOrNull()
-    val description = member?.accessibilityLabel(LocalContext.current)
+    val blocked = member != null && member.id in blockedIDs
+    val name = if (blocked) stringResource(R.string.blocked_user) else member?.name.orEmpty()
+    val description = if (blocked) name else member?.accessibilityLabel(LocalContext.current)
     val style = LocalTextStyle.current.copy(fontSize = 11.sp, lineHeight = 13.sp, color = Palette.muted)
     val measurer = rememberTextMeasurer()
-    val name = member?.name.orEmpty()
     val nameWidth = if (name.isEmpty()) 0 else measurer.measure(name, style, softWrap = false, maxLines = 1).size.width
     val firstCharacterEnd = if (name.isEmpty()) 0 else BreakIterator.getCharacterInstance().apply { setText(name) }.next()
     val minimumNameWidth = if (name.isEmpty()) 0 else measurer.measure(name.substring(0, firstCharacterEnd) + "…", style, softWrap = false, maxLines = 1).size.width
@@ -58,11 +60,17 @@ internal fun ChannelMemberPreview(members: List<Member>, modifier: Modifier = Mo
         val nicknameWidth = channelPreviewNicknameWidth(width, text.width, members.size, nameWidth, minimumNameWidth, stride, gap)
         val nickname = if (nicknameWidth > 0) subcompose("nickname") {
             Text(name, Modifier.semantics { hideFromAccessibility() }, style = style,
+                color = if (blocked) Palette.disconnect else Palette.muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }.single().measure(Constraints(maxWidth = nicknameWidth)) else null
         val avatars = subcompose("avatars") {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                members.take(count).forEach { member -> key(member.id) { Avatar(member.name, member.avatarPath, member.speaking, 24, member, accessible = members.size != 1) } }
+                members.take(count).forEach { peer ->
+                    key(peer.id) {
+                        if (peer.id in blockedIDs) BlockedAvatar(24, accessible = members.size != 1)
+                        else Avatar(peer.name, peer.avatarPath, peer.speaking, 24, peer, accessible = members.size != 1)
+                    }
+                }
             }
         }.single().measure(Constraints(maxWidth = (width - text.width).coerceAtLeast(0)))
         val height = constraints.constrainHeight(maxOf(24.dp.roundToPx(), text.height, nickname?.height ?: 0))

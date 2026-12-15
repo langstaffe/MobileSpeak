@@ -288,6 +288,10 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    pub(super) fn interrupted(&self, out: &Arc<Mutex<Output>>) {
+        self.target.unavailable(self.operation, out);
+    }
+
     pub(super) fn created(&mut self, id: ChannelId, invoker: ClientId, con: &Connection) {
         if let Completion::Create { name, created, .. } = &mut self.completion {
             if self.target.book(con).is_some_and(|state| {

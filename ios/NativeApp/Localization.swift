@@ -162,7 +162,7 @@ enum L10n {
             "join_channel_failed", "update_audio_state_failed", "chat_history_save_failed", "legacy_codec",
             "disconnect_before_connect", "storage_change_while_connected", "message_send_failed",
             "message_wrong_channel", "channel_unavailable", "user_offline", "user_identity_unavailable",
-            "user_connection_changed", "unsupported_message_target",
+            "member_blocked", "user_connection_changed", "unsupported_message_target",
             "channel_edit_failed", "channel_description_failed", "channel_permission_denied",
             "channel_create_failed", "channel_move_failed", "channel_delete_failed", "channel_delete_not_empty",
             "channel_position_changed", "channel_invalid_parent",
