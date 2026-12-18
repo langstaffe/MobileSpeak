@@ -23,7 +23,7 @@ def fingerprint(root=ROOT):
                     # Keep the tool inputs aligned with build_ios_core.sh and its helpers.
                     'tool/ios_core_fingerprint.py', 'tool/build_ios_core.sh',
                     'tool/prepare_audio_runtime.py', 'tool/build_sherpa_fft.py',
-                    'tool/sherpa-onnx-fft.patch',
+                    'tool/sherpa-onnx-fft.patch', 'ios/AudioRuntimePrivacy/PrivacyInfo.xcprivacy',
                     'native/build.rs', 'rust-toolchain*', 'native/rust-toolchain*'):
         files.update(p for p in root.glob(pattern) if p.is_file() and p.name != '.DS_Store' and '__pycache__' not in p.parts and p.suffix != '.pyc')
     return {'files': {str(p.relative_to(root)): digest(p) for p in sorted(files)},
@@ -38,6 +38,30 @@ def fingerprint(root=ROOT):
 def artifacts(bundle):
     return {str(p.relative_to(bundle)): digest(p) for p in sorted(bundle.rglob('*'))
             if p.is_file() and p.name not in ('core-fingerprint.json', '.DS_Store')}
+
+def audio_privacy(root=ROOT, install=False):
+    # Verify the copies Xcode consumes, not just the checked-in source.
+    vendor = root/'native/vendor/ios-shared'
+    source = (root/'ios/AudioRuntimePrivacy/PrivacyInfo.xcprivacy').read_bytes()
+    marker = vendor/'.mobilespeak-audio-privacy'
+    previous = marker.read_bytes() if install and marker.is_file() else None
+    pending = []
+    for variant in ('ios-arm64', 'ios-arm64_x86_64-simulator'):
+        for package, framework in (('onnxruntime', 'onnxruntime'), ('sherpa-onnx', 'SherpaOnnxC')):
+            target = vendor/(package+'.xcframework')/variant/(framework+'.framework')/'PrivacyInfo.xcprivacy'
+            if target.exists():
+                data = target.read_bytes()
+                if data == source:
+                    continue
+                if data != previous:
+                    raise ValueError(f'review unexpected audio runtime privacy manifest: {target}')
+            elif not install:
+                raise ValueError(f'missing audio runtime privacy manifest: {target}')
+            pending.append(target)
+    if install:
+        for target in pending:
+            target.write_bytes(source)
+        marker.write_bytes(source)
 
 def verify(bundle=OUTPUT):
     manifest = json.loads((bundle/'core-fingerprint.json').read_text())
@@ -62,6 +86,7 @@ def main():
             with tempfile.TemporaryDirectory(prefix='.core-stage-', dir=OUTPUT.parent) as stage:
                 bundle = Path(stage)/'TeamSpeakCore.xcframework'
                 subprocess.run(['bash', str(ROOT/'tool/build_ios_core.sh'), '--inner', str(bundle)], check=True)
+                audio_privacy(install=True)
                 if fingerprint() != before:
                     raise ValueError('source changed during core build; rebuild')
                 (bundle/'core-fingerprint.json').write_text(json.dumps({'source': before, 'artifacts': artifacts(bundle)}, sort_keys=True))
@@ -74,6 +99,7 @@ def main():
                     OUTPUT.rename(version/'legacy.xcframework')
                 os.replace(link, OUTPUT)
         verify()
+        audio_privacy()
     print('iOS core fingerprint verified (device + simulator)')
 
 if __name__ == '__main__':

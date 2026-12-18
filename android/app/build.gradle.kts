@@ -84,3 +84,10 @@ listOf("arm64-v8a", "x86_64").forEach { abi ->
     tasks.matching { it.name.endsWith("JniLibFolders") }.configureEach { mustRunAfter(rustCore) }
     tasks.matching { it.name.startsWith("buildCMake") && it.name.contains("[$abi]") }.configureEach { dependsOn(rustCore) }
 }
+
+val legalAssets = tasks.register<Sync>("prepareLegalAssets") {
+    from("../../assets/legal") { include("**/*.md"); into("legal") }
+    into(layout.buildDirectory.dir("generated/legalAssets"))
+}
+android.sourceSets.getByName("main").assets.srcDir("build/generated/legalAssets")
+tasks.named("preBuild") { dependsOn(legalAssets) }

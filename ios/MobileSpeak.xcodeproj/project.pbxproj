@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B12345678901234567890122 /* legal in Resources */ = {isa = PBXBuildFile; fileRef = F12345678901234567890122 /* legal */; };
+		B12345678901234567890121 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F12345678901234567890121 /* PrivacyInfo.xcprivacy */; };
+		B12345678901234567890120 /* Legal.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12345678901234567890120 /* Legal.swift */; };
         A20000000000000000000002 /* bridge.json in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003; };
 		A10000000000000000000001 /* ChannelFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* ChannelFiles.swift */; };
 		111111111111111111111111 /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 211111111111111111111111 /* Localization.swift */; };
@@ -53,6 +56,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F12345678901234567890122 /* legal */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "../../assets/legal"; sourceTree = "<group>"; };
+		F12345678901234567890121 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = "PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
+		F12345678901234567890120 /* Legal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Legal.swift"; sourceTree = "<group>"; };
         A20000000000000000000003 /* bridge.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../native/tests/contracts/bridge.json"; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000002 /* ChannelFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelFiles.swift; sourceTree = "<group>"; };
 		1C1AAF64A80E5FFD5457D916 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -150,6 +156,9 @@
 				A10000000000000000000002 /* ChannelFiles.swift */,
 				211111111111111111111111 /* Localization.swift */,
 				A7D2572E637A1C51E30A4519 /* MobileSpeakApp.swift */,
+				F12345678901234567890122 /* legal */,
+				F12345678901234567890121 /* PrivacyInfo.xcprivacy */,
+				F12345678901234567890120 /* Legal.swift */,
 				8BD3729E0DF38C8A25D988B4 /* PhoneAudio.swift */,
 				211111111111111111111112 /* Localizable.xcstrings */,
 				211111111111111111111113 /* InfoPlist.xcstrings */,
@@ -271,6 +280,8 @@
 			files = (
 				A1B12660C3DA874D9ECF159A /* Assets.xcassets in Resources */,
 				111111111111111111111112 /* Localizable.xcstrings in Resources */,
+				B12345678901234567890122 /* legal in Resources */,
+				B12345678901234567890121 /* PrivacyInfo.xcprivacy in Resources */,
 				111111111111111111111113 /* InfoPlist.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -309,6 +320,7 @@
 				A10000000000000000000001 /* ChannelFiles.swift in Sources */,
 				111111111111111111111111 /* Localization.swift in Sources */,
 				165C073EA77147B1676EE3C0 /* MobileSpeakApp.swift in Sources */,
+				B12345678901234567890120 /* Legal.swift in Sources */,
 				F466C91B6C090487C9883AA8 /* PhoneAudio.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

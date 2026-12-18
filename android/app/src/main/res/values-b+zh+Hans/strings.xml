@@ -399,4 +399,8 @@
     <string name="blocked_empty">暂无已屏蔽成员</string>
     <string name="report_duplicate">服务器已有相同举报。</string>
     <string name="blocked_user">已屏蔽的用户</string>
+    <string name="legal_privacy">隐私政策</string>
+    <string name="legal_terms">用户协议</string>
+    <string name="legal_link_error">无法打开链接，请长按复制。</string>
+    <string name="legal_load_error">无法加载文档。</string>
 </resources>

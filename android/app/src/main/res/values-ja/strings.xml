@@ -399,4 +399,8 @@
     <string name="blocked_empty">ブロック中のメンバーはいません</string>
     <string name="report_duplicate">この通報はすでに登録されています。</string>
     <string name="blocked_user">ブロック中のユーザー</string>
+    <string name="legal_privacy">プライバシーポリシー</string>
+    <string name="legal_terms">利用規約</string>
+    <string name="legal_link_error">リンクを開けません。長押ししてコピーしてください。</string>
+    <string name="legal_load_error">文書を読み込めませんでした。</string>
 </resources>

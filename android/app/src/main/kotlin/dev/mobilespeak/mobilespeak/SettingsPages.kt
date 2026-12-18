@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,12 +28,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-internal fun SettingsEntry(title: String, value: String? = null, onClickLabel: String = title, pressFeedback: Indication? = RowPressFeedback, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+internal fun SettingsEntry(title: String, value: String? = null, onClickLabel: String = title, pressFeedback: Indication? = RowPressFeedback, grouped: Boolean = false, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().then(if (grouped) Modifier else Modifier.clip(RoundedCornerShape(14.dp)))
         .clickable(interactionSource = null, indication = pressFeedback, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
         .background(Palette.card)
         .semantics { if (value != null) stateDescription = value }
-        .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        .heightIn(min = if (grouped) 64.dp else 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(title, Modifier.weight(1f), fontSize = 17.sp, lineHeight = 22.sp)
         if (value != null) Text(value, Modifier.weight(1f), color = Palette.muted, fontSize = 17.sp, lineHeight = 22.sp, textAlign = TextAlign.End)
@@ -41,25 +42,36 @@ internal fun SettingsEntry(title: String, value: String? = null, onClickLabel: S
 }
 
 @Composable
+internal fun SettingsHeader(title: String, onBack: () -> Unit) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
+        IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart).size(44.dp)) {
+            Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = Palette.text)
+        }
+        Text(title, Modifier.align(Alignment.Center).padding(horizontal = 52.dp, vertical = 16.dp), textAlign = TextAlign.Center,
+            fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val updates by AppUpdates.state.collectAsStateWithLifecycle()
     var installConfirmation by remember { mutableStateOf(false) }
-    DisposableEffect(installConfirmation) {
-        onModal(installConfirmation)
+    var reading by rememberSaveable { mutableStateOf<LegalDocument?>(null) }
+    DisposableEffect(installConfirmation, reading) {
+        onModal(installConfirmation || reading != null)
         onDispose { onModal(false) }
+    }
+    val scroll = rememberScrollState()
+    reading?.let {
+        LegalReader(it) { reading = null }
+        return
     }
     val title = stringResource(when (page) { "language" -> R.string.settings_language; "blocked" -> R.string.members_blocked; else -> R.string.settings_about })
     Column(Modifier.fillMaxSize().background(Palette.background)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).navigationBarsPadding()) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
-            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart).size(44.dp)) {
-                Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = Palette.text)
-            }
-            Text(title, Modifier.align(Alignment.Center).padding(horizontal = 52.dp, vertical = 16.dp), textAlign = TextAlign.Center,
-                fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        SettingsHeader(title, onBack)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             if (page == "blocked") {
                 val ui by ClientSession.state.collectAsStateWithLifecycle()
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -100,6 +112,12 @@ internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Bool
                     }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.about_project))
                     Text("https://github.com/langstaffe/MobileSpeak", color = Palette.accent, fontSize = 15.sp, lineHeight = 20.sp)
+                }
+                Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
+                    LegalDocument.entries.forEach { document ->
+                        if (document == LegalDocument.Terms) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
+                        SettingsEntry(stringResource(document.title), grouped = true) { reading = document }
+                    }
                 }
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card).heightIn(min = 56.dp).padding(16.dp)) {
                     if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) {

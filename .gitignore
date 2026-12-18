@@ -124,6 +124,7 @@ credentials/
 
 # Development and validation documents stay local
 *.md
+!/assets/legal/*/*.md
 *.markdown
 *.rst
 *.adoc

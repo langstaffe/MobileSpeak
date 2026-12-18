@@ -402,4 +402,8 @@
     <string name="blocked_empty">Brak zablokowanych członków</string>
     <string name="report_duplicate">Serwer ma już takie zgłoszenie.</string>
     <string name="blocked_user">Zablokowany użytkownik</string>
+    <string name="legal_privacy">Polityka prywatności</string>
+    <string name="legal_terms">Warunki korzystania</string>
+    <string name="legal_link_error">Nie można otworzyć linku. Naciśnij i przytrzymaj, aby go skopiować.</string>
+    <string name="legal_load_error">Nie udało się wczytać dokumentu.</string>
 </resources>

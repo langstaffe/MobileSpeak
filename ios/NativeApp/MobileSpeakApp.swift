@@ -3691,6 +3691,14 @@ struct SettingsDetailPage: View {
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
                             .accessibilityHint(L10n.string("about_browser"))
                     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    VStack(spacing: 0) {
+                        ForEach(LegalDocument.allCases, id: \.self) { document in
+                            if document == .terms { Divider().padding(.leading, 16) }
+                            NavigationLink(destination: LegalReader(document: document)) {
+                                SettingsEntry(title: document.title)
+                            }.buttonStyle(.plain)
+                        }
+                    }.background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
                     Group {
                         if sizeCategory.isAccessibilityCategory {
                             VStack(alignment: .leading, spacing: 8) {
