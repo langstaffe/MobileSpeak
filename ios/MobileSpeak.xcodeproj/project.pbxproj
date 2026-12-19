@@ -421,7 +421,7 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = NativeApp/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = MobileSpeak;
+				INFOPLIST_KEY_CFBundleDisplayName = "MobileSpeak Dev";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the local TeamSpeak server you choose.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Send your voice to members of a TeamSpeak channel when you turn on the microphone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -438,7 +438,7 @@
 					"-lc++",
 					"-lresolv",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.mobilespeak.mobilespeak;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mobilespeak.app.debug;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -557,7 +557,7 @@
 					"-lc++",
 					"-lresolv",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.mobilespeak.mobilespeak;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mobilespeak.app;
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
