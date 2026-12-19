@@ -303,7 +303,13 @@ pub struct CacheResult {
 }
 // Only the two app-owned file directories are visited. A symlink is never
 // followed, even when it replaces one of those directories.
-fn visit_cache(path: &Path, clear: bool, bytes: &mut u64, items: &mut u64) -> std::io::Result<()> {
+fn visit_cache(
+    path: &Path,
+    clear: bool,
+    keep_directory: bool,
+    bytes: &mut u64,
+    items: &mut u64,
+) -> std::io::Result<()> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -311,9 +317,9 @@ fn visit_cache(path: &Path, clear: bool, bytes: &mut u64, items: &mut u64) -> st
     };
     if metadata.is_dir() {
         for entry in std::fs::read_dir(path)? {
-            visit_cache(&entry?.path(), clear, bytes, items)?;
+            visit_cache(&entry?.path(), clear, false, bytes, items)?;
         }
-        if clear {
+        if clear && !keep_directory {
             std::fs::remove_dir(path)?;
         }
     } else {
@@ -332,7 +338,15 @@ fn cache_files(root: &Path, clear: bool) -> CacheResult {
     let mut items = 0;
     let mut error = None;
     for name in ["channel-files", "file-uploads"] {
-        if let Err(failure) = visit_cache(&root.join(name), clear, &mut removed, &mut items) {
+        // iOS marks the two top-level directories as excluded from device backup.
+        let keep_directory = cfg!(target_os = "ios");
+        if let Err(failure) = visit_cache(
+            &root.join(name),
+            clear,
+            keep_directory,
+            &mut removed,
+            &mut items,
+        ) {
             error.get_or_insert_with(|| failure.to_string());
         }
     }
@@ -1706,6 +1720,9 @@ mod tests {
         }
         #[cfg(unix)]
         {
+            if cfg!(target_os = "ios") {
+                std::fs::remove_dir(root.join("channel-files")).unwrap();
+            }
             std::os::unix::fs::symlink(&outside, root.join("channel-files")).unwrap();
             assert!(cache_files(&root, true).error.is_none());
             assert_eq!(std::fs::read(outside.join("export.mp3")).unwrap(), b"keep");
@@ -1737,7 +1754,7 @@ mod tests {
         assert_eq!(result.items, 1);
         assert_eq!(result.removed, 5);
         assert_eq!(std::fs::read(downloads.join("keep.txt")).unwrap(), b"keep");
-        assert!(!root.join("file-uploads").exists());
+        assert_eq!(root.join("file-uploads").exists(), cfg!(target_os = "ios"));
         assert!(cache_files(&root, true).error.is_none());
         std::fs::remove_dir_all(root).unwrap();
     }

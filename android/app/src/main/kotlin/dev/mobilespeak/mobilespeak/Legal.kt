@@ -1,5 +1,13 @@
 package dev.mobilespeak.mobilespeak
 
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -30,7 +38,8 @@ import androidx.core.net.toUri
 
 internal enum class LegalDocument(val title: Int, val file: String, private val heading: String) {
     Privacy(R.string.legal_privacy, "privacy-policy", "# Privacy Policy"),
-    Terms(R.string.legal_terms, "terms-of-use", "# Terms of Use");
+    Terms(R.string.legal_terms, "terms-of-use", "# Terms of Use"),
+    Licenses(R.string.legal_licenses, "licenses", "");
 
     fun load(context: Context): List<String>? {
         val lines = try {
@@ -61,13 +70,18 @@ private val linkStyles = TextLinkStyles(
 
 @Composable
 internal fun LegalReader(document: LegalDocument, onBack: () -> Unit) {
+    if (document == LegalDocument.Licenses) {
+        LicenseReader(onBack)
+        return
+    }
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     var attempt by remember { mutableIntStateOf(0) }
     var failedLink by remember(document) { mutableStateOf<String?>(null) }
-    val lines = remember(document, attempt) { document.load(context) }
+
     Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
         SettingsHeader(stringResource(document.title), onBack)
+        val lines = remember(document, attempt) { document.load(context) }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
             if (lines == null) {
                 Text(stringResource(R.string.legal_load_error))
@@ -113,4 +127,109 @@ private fun RetryButton(action: () -> Unit) {
         .background(Palette.accent)
         .heightIn(min = 48.dp).padding(8.dp).wrapContentHeight(), textAlign = TextAlign.Center,
         lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+}
+
+private data class Component(val name: String, val sections: List<List<String>>)
+
+private data class LicenseCatalog(
+    val primary: List<Component>,
+    val others: List<Component>,
+    val notices: Component,
+)
+
+private fun readLicenses(json: JSONObject): LicenseCatalog {
+    val texts = json.getJSONArray("texts").mapEntries { index ->
+        val parts = getJSONArray(index)
+        List(parts.length()) { parts.getString(it) }
+    }
+    fun component(row: JSONObject): Component {
+        val sections = row.getJSONArray("sections").mapEntries { i ->
+            val section = getJSONObject(i)
+            texts.getOrNull(section.getInt("id"))
+                ?: throw org.json.JSONException("Invalid license reference")
+        }
+        return Component(row.getString("name"), sections)
+    }
+    fun components(key: String) = json.getJSONArray(key).mapEntries { component(getJSONObject(it)) }
+    return LicenseCatalog(components("primary"), components("others"), component(json.getJSONObject("notices")))
+}
+
+private fun <T> JSONArray.mapEntries(read: JSONArray.(Int) -> T) = List(length()) { read(it) }
+
+@Composable
+private fun LicenseReader(onBack: () -> Unit) {
+    val assets = LocalContext.current.assets
+    var attempt by remember { mutableIntStateOf(0) }
+    val catalog by produceState<LicenseCatalog?>(null, attempt) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            try {
+                readLicenses(JSONObject(assets.open("licenses.json").bufferedReader().use { it.readText() }))
+            } catch (_: java.io.IOException) {
+                LicenseCatalog(emptyList(), emptyList(), Component("", emptyList()))
+            } catch (_: org.json.JSONException) {
+                LicenseCatalog(emptyList(), emptyList(), Component("", emptyList()))
+            }
+        }
+    }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val mainScroll = rememberLazyListState()
+    val otherScroll = rememberLazyListState()
+    var showingOthers by rememberSaveable { mutableStateOf(false) }
+    val rows = if (showingOthers) catalog?.others else catalog?.primary
+    val title = stringResource(if (showingOthers) R.string.legal_other_components else R.string.legal_licenses)
+    val notices = catalog?.notices
+    val noticesTitle = stringResource(R.string.legal_third_party_notices)
+    val detail = if (selected == notices?.name) notices else rows?.firstOrNull { it.name == selected }
+    val back = {
+        when {
+            selected != null -> selected = null
+            showingOthers -> showingOthers = false
+            else -> onBack()
+        }
+    }
+    BackHandler(onBack = back)
+    Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
+        SettingsHeader(if (selected != null && selected == notices?.name) noticesTitle else selected ?: title, back)
+        when {
+            rows == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+            rows.isEmpty() -> Column(Modifier.padding(20.dp)) {
+                Text(stringResource(R.string.legal_load_error))
+                RetryButton { attempt++ }
+            }
+            detail != null -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                detail.sections.forEachIndexed { index, notice ->
+                    if (index > 0) item { HorizontalDivider(color = Palette.border) }
+                    itemsIndexed(notice) { _, part ->
+                        SelectionContainer { Text(part, lineHeight = 25.sp) }
+                    }
+                }
+            }
+            else -> LazyColumn(Modifier.padding(horizontal = 20.dp), state = if (showingOthers) otherScroll else mainScroll,
+                contentPadding = PaddingValues(vertical = 20.dp)) {
+                val entries = if (showingOthers) rows else buildList<Component?> {
+                    addAll(rows)
+                    if (!catalog?.others.isNullOrEmpty()) add(null)
+                    if (notices != null) add(notices)
+                }
+                itemsIndexed(entries) { index, row ->
+                    val top = if (index == 0) 14.dp else 0.dp
+                    val bottom = if (index == entries.lastIndex) 14.dp else 0.dp
+                    Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(Palette.card)) {
+                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
+                        if (row == null) {
+                            SettingsEntry(stringResource(R.string.legal_other_components), grouped = true) {
+                                showingOthers = true
+                            }
+                        } else {
+                            SettingsEntry(if (row === notices) noticesTitle else row.name, grouped = true) {
+                                selected = row.name
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

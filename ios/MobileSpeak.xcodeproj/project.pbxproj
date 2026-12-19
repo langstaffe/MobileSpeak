@@ -188,6 +188,7 @@
 				27CAD4737276FFAAE33AA99C /* Sources */,
 				F7D3E293066E90BE40B40D5B /* Frameworks */,
 				D874450ECF958A72230D08B8 /* Resources */,
+				BA052EFFC5BF4F0682213F42 /* Package Licenses */,
 				A00000000000000000000005 /* Embed Audio Runtimes */,
 			);
 			buildRules = (
@@ -289,6 +290,18 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+        BA052EFFC5BF4F0682213F42 /* Package Licenses */ = {
+            isa = PBXShellScriptBuildPhase;
+            alwaysOutOfDate = 1;
+            buildActionMask = 2147483647;
+            files = ();
+            inputPaths = ("$(SRCROOT)/../tool/package_licenses.py", "$(SRCROOT)/../LICENSE", "$(SRCROOT)/../THIRD_PARTY_NOTICES.md", "$(SRCROOT)/../licenses", "$(SRCROOT)/../native/Cargo.lock", );
+            outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/licenses.json", );
+            name = "Package Licenses";
+            runOnlyForDeploymentPostprocessing = 0;
+            shellPath = /bin/sh;
+            shellScript = "python3 \"$SRCROOT/../tool/package_licenses.py\" aarch64-apple-ios \"$SCRIPT_OUTPUT_FILE_0\"";
+        };
         A20000000000000000000001 /* Verify Rust Core */ = {
             isa = PBXShellScriptBuildPhase;
             alwaysOutOfDate = 1;
@@ -417,7 +430,7 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = NativeApp/MobileSpeak.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = NativeApp/Info.plist;
@@ -536,7 +549,7 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = NativeApp/MobileSpeak.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = NativeApp/Info.plist;

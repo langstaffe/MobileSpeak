@@ -402,6 +402,9 @@
     <string name="blocked_empty">Нет заблокированных участников</string>
     <string name="report_duplicate">На сервере уже есть такая жалоба.</string>
     <string name="blocked_user">Заблокированный пользователь</string>
+    <string name="legal_third_party_notices">Уведомления третьих сторон</string>
+    <string name="legal_other_components">Другие компоненты</string>
+    <string name="legal_licenses">Лицензии открытого ПО</string>
     <string name="legal_privacy">Политика конфиденциальности</string>
     <string name="legal_terms">Условия использования</string>
     <string name="legal_link_error">Не удалось открыть ссылку. Нажмите и удерживайте её, чтобы скопировать.</string>

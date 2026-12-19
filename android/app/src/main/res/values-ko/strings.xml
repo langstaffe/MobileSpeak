@@ -399,6 +399,9 @@
     <string name="blocked_empty">차단한 멤버가 없습니다</string>
     <string name="report_duplicate">서버에 이미 같은 신고가 있습니다.</string>
     <string name="blocked_user">차단한 사용자</string>
+    <string name="legal_third_party_notices">서드 파티 고지</string>
+    <string name="legal_other_components">기타 구성 요소</string>
+    <string name="legal_licenses">오픈소스 라이선스</string>
     <string name="legal_privacy">개인정보 처리방침</string>
     <string name="legal_terms">이용약관</string>
     <string name="legal_link_error">링크를 열 수 없습니다. 길게 눌러 복사하세요.</string>

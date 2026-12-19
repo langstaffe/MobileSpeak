@@ -634,6 +634,27 @@ private func coreChanged(_ context: Int) {
         }
         return result
     }
+    // Keep user data under Application Support eligible for normal device backups.
+    // Mark only regenerable directories, including caches left by earlier versions.
+    private static func prepareCaches(in root: URL) {
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        for name in ["media", "audio-models-v1", "channel-files", "file-uploads"] {
+            var directory = root.appendingPathComponent(name, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard values.isDirectory == true, values.isSymbolicLink != true else {
+                    throw CocoaError(.fileWriteInvalidFileName)
+                }
+                try directory.setResourceValues(flags)
+            } catch {
+                // A cache failure must not disable chat or prevent configuring the core.
+                Logger().error("Failed to exclude cache directory \(name, privacy: .public) from backup: \(error)")
+            }
+        }
+    }
+
     private init() {
         handle = ts_create()!
         if let data = UserDefaults.standard.data(forKey: "mobilespeak.server.bookmarks") {
@@ -658,6 +679,7 @@ private func coreChanged(_ context: Int) {
             let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("MobileSpeak", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            Self.prepareCaches(in: root)
             avatarRoot = root
             let upload = root.appendingPathComponent("default-avatar-upload.jpg")
             let preview = root.appendingPathComponent("default-avatar-preview.jpg")
@@ -814,7 +836,13 @@ private func coreChanged(_ context: Int) {
                     if request == fileCacheRequest {
                         fileCachePending = false
                         let clearing = request == fileCacheClearRequest
-                        if clearing { fileCacheClearing = false; fileCacheClearRequest = nil }
+                        if clearing {
+                            // A malformed cache root (file or symlink) is removed during cleanup.
+                            // Recreate it with the backup exclusion before accepting new transfers.
+                            if let root = avatarRoot { Self.prepareCaches(in: root) }
+                            fileCacheClearing = false
+                            fileCacheClearRequest = nil
+                        }
                         if let error = event["error"] as? String {
                             fileCacheMessage = localized(.fileCacheError(clearing ? "files_cache_clear_failed" : "files_cache_read_failed", error), for: .fileCache)
                         } else if clearing {

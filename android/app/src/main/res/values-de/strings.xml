@@ -400,6 +400,9 @@
     <string name="blocked_empty">Keine blockierten Mitglieder</string>
     <string name="report_duplicate">Diese Meldung liegt dem Server bereits vor.</string>
     <string name="blocked_user">Blockierter Benutzer</string>
+    <string name="legal_third_party_notices">Hinweise zu Drittanbietern</string>
+    <string name="legal_other_components">Weitere Komponenten</string>
+    <string name="legal_licenses">Open-Source-Lizenzen</string>
     <string name="legal_privacy">Datenschutzerklärung</string>
     <string name="legal_terms">Nutzungsbedingungen</string>
     <string name="legal_link_error">Link konnte nicht geöffnet werden. Zum Kopieren gedrückt halten.</string>

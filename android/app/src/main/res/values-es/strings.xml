@@ -401,6 +401,9 @@
     <string name="blocked_empty">No hay miembros bloqueados</string>
     <string name="report_duplicate">El servidor ya tiene esta denuncia.</string>
     <string name="blocked_user">Usuario bloqueado</string>
+    <string name="legal_third_party_notices">Avisos de terceros</string>
+    <string name="legal_other_components">Otros componentes</string>
+    <string name="legal_licenses">Licencias de código abierto</string>
     <string name="legal_privacy">Política de privacidad</string>
     <string name="legal_terms">Condiciones de uso</string>
     <string name="legal_link_error">No se pudo abrir el enlace. Mantén pulsado para copiarlo.</string>

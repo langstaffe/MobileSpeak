@@ -115,7 +115,7 @@ internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Bool
                 }
                 Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
                     LegalDocument.entries.forEach { document ->
-                        if (document == LegalDocument.Terms) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
+                        if (document != LegalDocument.Privacy) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
                         SettingsEntry(stringResource(document.title), grouped = true) { reading = document }
                     }
                 }

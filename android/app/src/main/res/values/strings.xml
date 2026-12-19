@@ -400,6 +400,9 @@
     <string name="blocked_empty">No blocked members</string>
     <string name="report_duplicate">The server already has this report.</string>
     <string name="blocked_user">Blocked User</string>
+    <string name="legal_third_party_notices">Third-Party Notices</string>
+    <string name="legal_other_components">Other Components</string>
+    <string name="legal_licenses">Open Source Licenses</string>
     <string name="legal_privacy">Privacy Policy</string>
     <string name="legal_terms">Terms of Use</string>
     <string name="legal_link_error">Could not open the link. Press and hold to copy it.</string>

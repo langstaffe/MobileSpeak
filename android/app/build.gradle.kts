@@ -1,3 +1,5 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import java.util.Properties
 
 plugins {
@@ -19,7 +21,7 @@ android {
         applicationId = "dev.mobilespeak.mobilespeak"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
+        versionCode = 13
         versionName = mobileVersion
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
@@ -91,3 +93,45 @@ val legalAssets = tasks.register<Sync>("prepareLegalAssets") {
 }
 android.sourceSets.getByName("main").assets.srcDir("build/generated/legalAssets")
 tasks.named("preBuild") { dependsOn(legalAssets) }
+
+// The debug APK also ships the emulator ABI, which has additional dependencies.
+listOf("debug", "release").forEach { variant ->
+    val suffix = variant.replaceFirstChar { it.uppercaseChar() }
+    val directory = "generated/licenseAssets/$variant"
+    val licenseAssets = tasks.register<Exec>("package${suffix}Licenses") {
+        val runtime = configurations.getByName("${variant}RuntimeClasspath").incoming
+        val libraries = runtime.artifacts.resolvedArtifacts.zip(runtime.resolutionResult.rootComponent) { artifacts, root ->
+            val direct = root.dependencies.filterIsInstance<ResolvedDependencyResult>()
+                .filterNot { it.isConstraint }.map { it.selected.id }.toSet()
+            artifacts.mapNotNull { artifact ->
+                val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier
+                    ?: return@mapNotNull null
+                // Multiplatform dependencies may resolve through an Android-specific module.
+                val firstLevel = id in direct || direct.filterIsInstance<ModuleComponentIdentifier>()
+                    .any { it.group == id.group && it.module + "-android" == id.module }
+                val depth = if (firstLevel) "direct" else "indirect"
+                "$depth:${id.group}:${id.module}:${id.version}"
+            }.distinct().sorted().joinToString("\n")
+        }
+        dependsOn("rustCore_arm64_v8a")
+        val targets = mutableListOf("aarch64-linux-android")
+        if (variant == "debug") {
+            dependsOn("rustCore_x86_64")
+            targets.add("x86_64-linux-android")
+        }
+        val output = layout.buildDirectory.file("$directory/licenses.json")
+        inputs.files("../../tool/package_licenses.py", "../../tool/android-apache-2.0.txt", "../../LICENSE", "../../THIRD_PARTY_NOTICES.md",
+            "../../licenses", "../../native/Cargo.lock", "../../native/Cargo.toml",
+            fileTree("../../native/patched") { include("**/Cargo.toml", "**/LICENSE*", "**/NOTICE*") })
+        val revision = requireNotNull(android.ndkVersion)
+        inputs.property("ndkVersion", revision)
+        environment("MOBILESPEAK_NDK_VERSION", revision)
+        inputs.property("targets", targets)
+        inputs.property("libraries", libraries)
+        doFirst { environment("MOBILESPEAK_ANDROID_LIBRARIES", libraries.get()) }
+        outputs.file(output)
+        commandLine(listOf("python3", "../../tool/package_licenses.py") + targets + output.get().asFile)
+    }
+    android.sourceSets.getByName(variant).assets.srcDir("build/$directory")
+    tasks.matching { it.name == "pre${suffix}Build" }.configureEach { dependsOn(licenseAssets) }
+}

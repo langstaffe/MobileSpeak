@@ -3693,7 +3693,7 @@ struct SettingsDetailPage: View {
                     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
                     VStack(spacing: 0) {
                         ForEach(LegalDocument.allCases, id: \.self) { document in
-                            if document == .terms { Divider().padding(.leading, 16) }
+                            if document != .privacy { Divider().padding(.leading, 16) }
                             NavigationLink(destination: LegalReader(document: document)) {
                                 SettingsEntry(title: document.title)
                             }.buttonStyle(.plain)

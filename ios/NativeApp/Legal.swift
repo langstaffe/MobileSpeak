@@ -3,8 +3,15 @@ import SwiftUI
 enum LegalDocument: String, CaseIterable {
     case privacy = "privacy-policy"
     case terms = "terms-of-use"
+    case licenses
 
-    var title: String { L10n.string(self == .privacy ? "legal_privacy" : "legal_terms") }
+    var title: String {
+        switch self {
+        case .privacy: return L10n.string("legal_privacy")
+        case .terms: return L10n.string("legal_terms")
+        case .licenses: return L10n.string("legal_licenses")
+        }
+    }
 
     func load() -> [String]? {
         guard let url = Bundle.main.url(forResource: rawValue, withExtension: "md", subdirectory: "legal/en"),
@@ -27,12 +34,18 @@ enum LegalDocument: String, CaseIterable {
 
 struct LegalReader: View {
     let document: LegalDocument
+    @State private var catalog: LicenseCatalog?
     @State private var lines: [String]?
     @Environment(\.openURL) private var openURL
     @State private var failedLink: URL?
     @State private var failed = false
 
     private func reload() {
+        if document == .licenses {
+            catalog = LicenseCatalog.load()
+            failed = catalog == nil
+            return
+        }
         lines = document.load()
         failed = lines == nil
     }
@@ -40,7 +53,9 @@ struct LegalReader: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if let lines {
+                if let catalog {
+                    LicenseRows(catalog: catalog)
+                } else if let lines {
                     ForEach(lines.indices, id: \.self) { index in
                         let line = lines[index]
                         if line.hasPrefix("## ") {
@@ -92,5 +107,104 @@ struct LegalReader: View {
                 .padding(8).frame(maxWidth: .infinity, minHeight: 48)
                 .background(Palette.accent).cornerRadius(12)
         }.buttonStyle(.plain)
+    }
+}
+
+private struct LicenseCatalog: Decodable {
+    struct Component: Decodable {
+        let name: String
+        let sections: [Notice]
+    }
+    struct Notice: Decodable {
+        let id: Int
+    }
+    let primary: [Component]
+    let others: [Component]
+    let notices: Component
+    let texts: [[String]]
+
+    static func load() -> Self? {
+        guard let url = Bundle.main.url(forResource: "licenses", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let catalog = try? JSONDecoder().decode(Self.self, from: data),
+              !catalog.primary.isEmpty,
+              (catalog.primary + catalog.others + [catalog.notices]).allSatisfy({ row in
+                  !row.sections.isEmpty && row.sections.allSatisfy { catalog.texts.indices.contains($0.id) }
+              }) else { return nil }
+        return catalog
+    }
+}
+
+private struct LicenseRows: View {
+    let catalog: LicenseCatalog
+
+    var showingOthers = false
+
+    var body: some View {
+        let rows = showingOthers ? catalog.others : catalog.primary
+        LazyVStack(spacing: 0) {
+            ForEach(rows, id: \.name) { row in
+                if row.name != rows.first?.name { Divider().padding(.leading, 16) }
+                NavigationLink {
+                    LicenseDetail(row: row, catalog: catalog)
+                } label: {
+                    SettingsEntry(title: row.name)
+                }.buttonStyle(.plain)
+            }
+            if !showingOthers && !catalog.others.isEmpty {
+                Divider().padding(.leading, 16)
+                NavigationLink {
+                    ScrollView {
+                        LicenseRows(catalog: catalog, showingOthers: true).padding(20)
+                    }.background(Palette.background.ignoresSafeArea()).foregroundStyle(Palette.text)
+                        .navigationTitle(L10n.string("legal_other_components"))
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    SettingsEntry(title: L10n.string("legal_other_components"))
+                }.buttonStyle(.plain)
+            }
+            if !showingOthers {
+                let title = L10n.string("legal_third_party_notices")
+                Divider().padding(.leading, 16)
+                NavigationLink {
+                    LicenseDetail(row: catalog.notices, catalog: catalog, title: title)
+                } label: {
+                    SettingsEntry(title: title)
+                }.buttonStyle(.plain)
+            }
+        }.background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct LicenseDetail: View {
+    let row: LicenseCatalog.Component
+    let catalog: LicenseCatalog
+
+    var title: String?
+
+    private enum Block {
+        case divider
+        case paragraph(String)
+    }
+
+    var body: some View {
+        // Give each paragraph one stable lazy row, even across long notices.
+        let blocks = row.sections.enumerated().flatMap { index, notice -> [Block] in
+            var result: [Block] = index == 0 ? [] : [.divider]
+            result.append(contentsOf: catalog.texts[notice.id].map(Block.paragraph))
+            return result
+        }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(blocks.indices, id: \.self) { index in
+                    switch blocks[index] {
+                    case .divider: Divider()
+                    case .paragraph(let text):
+                        Text(verbatim: text).lineSpacing(3)
+                    }
+                }
+            }.padding(20).textSelection(.enabled)
+        }.background(Palette.background.ignoresSafeArea()).foregroundStyle(Palette.text)
+            .navigationTitle(title ?? row.name).navigationBarTitleDisplayMode(.inline)
     }
 }

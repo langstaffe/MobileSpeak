@@ -399,6 +399,9 @@
     <string name="blocked_empty">尚無已封鎖成員</string>
     <string name="report_duplicate">伺服器已有相同檢舉。</string>
     <string name="blocked_user">已封鎖的使用者</string>
+    <string name="legal_third_party_notices">第三方聲明</string>
+    <string name="legal_other_components">其他元件</string>
+    <string name="legal_licenses">開放原始碼授權條款</string>
     <string name="legal_privacy">隱私權政策</string>
     <string name="legal_terms">使用者條款</string>
     <string name="legal_link_error">無法開啟連結，請長按複製。</string>
