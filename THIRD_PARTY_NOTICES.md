@@ -14,6 +14,10 @@
 - libopus, bundled through audiopus_sys: BSD-3-Clause; license text is in `licenses/`.
 - nnnoiseless 0.5.2, a Rust port of RNNoise: BSD-3-Clause; license text is in
   `licenses/nnnoiseless-BSD.txt`.
+- Google Material Symbols Rounded (Android only), Apache-2.0:
+  https://github.com/google/material-design-icons. The default 24px SVGs from
+  https://fonts.google.com/icons are converted to Android vector drawables
+  (msr_*.xml). License text is in licenses/oboe-Apache-2.0.txt.
 - AndroidX, Jetpack Compose and Kotlin components use their respective upstream
   licenses. Versions are pinned by the Android Gradle build.
 - Other Rust dependencies are pinned in `native/Cargo.lock` and retain their

@@ -50,7 +50,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
@@ -90,7 +89,6 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -598,7 +596,7 @@ private fun HomeErrorBanner(message: String, onClose: () -> Unit) {
         PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
             if (material) {
                 IconButton(onClick = onClose, interactionSource = source, modifier = feedback.size(48.dp)) {
-                    Icon(UiIcons.Plus, stringResource(R.string.action_close), Modifier.size(24.dp).rotate(45f),
+                    Icon(UiIcons.Close, stringResource(R.string.action_close), Modifier.size(24.dp),
                         tint = palette.onErrorBackground)
                 }
             } else {
@@ -1874,7 +1872,12 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                     if (draft != null && ClientSession.sendChatDraft(draft)) input = ""
                 }, modifier = Modifier.size(sendSize)
                     .then(if (material && valid) Modifier.background(palette.fill, CircleShape) else Modifier).then(feedback)) {
-                    Icon(UiIcons.Send, stringResource(R.string.action_send), Modifier.size(22.dp), tint = if (valid) { if (material) palette.onFill else palette.text } else palette.muted)
+                    // The right-pointing Rounded glyph carries more visual weight on its left.
+                    Icon(
+                        UiIcons.Send, stringResource(R.string.action_send),
+                        Modifier.size(22.dp).then(if (material) Modifier.absoluteOffset(x = 1.5.dp) else Modifier),
+                        tint = if (valid) { if (material) palette.onFill else palette.text } else palette.muted,
+                    )
                 }
             }
         }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -102,7 +103,7 @@ private fun ThemeCard(theme: AppTheme, store: AppearanceSettings, modifier: Modi
         .border(if (chosen) 2.dp else 1.dp, if (chosen) palette.selectionMark else palette.border, shape)
         .selectable(chosen, interactionSource = null, indication = RowPressFeedback, role = Role.RadioButton) { store.select(theme) }
         .padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ThemePreview(preview)
+        CompositionLocalProvider(LocalPalette provides preview) { ThemePreview(preview) }
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(theme.title), Modifier.weight(1f), fontSize = 15.sp, lineHeight = 19.sp,
                 minLines = if (twoLines) 2 else 1, fontWeight = FontWeight.SemiBold)

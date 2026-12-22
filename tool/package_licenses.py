@@ -147,6 +147,7 @@ def bundle(targets, output):
         # licenses). Reuse the standard Apache text already bundled for Oboe.
         reviewed = set((ROOT / "tool/android-apache-2.0.txt").read_text().splitlines())
         apache = (ROOT / "licenses/oboe-Apache-2.0.txt").read_text()
+        add("Google Material Symbols Rounded", apache)
         for entry in os.environ.get("MOBILESPEAK_ANDROID_LIBRARIES", "").splitlines():
             depth, coordinate = entry.split(":", 1)
             if coordinate == "com.google.oboe:oboe:1.9.3":

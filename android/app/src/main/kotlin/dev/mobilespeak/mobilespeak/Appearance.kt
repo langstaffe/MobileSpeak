@@ -157,7 +157,7 @@ internal class AppPalette(val dark: Boolean, val preset: Accent, private val sch
 
 // Standalone components and tests without a provider retain the original appearance.
 internal val Palette = AppPalette(true, Accent.Indigo)
-private val LocalPalette = compositionLocalOf { Palette }
+internal val LocalPalette = compositionLocalOf { Palette }
 internal val palette: AppPalette @Composable @ReadOnlyComposable get() = LocalPalette.current
 internal val LocalAppearance = staticCompositionLocalOf<AppearanceSettings?> { null }
 private val LocalResume = compositionLocalOf { 0 }
