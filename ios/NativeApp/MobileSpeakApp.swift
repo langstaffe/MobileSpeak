@@ -12,15 +12,72 @@ import UniformTypeIdentifiers
         var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
         if !enabled { attributes.insert(.disabled) }
         let color = tint ?? UIColor(destructive ? palette.disconnect : palette.accent)
-        let image = UIImage(named: "Icon-" + icon)?.withTintColor(enabled ? color : UIColor(palette.muted),
-                                                                  renderingMode: .alwaysOriginal)
+        let image = AppIcon.source(icon, palette: palette)?.withTintColor(
+            enabled ? color : UIColor(palette.muted), renderingMode: .alwaysOriginal)
         return UIAction(title: title, image: image, attributes: attributes) { _ in perform() }
     }
 }
 
-// PDF templates inherit the surrounding state color. Explicit sizes stay fixed;
-// otherwise follow the body text size, as the former unconfigured symbols did.
 struct AppIcon: View {
+    @Environment(\.appPalette) private var palette
+
+    // App asset keys that differ from their SF Symbol names.
+    static func symbol(_ name: String, palette: AppPalette) -> String? {
+        guard palette.glass else { return nil }
+        switch name {
+        case "off", "channel-chat", "afk", "drawer-handle", "server-events": return nil
+        case "channels": return "number"
+        case "members": return "person.2.fill"
+        case "settings": return "gearshape.fill"
+        case "send": return "arrow.up"
+        case "mic-on": return "mic.fill"
+        case "mic-off": return "mic.slash.fill"
+        case "speaker-on": return "speaker.wave.2.fill"
+        case "speaker-off": return "speaker.slash.fill"
+        case "avatar-placeholder": return "person.fill"
+        case "member-block": return "person.slash"
+        case "member-unblock":
+            if #available(iOS 27, *) { return "person.badge.checkmark" }
+            return "person.fill.checkmark"
+        case "member-report": return "exclamationmark.triangle"
+        case "more": return "ellipsis"
+        case "sort": return "arrow.up.arrow.down"
+        case "channel-reorder-handle": return "line.3.horizontal"
+        case "chevron-right": return "chevron.right"
+        case "chevrons-up-down": return "chevron.up.chevron.down"
+        case "error": return "exclamationmark.circle"
+        case "file": return "doc"
+        case "file-text": return "doc.text"
+        case "file-image": return "photo"
+        case "file-audio": return "music.note"
+        case "file-archive": return "doc.zipper"
+        case "upload": return "arrow.up.doc"
+        case "download": return "arrow.down.doc"
+        case "share": return "square.and.arrow.up"
+        case "refresh": return "arrow.clockwise"
+        case "info": return "info.circle"
+        default: return name
+        }
+    }
+
+    static func source(_ name: String, palette: AppPalette) -> UIImage? {
+        if let symbol = symbol(name, palette: palette) {
+            return UIImage(systemName: symbol)
+        }
+        return UIImage(named: "Icon-" + name)
+    }
+
+    static func moreButtonImage(size: CGFloat, palette: AppPalette) -> UIImage? {
+        guard let image = source("more", palette: palette) else { return nil }
+        if image.isSymbolImage {
+            return image.applyingSymbolConfiguration(.init(pointSize: size, weight: .semibold))
+        }
+        let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        return UIGraphicsImageRenderer(size: bounds.size).image { _ in
+            image.draw(in: bounds)
+        }.withRenderingMode(.alwaysTemplate)
+    }
+
     let name: String
     var size: CGFloat? = nil
     var originalTint: UIColor?
@@ -34,15 +91,26 @@ struct AppIcon: View {
     }
 
     private var image: Image {
-        if let originalTint, let source = UIImage(named: "Icon-" + name) {
+        if let originalTint, let source = Self.source(name, palette: palette) {
             return Image(uiImage: source.withTintColor(originalTint, renderingMode: .alwaysOriginal))
+        }
+        if let symbol = Self.symbol(name, palette: palette) {
+            return Image(systemName: symbol).renderingMode(.template)
         }
         return Image(decorative: "Icon-" + name).renderingMode(.template)
     }
 
     var body: some View {
-        image.resizable().scaledToFit()
-            .frame(width: size ?? bodySize, height: size ?? bodySize)
+        let side = size ?? bodySize
+        Group {
+            if palette.glass && name == "send" {
+                image.font(.system(size: 18, weight: .bold))
+            } else {
+                image.resizable().scaledToFit()
+            }
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
     }
 }
 
@@ -886,9 +954,7 @@ struct GroupIconImage: View {
                 LocalImage(path: path)
             } else if let label = icon.builtinLabel {
                 ZStack(alignment: .bottomTrailing) {
-                    Image("Icon-avatar-placeholder").renderingMode(.template)
-                        .resizable().scaledToFit().foregroundStyle(palette.muted)
-                        .frame(width: 17, height: 17)
+                    AppIcon(name: "avatar-placeholder", size: 17).foregroundStyle(palette.muted)
                     Text(label).font(.system(size: 9, weight: .black))
                         .foregroundStyle(palette.disconnect).offset(x: 1, y: 1)
                 }
@@ -2626,10 +2692,8 @@ struct ChannelManagementMenu: UIViewRepresentable {
 
         func update(_ button: UIButton, items: Items, iconSize: CGFloat, palette: AppPalette = Palette, onAction: @escaping (Action) -> Void) {
             self.onAction = onAction
-            if displayedIconSize != iconSize, let image = UIImage(named: "Icon-more") {
-                let size = CGSize(width: iconSize, height: iconSize)
-                let scaled = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-                button.setImage(scaled.withRenderingMode(.alwaysTemplate), for: .normal)
+            if displayedIconSize != iconSize || colors?.glass != palette.glass {
+                button.setImage(AppIcon.moreButtonImage(size: iconSize, palette: palette), for: .normal)
                 displayedIconSize = iconSize
             }
 
@@ -2696,6 +2760,7 @@ struct ChannelFormChoiceMenu: UIViewControllerRepresentable {
                 Spacer(minLength: 12)
                 Text(value).multilineTextAlignment(.trailing)
                 AppIcon(name: "chevrons-up-down", size: 14)
+                    .environment(\.appPalette, palette)
             }.foregroundStyle(palette.accent).frame(minHeight: 22)
         }
     }

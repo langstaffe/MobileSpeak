@@ -272,11 +272,6 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
-        if let image = UIImage(named: "Icon-more") {
-            let bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
-            let scaled = UIGraphicsImageRenderer(size: bounds.size).image { _ in image.draw(in: bounds) }
-            button.setImage(scaled.withRenderingMode(.alwaysTemplate), for: .normal)
-        }
         button.showsMenuAsPrimaryAction = true
         if #available(iOS 16.0, *) { button.preferredMenuElementOrder = .fixed }
         return button
@@ -297,6 +292,9 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
             displayed = menu
             // Download completion updates the cached path without changing the menu actions.
             guard previous?.hasSameActions(as: menu) != true || colors != palette else { return }
+            if colors?.glass != palette.glass {
+                button.setImage(AppIcon.moreButtonImage(size: 22, palette: palette), for: .normal)
+            }
             colors = palette
             menuGeneration += 1
             let generation = menuGeneration
