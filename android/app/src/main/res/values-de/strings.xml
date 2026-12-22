@@ -407,4 +407,23 @@
     <string name="legal_terms">Nutzungsbedingungen</string>
     <string name="legal_link_error">Link konnte nicht geöffnet werden. Zum Kopieren gedrückt halten.</string>
     <string name="legal_load_error">Das Dokument konnte nicht geladen werden.</string>
+    <string name="settings_appearance">Erscheinungsbild</string>
+    <string name="appearance_theme">Design</string>
+    <string name="appearance_default">Standard</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">Anzeigemodus</string>
+    <string name="appearance_system">Systemeinstellung</string>
+    <string name="appearance_light">Hell</string>
+    <string name="appearance_dark">Dunkel</string>
+    <string name="appearance_accent">Akzentfarbe</string>
+    <string name="appearance_dynamic">Dynamische Farben</string>
+    <string name="appearance_dynamic_info">Systemfarben passend zum Hintergrundbild verwenden. Zum Auswählen einer Akzentfarbe diese Option ausschalten.</string>
+    <string name="accent_indigo">Indigo</string>
+    <string name="accent_blue">Blau</string>
+    <string name="accent_purple">Violett</string>
+    <string name="accent_pink">Rosa</string>
+    <string name="accent_red">Rot</string>
+    <string name="accent_orange">Orange</string>
+    <string name="accent_green">Grün</string>
+    <string name="accent_cyan">Cyan</string>
 </resources>

@@ -408,4 +408,23 @@
     <string name="legal_terms">Termos de Uso</string>
     <string name="legal_link_error">Não foi possível abrir o link. Toque e segure para copiar.</string>
     <string name="legal_load_error">Não foi possível carregar o documento.</string>
+    <string name="settings_appearance">Aparência</string>
+    <string name="appearance_theme">Tema</string>
+    <string name="appearance_default">Padrão</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">Modo de exibição</string>
+    <string name="appearance_system">Seguir o sistema</string>
+    <string name="appearance_light">Claro</string>
+    <string name="appearance_dark">Escuro</string>
+    <string name="appearance_accent">Cor de destaque</string>
+    <string name="appearance_dynamic">Cores dinâmicas</string>
+    <string name="appearance_dynamic_info">Usar as cores do sistema com base no plano de fundo. Desative para escolher a cor de destaque.</string>
+    <string name="accent_indigo">Índigo</string>
+    <string name="accent_blue">Azul</string>
+    <string name="accent_purple">Roxo</string>
+    <string name="accent_pink">Rosa</string>
+    <string name="accent_red">Vermelho</string>
+    <string name="accent_orange">Laranja</string>
+    <string name="accent_green">Verde</string>
+    <string name="accent_cyan">Ciano</string>
 </resources>

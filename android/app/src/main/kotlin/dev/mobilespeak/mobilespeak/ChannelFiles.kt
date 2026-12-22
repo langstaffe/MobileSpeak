@@ -9,6 +9,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -25,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -48,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
@@ -79,8 +83,8 @@ internal fun JSONObject.fileCache() = FileCacheState(
         if (!ui.fileCache.busy && !ui.fileImporting) ClientSession.refreshFileCache()
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(stringResource(R.string.files_cache_storage), style = MaterialTheme.typography.titleSmall)
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card)
+        Text(stringResource(R.string.files_cache_storage), style = AppTypography.subheadline)
+        Column(Modifier.fillMaxWidth().clip(palette.cardShape).background(palette.card)
             .clickable(role = Role.Button, enabled = ui.fileCache.canClear && !ui.fileImporting && !ui.fileCachePending) { confirming = true }
             .testTag("clear-file-cache").padding(14.dp).heightIn(min = 48.dp),
             verticalArrangement = Arrangement.Center) {
@@ -90,29 +94,29 @@ internal fun JSONObject.fileCache() = FileCacheState(
                 FileCacheLabel(ui, Modifier.weight(1f)); FileCacheSize(ui)
             }
         }
-        ui.fileCacheMessage?.let { Text(it, Modifier.testTag("file-cache-result"), color = if (ui.fileCache.error == null) Palette.muted else Palette.disconnect, style = MaterialTheme.typography.bodySmall) }
+        ui.fileCacheMessage?.let { Text(it, Modifier.testTag("file-cache-result"), color = if (ui.fileCache.error == null) palette.muted else palette.disconnect, style = AppTypography.footnote) }
         if (ui.fileCache.status == "failed" || (ui.fileCache.bytes == null && !ui.fileCache.working)) {
-            TextButton(onClick = ClientSession::refreshFileCache) { Text(stringResource(R.string.files_cache_reload)) }
+            TextButton(onClick = ClientSession::refreshFileCache) { Text(stringResource(R.string.files_cache_reload), style = AppTypography.body) }
         }
     }
     if (confirming) AlertDialog(onDismissRequest = { confirming = false },
         title = { Text(stringResource(R.string.files_cache_confirm_title)) },
         text = { Text(stringResource(R.string.files_cache_confirm_message)) },
-        confirmButton = { TextButton(enabled = ui.fileCache.canClear && !ui.fileImporting && !ui.fileCachePending, onClick = { confirming = false; ClientSession.clearFileCache() }) { Text(stringResource(R.string.files_cache_confirm_action), color = Palette.disconnect) } },
+        confirmButton = { TextButton(enabled = ui.fileCache.canClear && !ui.fileImporting && !ui.fileCachePending, onClick = { confirming = false; ClientSession.clearFileCache() }) { Text(stringResource(R.string.files_cache_confirm_action), color = palette.disconnect) } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) } },
-        containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text)
+        containerColor = palette.card, titleContentColor = palette.text, textContentColor = palette.text)
 }
 @Composable private fun FileCacheLabel(ui: SessionUiState, modifier: Modifier = Modifier) {
     Column(modifier) {
-        Text(stringResource(R.string.files_cache_clear), color = Palette.text)
+        Text(stringResource(R.string.files_cache_clear), color = palette.text)
         Text(stringResource(if (ui.fileImporting || ui.fileCache.busy) R.string.files_cache_waiting else R.string.files_cache_subtitle),
-            color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+            color = palette.muted, style = AppTypography.footnote)
     }
 }
 @Composable private fun FileCacheSize(ui: SessionUiState) {
     val context = LocalContext.current
     if (ui.fileCache.working || ui.fileCachePending) CircularProgressIndicator(Modifier.size(20.dp))
-    else Text(ui.fileCache.bytes?.let(context::localizedFileSize) ?: "—", color = Palette.muted)
+    else Text(ui.fileCache.bytes?.let(context::localizedFileSize) ?: "—", color = palette.muted, style = AppTypography.callout)
 }
 data class ChannelFileEntry(val name: String, val size: Long, val timestamp: Long, val directory: Boolean, val icon: String, val localPath: String?)
 data class ChannelFileTransfer(val id: Long, val server: String, val channel: Long, val path: String, val name: String,
@@ -223,9 +227,9 @@ internal fun android.content.Context.fileError(value: String): String =
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, Modifier.fillMaxWidth().testTag("drawer-page-title"), color = Palette.text, fontSize = titleSize.sp,
+                Text(title, Modifier.fillMaxWidth().testTag("drawer-page-title"), color = palette.text, fontSize = titleSize.sp,
                     lineHeight = (titleSize * 20f / 17f).sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, textAlign = TextAlign.Center)
-                Text(subtitle, Modifier.fillMaxWidth().testTag("drawer-page-subtitle"), color = Palette.muted, fontSize = subtitleSize.sp,
+                Text(subtitle, Modifier.fillMaxWidth().testTag("drawer-page-subtitle"), color = palette.muted, fontSize = subtitleSize.sp,
                     lineHeight = (subtitleSize * 14f / 12f).sp, fontWeight = FontWeight.Normal, letterSpacing = 0.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             }
@@ -273,7 +277,7 @@ private enum class DrawerPage { Home, Volumes, Files }
     var networkHeight by remember { mutableIntStateOf(0) }
     BackHandler(enabled = transitioning) { /* A second back must not collapse the drawer during a pop. */ }
     navigation.AnimatedContent(
-        modifier = Modifier.fillMaxSize().clipToBounds().background(Palette.bottom)
+        modifier = Modifier.fillMaxSize().clipToBounds().background(palette.bottom)
             .pointerInput(transitioning) {
                 if (transitioning) awaitPointerEventScope {
                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
@@ -287,7 +291,7 @@ private enum class DrawerPage { Home, Volumes, Files }
         if (active) retained = ui
         val contentUi = if (active) ui else retained
         val header = if (active) fileHeaderModifier else Modifier
-        Box(Modifier.fillMaxSize().background(Palette.bottom).testTag("drawer-page-${target.name.lowercase()}").then(
+        Box(Modifier.fillMaxSize().background(palette.bottom).testTag("drawer-page-${target.name.lowercase()}").then(
             if (!active || transitioning) Modifier.clearAndSetSemantics {} else Modifier,
         )) {
             when (target) {
@@ -303,33 +307,22 @@ private enum class DrawerPage { Home, Volumes, Files }
                             else Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true)
                         Column(body) {
                             if (scrollAll) Spacer(header.fillMaxWidth().height(0.dp))
+                            val network = (if (scrollAll) Modifier else header).onSizeChanged { networkHeight = it.height }
                             NetworkQualityPanel(contentUi.snapshot.networkQuality ?: NetworkQuality(),
-                                (if (scrollAll) Modifier else header).onSizeChanged { networkHeight = it.height })
+                                if (palette.material) network.padding(horizontal = 16.dp).padding(top = 12.dp)
+                                    .background(palette.drawerCard, palette.cardShape).padding(4.dp)
+                                else network)
                             CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1.4f))) {
                                 Column((if (scrollAll) Modifier else Modifier.height(toolsHeight).verticalScroll(homeScroll))
                                     .testTag("drawer-tools-list").padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(stringResource(R.string.volume_tools), color = Palette.muted, fontSize = 12.sp, lineHeight = 14.sp,
-                                        fontWeight = FontWeight.Normal, letterSpacing = 0.sp)
-                                    Row(Modifier.fillMaxWidth()
-                                        .clickable(interactionSource = null, indication = RowPressFeedback, enabled = ui.snapshot.status == "connected" && ui.snapshot.ownClient != null) { if (active && !transitioning) ClientSession.openUserVolumes() }
-                                        .background(Palette.card, RoundedCornerShape(14.dp)).testTag("user-volumes-tool")
-                                        .heightIn(min = 72.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        Icon(UiIcons.Speaker, null, Modifier.size(26.dp), tint = Palette.accent)
-                                        Text(stringResource(R.string.volume_title), Modifier.weight(1f), color = Palette.text)
-                                        Icon(UiIcons.ChevronRight, null, Modifier.size(18.dp), tint = Palette.muted)
+                                    val enabled = ui.snapshot.status == "connected" && ui.snapshot.ownClient != null
+                                    DrawerTool(stringResource(R.string.volume_tools), stringResource(R.string.volume_title),
+                                        UiIcons.Speaker, enabled, "user-volumes-tool") {
+                                        if (active && !transitioning) ClientSession.openUserVolumes()
                                     }
-                                    Text(stringResource(R.string.files_tools), color = Palette.muted, fontSize = 12.sp, lineHeight = 14.sp,
-                                        fontWeight = FontWeight.Normal, letterSpacing = 0.sp)
-                                    Row(Modifier.fillMaxWidth()
-                                        .clickable(interactionSource = null, indication = RowPressFeedback, enabled = ui.snapshot.status == "connected" && ui.snapshot.ownClient != null) { if (active && !transitioning) ClientSession.openChannelFiles() }
-                                        .background(Palette.card, RoundedCornerShape(14.dp))
-                                        .testTag("channel-files-tool").heightIn(min = 72.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        Icon(UiIcons.Folder, null, Modifier.size(26.dp).testTag("channel-files-tool-icon"), tint = Palette.accent)
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(stringResource(R.string.files_title), color = Palette.text)
-                                            Text(stringResource(R.string.files_subtitle), color = Palette.muted, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                        Icon(UiIcons.ChevronRight, null, Modifier.size(18.dp), tint = Palette.muted)
+                                    DrawerTool(stringResource(R.string.files_tools), stringResource(R.string.files_title),
+                                        UiIcons.Folder, enabled, "channel-files-tool", stringResource(R.string.files_subtitle)) {
+                                        if (active && !transitioning) ClientSession.openChannelFiles()
                                     }
                                 }
                             }
@@ -340,6 +333,30 @@ private enum class DrawerPage { Home, Volumes, Files }
         }
     }
 }
+@Composable
+private fun DrawerTool(
+    section: String, title: String, icon: ImageVector, enabled: Boolean, tag: String,
+    subtitle: String? = null, onClick: () -> Unit,
+) {
+    val material = palette.material
+    Text(section, if (material) Modifier.padding(start = 8.dp, top = 4.dp).semantics { heading() } else Modifier,
+        color = if (material) palette.accent else palette.muted, style = AppTypography.toolSection)
+    Row(Modifier.fillMaxWidth()
+        .clickable(interactionSource = null, indication = RowPressFeedback, enabled = enabled, onClick = onClick)
+        .background(palette.drawerCard, palette.cardShape).testTag(tag)
+        .heightIn(min = 72.dp).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        val leading = if (material) Modifier.size(40.dp).background(palette.colors.secondaryContainer, CircleShape).padding(9.dp)
+            else Modifier.size(26.dp)
+        Icon(icon, null, leading.testTag("$tag-icon"), tint = if (material) palette.colors.onSecondaryContainer else palette.accent)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = palette.text, style = AppTypography.body)
+            if (subtitle != null) Text(subtitle, color = palette.muted, style = AppTypography.caption)
+        }
+        Icon(UiIcons.ChevronRight, null, Modifier.size(18.dp), tint = palette.muted)
+    }
+}
+
 @Composable internal fun ChannelFilesDrawer(ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true) {
     val files = ui.channelFiles
     val context = LocalContext.current
@@ -400,45 +417,45 @@ private enum class DrawerPage { Home, Volumes, Files }
                     refresh = { command("files_list") },
                     sort = { command("files_sort", JSONObject().put("newest", it)) })
             }
-            HorizontalDivider(color = Palette.border)
+            HorizontalDivider(color = palette.border)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("channel-files-list")) {
-            if (preparing) item { Text(stringResource(R.string.files_staging), Modifier.padding(16.dp), color = Palette.muted) }
+            if (preparing) item { Text(stringResource(R.string.files_staging), Modifier.padding(16.dp), color = palette.muted) }
             (ui.channelFilesLocalError ?: files.error?.let(context::fileError))?.let { error ->
-                item { Text(error, Modifier.padding(16.dp), color = Palette.disconnect) }
+                item { Text(error, Modifier.padding(16.dp), color = palette.disconnect) }
             }
             val selected = info
             if (selected != null) item {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Icon(fileIcon(selected.icon), null, Modifier.size(28.dp), tint = Palette.muted)
-                    Text(selected.name, color = Palette.text, style = MaterialTheme.typography.titleMedium)
+                    Icon(fileIcon(selected.icon), null, Modifier.size(28.dp), tint = palette.muted)
+                    Text(selected.name, color = palette.text, style = AppTypography.headline)
                     FileMetadata(R.string.files_type, selected.name.substringAfterLast('.', "").takeIf { selected.name.lastIndexOf('.') > 0 && it.isNotEmpty() }?.uppercase() ?: context.localized(R.string.files_file))
                     FileMetadata(R.string.files_size, context.localizedFileSize(selected.size))
                     FileMetadata(R.string.files_time, context.localizedFileDate(selected.timestamp))
                     FileMetadata(R.string.files_location, files.path)
                     TextButton(onClick = { if (active) target?.let { ClientSession.downloadChannelFile(selected.name, it) } }, enabled = files.transfer(selected.name)?.status != "running") {
-                        Icon(UiIcons.Download, null, Modifier.size(20.dp)); Text(stringResource(R.string.files_download))
+                        Icon(UiIcons.Download, null, Modifier.size(20.dp)); Text(stringResource(R.string.files_download), style = AppTypography.body)
                     }
                     val task = files.transfer(selected.name)
                     if (task != null) FileTransferStatus(task, active) else files.entries.firstOrNull { it.name == selected.name }?.localPath?.let { DownloadedFile(it, active) }
                 }
             } else {
                 items(files.transfers.filter { it.path == files.path && it.upload && (files.status != "ready" || files.entries.none { e -> e.name == it.name }) }, key = { "transfer:${it.id}" }) { task ->
-                    Column(Modifier.padding(14.dp)) { Text(task.name, color = Palette.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis); FileTransferStatus(task, active) }
+                    Column(Modifier.padding(14.dp)) { Text(task.name, color = palette.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis); FileTransferStatus(task, active) }
                 }
                 when(files.status) {
                     "loading" -> item { Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         CircularProgressIndicator(Modifier.size(20.dp))
-                        Text(stringResource(R.string.files_loading), color = Palette.text)
+                        Text(stringResource(R.string.files_loading), color = palette.text)
                     } }
                     "failed" -> item { Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(UiIcons.Error, null, Modifier.size(32.dp), tint = Palette.disconnect)
-                        Text(stringResource(R.string.files_load_failed), color = Palette.text)
-                        TextButton(onClick = { command("files_list") }, enabled = canRefresh, modifier = Modifier.testTag("files-refresh-retry")) { Text(stringResource(R.string.files_reload)) }
+                        Icon(UiIcons.Error, null, Modifier.size(32.dp), tint = palette.disconnect)
+                        Text(stringResource(R.string.files_load_failed), color = palette.text)
+                        TextButton(onClick = { command("files_list") }, enabled = canRefresh, modifier = Modifier.testTag("files-refresh-retry")) { Text(stringResource(R.string.files_reload), style = AppTypography.body) }
                     } }
                     "ready" -> if (files.entries.isEmpty()) item { Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(UiIcons.Folder, null, Modifier.size(40.dp), tint = Palette.muted)
-                        Text(stringResource(R.string.files_empty), Modifier.padding(8.dp), color = Palette.muted)
+                        Icon(UiIcons.Folder, null, Modifier.size(40.dp), tint = palette.muted)
+                        Text(stringResource(R.string.files_empty), Modifier.padding(8.dp), color = palette.muted)
                     } }
                 }
                 items(files.entries, key = { "entry:${it.name}" }) { entry ->
@@ -449,17 +466,17 @@ private enum class DrawerPage { Home, Volumes, Files }
                             Row(Modifier.weight(1f).clickable(interactionSource = null, indication = RowPressFeedback) {
                                 if (entry.directory) command("files_list", JSONObject().put("path", if (files.path == "/") "/${entry.name}" else "${files.path}/${entry.name}")) else info = entry
                             }.heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Icon(fileIcon(entry.icon), null, Modifier.size(24.dp), tint = Palette.muted)
+                                Icon(fileIcon(entry.icon), null, Modifier.size(24.dp), tint = palette.muted)
                                 Column(Modifier.weight(1f).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                     ChannelFileName(entry.name)
-                                    Text("${context.localizedFileSize(entry.size)} · ${context.localizedFileDate(entry.timestamp)}", color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+                                    Text("${context.localizedFileSize(entry.size)} · ${context.localizedFileDate(entry.timestamp)}", color = palette.muted, style = AppTypography.caption)
                                 }
-                                if (entry.directory) Icon(UiIcons.ChevronRight, null, Modifier.size(18.dp), tint = Palette.muted)
+                                if (entry.directory) Icon(UiIcons.ChevronRight, null, Modifier.size(18.dp), tint = palette.muted)
                             }
                             Box {
                                 PressFeedback(null) { source, _, _ ->
                                     IconButton(interactionSource = source, onClick = { menu = true }) {
-                                        Icon(UiIcons.More, stringResource(R.string.files_actions_for, entry.name), Modifier.size(22.dp), tint = Palette.text)
+                                        Icon(UiIcons.More, stringResource(R.string.files_actions_for, entry.name), Modifier.size(22.dp), tint = palette.text)
                                     }
                                 }
                                 AppMenu(menu && active, { menu = false }) {
@@ -486,7 +503,7 @@ private enum class DrawerPage { Home, Volumes, Files }
                         }
                         val task = files.transfer(entry.name)
                         Column(Modifier.padding(horizontal = 14.dp)) { if (task != null) FileTransferStatus(task, active) else entry.localPath?.let { DownloadedFile(it, active) } }
-                        HorizontalDivider(color = Palette.border)
+                        HorizontalDivider(color = palette.border)
                     }
                 }
             }
@@ -519,11 +536,11 @@ private enum class DrawerPage { Home, Volumes, Files }
                     ClientSession.mutateChannelFile(draft.target, draft.operation, draft.entry?.name ?: mutationName, mutationName)
                 }) {
                     Text(stringResource(if (draft.operation == ChannelFileMutation.Rename) R.string.action_save else draft.operation.title),
-                        color = if (deleting) Palette.disconnect else Color.Unspecified)
+                        color = if (deleting) palette.disconnect else Color.Unspecified)
                 }
             },
             dismissButton = { TextButton(onClick = { prompt = null }) { Text(stringResource(R.string.action_cancel)) } },
-            containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text
+            containerColor = palette.card, titleContentColor = palette.text, textContentColor = palette.text
         )
     }
     notice?.takeIf { active && files.open }?.let { code ->
@@ -531,7 +548,7 @@ private enum class DrawerPage { Home, Volumes, Files }
         AlertDialog(onDismissRequest = { notice = null },
             title = { Text(stringResource(R.string.files_title)) }, text = { Text(message) },
             confirmButton = { TextButton(onClick = { notice = null }) { Text(stringResource(R.string.action_close)) } },
-            containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text)
+            containerColor = palette.card, titleContentColor = palette.text, textContentColor = palette.text)
     }
 }
 
@@ -542,7 +559,7 @@ private enum class DrawerPage { Home, Volumes, Files }
     val createLabel = stringResource(R.string.files_create_folder)
     val refreshLabel = stringResource(R.string.files_reload)
     val sortLabel = stringResource(if (files.sort == "newest") R.string.files_sort_newest else R.string.files_sort_name)
-    val textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 14.sp, letterSpacing = 0.sp)
+    val textStyle = AppTypography.toolSection
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val oneLineWidth = with(density) {
@@ -553,8 +570,8 @@ private enum class DrawerPage { Home, Volumes, Files }
     var sortMenu by remember(active) { mutableStateOf(false) }
     val path: @Composable (Modifier) -> Unit = { modifier ->
         Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(UiIcons.Folder, null, Modifier.size(18.dp), tint = Palette.muted)
-            Text(files.path, color = Palette.text, style = textStyle, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Icon(UiIcons.Folder, null, Modifier.size(18.dp), tint = palette.muted)
+            Text(files.path, color = palette.text, style = textStyle, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         }
     }
     val actions: @Composable (Boolean) -> Unit = { compact ->
@@ -596,7 +613,7 @@ private enum class DrawerPage { Home, Volumes, Files }
     PressFeedback(if (menu) null else ToolbarPressFeedback) { source, feedback, _ ->
         TextButton(interactionSource = source, onClick = onClick, enabled = enabled,
             modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(tag).then(feedback),
-            colors = ButtonDefaults.textButtonColors(contentColor = Palette.accent, disabledContentColor = Palette.accent.copy(alpha = .4f)),
+            colors = ButtonDefaults.textButtonColors(contentColor = palette.accent, disabledContentColor = palette.accent.copy(alpha = .4f)),
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
             Icon(icon, null, Modifier.size(18.dp))
             Spacer(Modifier.width(5.dp))
@@ -608,26 +625,29 @@ private enum class DrawerPage { Home, Volumes, Files }
 @Composable private fun ChannelFileName(name: String) {
     val dot = name.lastIndexOf('.')
     if (dot > 0 && name.length - dot <= 9) Row(Modifier.clearAndSetSemantics { contentDescription = name }) {
-        Text(name.substring(0, dot), Modifier.weight(1f, fill = false), color = Palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(name.substring(dot), color = Palette.text, maxLines = 1)
-    } else Text(name, color = Palette.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        Text(name.substring(0, dot), Modifier.weight(1f, fill = false), color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(name.substring(dot), color = palette.text, maxLines = 1)
+    } else Text(name, color = palette.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
 }
 @Composable private fun FileMetadata(key: Int, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(stringResource(key), color = Palette.muted, style = MaterialTheme.typography.bodySmall); Text(value, color = Palette.text) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(key), color = palette.muted, style = AppTypography.caption)
+        Text(value, color = palette.text, style = AppTypography.callout)
+    }
 }
 @Composable private fun FileTransferStatus(task: ChannelFileTransfer, active: Boolean) {
     val context = LocalContext.current
     when(task.status) {
         "running" -> Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             LinearProgressIndicator(progress = { if (task.size > 0) (task.transferred.toDouble()/task.size).toFloat() else 0f }, modifier = Modifier.fillMaxWidth())
-            Text("${stringResource(if (task.upload) R.string.files_upload else R.string.files_download)} · ${context.localizedFileSize(task.transferred)} / ${context.localizedFileSize(task.size)}", color = Palette.muted, style = MaterialTheme.typography.bodySmall)
+            Text("${stringResource(if (task.upload) R.string.files_upload else R.string.files_download)} · ${context.localizedFileSize(task.transferred)} / ${context.localizedFileSize(task.size)}", color = palette.muted, style = AppTypography.caption)
         }
         "failed" -> Column {
-            Row(verticalAlignment = Alignment.CenterVertically) { Icon(UiIcons.Error, null, Modifier.size(16.dp), tint = Palette.disconnect); Text(context.fileError(task.error ?: context.localized(R.string.files_failed)), Modifier.padding(4.dp), color = Palette.disconnect, style = MaterialTheme.typography.bodySmall) }
-            TextButton(onClick = { if (active) ClientSession.fileCommand("files_retry", JSONObject().put("id", task.id)) }) { Text(stringResource(R.string.files_retry)) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Icon(UiIcons.Error, null, Modifier.size(16.dp), tint = palette.disconnect); Text(context.fileError(task.error ?: context.localized(R.string.files_failed)), Modifier.padding(4.dp), color = palette.disconnect, style = AppTypography.caption) }
+            TextButton(onClick = { if (active) ClientSession.fileCommand("files_retry", JSONObject().put("id", task.id)) }) { Text(stringResource(R.string.files_retry), style = AppTypography.body) }
         }
         "complete" -> if (!task.upload && task.localPath != null) DownloadedFile(task.localPath, active) else Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(UiIcons.Check, null, Modifier.size(16.dp), tint = Palette.green); Text(stringResource(R.string.files_complete), Modifier.padding(4.dp), color = Palette.green, style = MaterialTheme.typography.bodySmall)
+            Icon(UiIcons.Check, null, Modifier.size(16.dp), tint = palette.green); Text(stringResource(R.string.files_complete), Modifier.padding(4.dp), color = palette.green, style = AppTypography.caption)
         }
     }
 }
@@ -646,74 +666,117 @@ private enum class DrawerPage { Home, Volumes, Files }
         }.onFailure { ClientSession.fileLocalError(LocalizedMessage(R.string.files_choose_failed)) }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Icon(UiIcons.Check, null, Modifier.size(16.dp), tint = Palette.green)
-        Text(stringResource(R.string.files_downloaded), Modifier.weight(1f).padding(4.dp), color = Palette.green, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { launch(false) }) { Text(stringResource(R.string.files_open)) }
-        IconButton(onClick = { launch(true) }) { Icon(UiIcons.Share, stringResource(R.string.files_share), tint = Palette.accent) }
+        Icon(UiIcons.Check, null, Modifier.size(16.dp), tint = palette.green)
+        Text(stringResource(R.string.files_downloaded), Modifier.weight(1f).padding(4.dp), color = palette.green, style = AppTypography.caption)
+        TextButton(onClick = { launch(false) }) { Text(stringResource(R.string.files_open), style = AppTypography.body) }
+        IconButton(onClick = { launch(true) }) { Icon(UiIcons.Share, stringResource(R.string.files_share), tint = palette.accent) }
     }
 }
+
+private val Member.volumeRowId get() = volumeToken ?: "client:$id"
 
 @Composable internal fun UserVolumesDrawer(ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true) {
     BackHandler(enabled = active) { ClientSession.closeUserVolumes() }
     Column(Modifier.fillMaxSize().testTag("user-volumes-page")) {
         Column(Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true).then(headerModifier)) {
             DrawerPageHeader(stringResource(R.string.volume_title), ui.snapshot.server.orEmpty(), { if (active) ClientSession.closeUserVolumes() })
-            HorizontalDivider(color = Palette.border)
+            HorizontalDivider(color = palette.border)
         }
-        val members = ui.snapshot.clients.filter { it.id != ui.snapshot.ownClient }.sortedBy { it.id }
+        // Preserve the core's member order, including the slots above a slider in use.
+        val live = ui.snapshot.clients.filter { it.id != ui.snapshot.ownClient }
+        var pinnedMembers by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<List<Member>?>(null) }
+        val dragging = remember(ui.snapshot.serverConnectionTarget) { mutableSetOf<String>() }
+        val members = pinnedMembers ?: live
+        val online = if (pinnedMembers == null) null else live.mapTo(mutableSetOf()) { it.volumeRowId }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("user-volumes-list"), contentPadding = PaddingValues(top = if (members.isEmpty()) 0.dp else 12.dp)) {
-            if (members.isEmpty()) item { Text(stringResource(R.string.volume_empty), Modifier.fillMaxWidth().padding(24.dp), color = Palette.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
-            items(members, key = { it.volumeToken ?: "client:${it.id}" }) { member ->
-                UserVolumeRow(ui.snapshot, member, active)
+            if (members.isEmpty()) item { Text(stringResource(R.string.volume_empty), Modifier.fillMaxWidth().padding(24.dp), color = palette.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+            items(members, key = { it.volumeRowId }) { member ->
+                val present = online == null || member.volumeRowId in online
+                UserVolumeRow(ui.snapshot, member, active, present) { token, pressed ->
+                    if (pressed) {
+                        if (dragging.isEmpty()) pinnedMembers = members
+                        dragging.add(token)
+                    } else {
+                        dragging.remove(token)
+                        if (dragging.isEmpty()) pinnedMembers = null
+                    }
+                }
             }
         }
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun UserVolumeRow(snapshot: Snapshot, member: Member, active: Boolean) {
+@Composable private fun UserVolumeRow(snapshot: Snapshot, member: Member, active: Boolean, online: Boolean, onTouch: (String, Boolean) -> Unit) {
     var value by remember(snapshot.serverId, member.volumeToken) { mutableFloatStateOf(member.volumePercent.toFloat()) }
     var editing by remember(snapshot.serverId, member.volumeToken) { mutableStateOf(false) }
-    LaunchedEffect(member.volumePercent, editing) { if (!editing) value = member.volumePercent.toFloat() }
+    LaunchedEffect(member.volumePercent, editing, online) {
+        if (online && !editing) value = member.volumePercent.toFloat()
+    }
     val label = stringResource(R.string.volume_accessibility, member.name)
     val percent = localizedPercent(value.toInt(), androidx.compose.ui.platform.LocalResources.current.configuration.locales[0])
-    val enabled = snapshot.status == "connected" && member.volumeToken != null
+    val enabled = online && snapshot.status == "connected" && member.volumeToken != null
+    val touch by rememberUpdatedState(onTouch)
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+        .then(if (online) Modifier else Modifier.clearAndSetSemantics {}), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.alpha(if (online) 1f else .4f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
                 Avatar(member.name, member.avatarPath, member.speaking, 34, member, accessible = false)
             }
             val description = member.accessibilityLabel(LocalContext.current)
-            Text(member.name, Modifier.weight(1f).clearAndSetSemantics { contentDescription = description }, color = Palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(percent, color = Palette.muted, maxLines = 1)
+            Text(member.name, Modifier.weight(1f).clearAndSetSemantics { contentDescription = description }, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(percent, color = palette.muted, maxLines = 1)
         }
-        Slider(value, onValueChange = { next ->
-            if (active) {
+        val slider = remember { SliderState(value, steps = 299, trackRange = 0f..300f) }
+        slider.value = value
+        Slider(state = slider, onValueChange = { next ->
+            if (active && enabled) {
                 editing = true; value = kotlin.math.round(next)
                 ClientSession.setUserVolume(snapshot.serverId.orEmpty(), member, value.toInt())
             }
         }, onValueChangeFinished = {
-            if (active) ClientSession.setUserVolume(snapshot.serverId.orEmpty(), member, value.toInt())
+            if (active && enabled) ClientSession.setUserVolume(snapshot.serverId.orEmpty(), member, value.toInt())
             editing = false
-        }, valueRange = 0f..300f, steps = 299, enabled = enabled, interactionSource = interactions,
-            thumb = { Box(Modifier.size(36.dp, 24.dp).background(Color.White.copy(alpha = if (enabled) 1f else .38f), CircleShape)
-                .then(if (focused && enabled) Modifier.border(2.dp, Palette.accent, CircleShape) else Modifier)) },
+        }, enabled = enabled, interactionSource = interactions,
+            thumb = { if (palette.material) SliderDefaults.Thumb(interactions, enabled = enabled)
+                else Box(Modifier.size(36.dp, 24.dp).background(palette.thumb.copy(alpha = if (enabled) 1f else .38f), CircleShape)
+                .then(if (focused && enabled) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier)) },
             track = { state ->
-                Canvas(Modifier.fillMaxWidth().height(6.dp)) {
+                val colors = palette
+                if (colors.material) SliderDefaults.Track(sliderState = state, enabled = enabled, drawTick = { _, _ -> })
+                else Canvas(Modifier.fillMaxWidth().height(6.dp)) {
                     // Slider reserves half the thumb at each end; paint through that inset like UISlider.
                     val halfThumb = 18.dp.toPx()
                     val radius = size.height / 2
                     val left = Offset(-halfThumb + radius, radius)
                     val right = Offset(size.width + halfThumb - radius, radius)
-                    drawLine(Color.White.copy(alpha = .12f), left, right, size.height, StrokeCap.Round)
-                    val fraction = ((state.value - state.valueRange.start) / (state.valueRange.endInclusive - state.valueRange.start)).coerceIn(0f, 1f)
+                    drawLine(colors.track, left, right, size.height, StrokeCap.Round)
+                    val fraction = ((state.value - state.trackRange.start) / (state.trackRange.endInclusive - state.trackRange.start)).coerceIn(0f, 1f)
                     val end = Offset(size.width * if (rtl) 1f - fraction else fraction, radius)
-                    drawLine(Palette.accent.copy(alpha = if (enabled) 1f else .38f), if (rtl) right else left, end, size.height, StrokeCap.Round)
+                    drawLine(colors.accent.copy(alpha = if (enabled) 1f else .38f), if (rtl) right else left, end, size.height, StrokeCap.Round)
                 }
             },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("user-volume-${member.id}").semantics { contentDescription = label; stateDescription = percent })
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .pointerInput(active, member.volumeToken) {
+                    val token = member.volumeToken ?: return@pointerInput
+                    if (!active) return@pointerInput
+                    // Observe without consuming. Hold from first contact through up/cancel, even if
+                    // the member leaves and the native slider stops tracking before the finger lifts.
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touch(token, true)
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Final)
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            touch(token, false)
+                        }
+                    }
+                }
+                .testTag("user-volume-${member.id}").semantics { contentDescription = label; stateDescription = percent })
     }
 }

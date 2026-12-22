@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -54,7 +56,7 @@ internal fun PushToTalkBar(
     onTransmit: (Boolean, String) -> Unit = ClientSession::pushToTalk,
 ) {
     if (ui.speech.mode != "push_to_talk") return
-    Column(Modifier.fillMaxWidth().background(Palette.bottom).padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 8.dp),
+    Column(Modifier.fillMaxWidth().background(palette.bottom).padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 4.dp else 8.dp)) {
         if (showTarget) {
@@ -62,7 +64,7 @@ internal fun PushToTalkBar(
             val channel = ui.snapshot.channels.firstOrNull { it.id == own?.channel }?.name
             Text(if (ui.snapshot.status == "connected" && channel != null) stringResource(R.string.voice_target_channel, channel)
                 else stringResource(R.string.voice_target_unavailable), fontSize = 13.sp, lineHeight = 16.sp,
-                color = Palette.muted, textAlign = TextAlign.Start, modifier = Modifier.fillMaxWidth())
+                color = palette.muted, textAlign = TextAlign.Start, modifier = Modifier.fillMaxWidth())
         }
         PushToTalkButton(ui, active, onTransmit)
         if (!ui.microphonePermission && ui.snapshot.status == "connected" && !ui.microphoneMuted && !ui.deafened) TextButton(enabled = active, onClick = requestPermission,
@@ -84,17 +86,31 @@ internal fun PushToTalkButton(
     var pressed by remember { mutableStateOf(false) }
     val stop = { hold.stop(); pressed = false }
     DisposableEffect(hold) { onDispose { hold.stop() } }
-    val title = stringResource(if (ui.speech.transmitting) R.string.voice_transmitting else R.string.voice_hold_to_talk)
-    val visibleTitle = if (!ui.speech.transmitting && androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f)
+    val loading = palette.material && ui.audioProcessingStatus == "switching" && !ui.speech.transmitting
+    val title = stringResource(when {
+        loading -> R.string.settings_audio_switching
+        ui.speech.transmitting -> R.string.voice_transmitting
+        else -> R.string.voice_hold_to_talk
+    })
+    val visibleTitle = if (!loading && !ui.speech.transmitting && androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f)
         stringResource(R.string.voice_hold_compact) else title
     val help = stringResource(R.string.voice_hold_help)
     // iOS native recording shows approximately 18% white brightening while pressed.
     // shortcut: 80/200ms press/recovery durations remain approximations; remeasure native timing when possible.
     val shade by animateFloatAsState(if (pressed) .18f else 0f,
         tween(if (pressed) 80 else 200), label = "Push to talk feedback")
-    val background = if (!enabled) Color(0xFF424448) else if (ui.speech.transmitting) Palette.green else Palette.accent
-    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(RoundedCornerShape(14.dp)).background(background)
-        .drawWithContent { drawContent(); if (shade > 0f) drawRect(Color.White.copy(alpha = shade)) }
+    val background = if (!enabled) palette.disabled else if (ui.speech.transmitting) palette.transmitting else palette.fill
+    val foreground = when {
+        !enabled -> palette.onDisabled
+        ui.speech.transmitting || !palette.material -> Color.White
+        else -> palette.onFill
+    }
+    val radius by androidx.compose.animation.core.animateDpAsState(
+        if (!palette.material) 14.dp else if (pressed) 18.dp else 36.dp,
+        MaterialTheme.motionScheme.fastSpatialSpec(), label = "PTT corner")
+    val overlay = if (palette.material) foreground else Color.White
+    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(RoundedCornerShape(radius)).background(background)
+        .drawWithContent { drawContent(); if (shade > 0f) drawRect(overlay.copy(alpha = shade)) }
         .testTag("push-to-talk")
         .clearAndSetSemantics {
             role = Role.Button
@@ -140,9 +156,13 @@ internal fun PushToTalkButton(
             } finally { stop() }
         }.padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        Icon(UiIcons.Mic, null, Modifier.size(20.dp), tint = if (enabled) Color.White else Color(0xFFD0D0D1))
+        if (loading) {
+            CircularWavyProgressIndicator(Modifier.size(28.dp), color = foreground, trackColor = foreground.copy(alpha = .18f))
+        } else {
+            Icon(if (palette.material && ui.speech.transmitting) UiIcons.Wave else UiIcons.Mic, null, Modifier.size(20.dp), tint = foreground)
+        }
         Spacer(Modifier.width(10.dp))
         Text(visibleTitle, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
-            color = if (enabled) Color.White else Color(0xFFD0D0D1), textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
+            color = foreground, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
     }
 }

@@ -14,7 +14,11 @@ check(Regex("[0-9]+\\.[0-9]+\\.[0-9]+").matches(mobileVersion))
 
 android {
     namespace = "dev.mobilespeak.mobilespeak"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
@@ -34,7 +38,7 @@ android {
         }
     }
 
-    sourceSets.getByName("androidTest").assets.srcDir("../../native/tests/contracts")
+    sourceSets.getByName("androidTest").assets.directories.add("../../native/tests/contracts")
 
     buildFeatures { compose = true; prefab = true }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
@@ -58,7 +62,7 @@ kotlin {
 
 dependencies {
     implementation("com.google.oboe:oboe:1.9.3")
-    val composeBom = platform("androidx.compose:compose-bom:2025.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.appcompat:appcompat:1.8.0")
     androidTestImplementation(composeBom)
@@ -91,7 +95,7 @@ val legalAssets = tasks.register<Sync>("prepareLegalAssets") {
     from("../../assets/legal") { include("**/*.md"); into("legal") }
     into(layout.buildDirectory.dir("generated/legalAssets"))
 }
-android.sourceSets.getByName("main").assets.srcDir("build/generated/legalAssets")
+android.sourceSets.getByName("main").assets.directories.add("build/generated/legalAssets")
 tasks.named("preBuild") { dependsOn(legalAssets) }
 
 // The debug APK also ships the emulator ABI, which has additional dependencies.
@@ -132,6 +136,6 @@ listOf("debug", "release").forEach { variant ->
         outputs.file(output)
         commandLine(listOf("python3", "../../tool/package_licenses.py") + targets + output.get().asFile)
     }
-    android.sourceSets.getByName(variant).assets.srcDir("build/$directory")
+    android.sourceSets.getByName(variant).assets.directories.add("build/$directory")
     tasks.matching { it.name == "pre${suffix}Build" }.configureEach { dependsOn(licenseAssets) }
 }

@@ -406,4 +406,23 @@
     <string name="legal_terms">利用規約</string>
     <string name="legal_link_error">リンクを開けません。長押ししてコピーしてください。</string>
     <string name="legal_load_error">文書を読み込めませんでした。</string>
+    <string name="settings_appearance">外観</string>
+    <string name="appearance_theme">テーマ</string>
+    <string name="appearance_default">デフォルト</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">表示モード</string>
+    <string name="appearance_system">システムに合わせる</string>
+    <string name="appearance_light">ライト</string>
+    <string name="appearance_dark">ダーク</string>
+    <string name="appearance_accent">アクセントカラー</string>
+    <string name="appearance_dynamic">ダイナミックカラー</string>
+    <string name="appearance_dynamic_info">壁紙に基づくシステムの配色を使います。オフにするとアクセントカラーを選べます。</string>
+    <string name="accent_indigo">インディゴ</string>
+    <string name="accent_blue">ブルー</string>
+    <string name="accent_purple">パープル</string>
+    <string name="accent_pink">ピンク</string>
+    <string name="accent_red">レッド</string>
+    <string name="accent_orange">オレンジ</string>
+    <string name="accent_green">グリーン</string>
+    <string name="accent_cyan">シアン</string>
 </resources>

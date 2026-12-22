@@ -42,7 +42,7 @@ internal fun ChannelMemberPreview(members: List<Member>, modifier: Modifier = Mo
     val blocked = member != null && member.id in blockedIDs
     val name = if (blocked) stringResource(R.string.blocked_user) else member?.name.orEmpty()
     val description = if (blocked) name else member?.accessibilityLabel(LocalContext.current)
-    val style = LocalTextStyle.current.copy(fontSize = 11.sp, lineHeight = 13.sp, color = Palette.muted)
+    val style = LocalTextStyle.current.copy(fontSize = 11.sp, lineHeight = 13.sp, color = palette.muted)
     val measurer = rememberTextMeasurer()
     val nameWidth = if (name.isEmpty()) 0 else measurer.measure(name, style, softWrap = false, maxLines = 1).size.width
     val firstCharacterEnd = if (name.isEmpty()) 0 else BreakIterator.getCharacterInstance().apply { setText(name) }.next()
@@ -50,7 +50,7 @@ internal fun ChannelMemberPreview(members: List<Member>, modifier: Modifier = Mo
     SubcomposeLayout(modifier.fillMaxWidth()) { constraints ->
         val textMeasurable = subcompose("summary") {
             Text(summary, Modifier.semantics { if (description != null) contentDescription = "$description, $summary" },
-                fontSize = 11.sp, lineHeight = 13.sp, color = Palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                fontSize = 11.sp, lineHeight = 13.sp, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }.single()
         val text = textMeasurable.measure(Constraints(maxWidth = constraints.maxWidth))
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else members.size * (24.dp.roundToPx() + 5.dp.roundToPx()) + text.width
@@ -60,7 +60,7 @@ internal fun ChannelMemberPreview(members: List<Member>, modifier: Modifier = Mo
         val nicknameWidth = channelPreviewNicknameWidth(width, text.width, members.size, nameWidth, minimumNameWidth, stride, gap)
         val nickname = if (nicknameWidth > 0) subcompose("nickname") {
             Text(name, Modifier.semantics { hideFromAccessibility() }, style = style,
-                color = if (blocked) Palette.disconnect else Palette.muted,
+                color = if (blocked) palette.disconnect else palette.muted,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }.single().measure(Constraints(maxWidth = nicknameWidth)) else null
         val avatars = subcompose("avatars") {

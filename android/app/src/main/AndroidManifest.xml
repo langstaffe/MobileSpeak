@@ -27,6 +27,7 @@
             tools:ignore="UnusedAttribute"
             android:exported="true"
             android:launchMode="singleTop"
+            android:configChanges="uiMode|colorMode"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

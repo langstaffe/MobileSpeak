@@ -5,34 +5,14 @@ import PhotosUI
 import ImageIO
 import UniformTypeIdentifiers
 
-enum Palette {
-    static let background = Color(hex: 0x2B2D31)
-    static let bottom = Color(hex: 0x292B2F)
-    static let card = Color(hex: 0x36393F)
-    static let selected = Color(hex: 0x3A3D42)
-    static let border = Color(hex: 0x3A3E46)
-    static let muted = Color(hex: 0x949BA4)
-    static let text = Color(hex: 0xF2F3F5)
-    static let accent = Color(hex: 0x5865F2)
-    static let green = Color(hex: 0x23A559)
-    static let disconnect = Color(hex: 0xC83F4A)
-    static let warning = Color(hex: 0xFFB340)
-    static var menuDestructive: UIColor {
-        // ponytail: measured for the dark iOS 26 Menu; recheck if its native palette changes.
-        // Its destructive text is lighter than systemRed.
-        if #available(iOS 26.0, *) { return UIColor(red: 1, green: 85 / 255, blue: 90 / 255, alpha: 1) }
-        return .systemRed
-    }
-}
-
 // Keep native menu presentation and coordinator lifetimes at the call site.
 @MainActor enum AppMenu {
     static func action(_ title: String, icon: String, enabled: Bool = true, destructive: Bool = false,
-                       tint: UIColor? = nil, perform: @escaping () -> Void) -> UIAction {
+                       palette: AppPalette = Palette, tint: UIColor? = nil, perform: @escaping () -> Void) -> UIAction {
         var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
         if !enabled { attributes.insert(.disabled) }
-        let color = tint ?? UIColor(destructive ? Palette.disconnect : Palette.accent)
-        let image = UIImage(named: "Icon-" + icon)?.withTintColor(enabled ? color : UIColor(Palette.muted),
+        let color = tint ?? UIColor(destructive ? palette.disconnect : palette.accent)
+        let image = UIImage(named: "Icon-" + icon)?.withTintColor(enabled ? color : UIColor(palette.muted),
                                                                   renderingMode: .alwaysOriginal)
         return UIAction(title: title, image: image, attributes: attributes) { _ in perform() }
     }
@@ -67,20 +47,8 @@ struct AppIcon: View {
 }
 
 extension NetworkGrade {
-    var packetLossColor: Color {
-        switch self {
-        case .good: Color(hex: 0x3DBE78)
-        case .fair: Color(hex: 0xFF8000)
-        case .poor: Color(hex: 0x581C87)
-        }
-    }
-    var color: Color {
-        switch self {
-        case .good: Color(hex: 0x3DBE78)
-        case .fair: Color(hex: 0xE9B44C)
-        case .poor: Color(hex: 0xFF375F)
-        }
-    }
+    var packetLossColor: Color { Palette.network(self, loss: true) }
+    var color: Color { Palette.network(self) }
 }
 
 private struct NetworkPanelHeightKey: PreferenceKey {
@@ -90,6 +58,7 @@ private struct NetworkPanelHeightKey: PreferenceKey {
 
 // Shared core owns all sampling, grades and scale; this view only draws its snapshot.
 struct NetworkQualityPanel: View {
+    @Environment(\.appPalette) private var palette
     var quality: NetworkQuality = NetworkQuality()
     // Include language in the view's inputs even when the network snapshot stays unchanged.
     var language: AppLanguage = AppLanguage.resolve(L10n.language)
@@ -102,22 +71,22 @@ struct NetworkQualityPanel: View {
     private var numbers: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.string("network_latency")).font(.system(size: labelSize))
-            (Text(quality.latencyText).foregroundColor(quality.rttGrade?.color ?? Palette.muted)
-                + Text(" " + L10n.millisecondsUnit + " ± ").foregroundColor(Palette.muted)
-                + Text(quality.deviationText).foregroundColor(quality.deviationGrade?.color ?? Palette.muted))
+            (Text(quality.latencyText).foregroundColor(palette.network(quality.rttGrade))
+                + Text(" " + L10n.millisecondsUnit + " ± ").foregroundColor(palette.muted)
+                + Text(quality.deviationText).foregroundColor(palette.network(quality.deviationGrade)))
                 .font(.system(size: valueSize, weight: .semibold)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-            (Text(L10n.string("network_packet_loss") + " " + L10n.percentPrefix).foregroundColor(Palette.muted)
-                + Text(quality.lossText).foregroundColor(quality.packetLossGrade?.packetLossColor ?? Palette.muted)
-                + Text(L10n.percentSuffix).foregroundColor(Palette.muted))
+            (Text(L10n.string("network_packet_loss") + " " + L10n.percentPrefix).foregroundColor(palette.muted)
+                + Text(quality.lossText).foregroundColor(palette.network(quality.packetLossGrade, loss: true))
+                + Text(L10n.percentSuffix).foregroundColor(palette.muted))
                 .font(.system(size: labelSize)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-        }.foregroundStyle(Palette.muted)
+        }.foregroundStyle(palette.muted)
             .accessibilityElement(children: .ignore).accessibilityLabel(quality.accessibilitySummary)
     }
     var chart: some View {
         Canvas { context, size in
             let font = Font.system(size: min(labelSize, 16)).monospacedDigit()
-            let upper = context.resolve(Text(quality.axisText + " " + L10n.millisecondsUnit).font(font).foregroundColor(Palette.muted))
-            let middle = context.resolve(Text(quality.midAxisText + " " + L10n.millisecondsUnit).font(font).foregroundColor(Palette.muted))
+            let upper = context.resolve(Text(quality.axisText + " " + L10n.millisecondsUnit).font(font).foregroundColor(palette.muted))
+            let middle = context.resolve(Text(quality.midAxisText + " " + L10n.millisecondsUnit).font(font).foregroundColor(palette.muted))
             let upperSize = upper.measure(in: size)
             let middleSize = middle.measure(in: size)
             let labelWidth = max(upperSize.width, middleSize.width)
@@ -129,7 +98,7 @@ struct NetworkQualityPanel: View {
             for fraction in [CGFloat(0), 0.5, 1] {
                 let y = top + height * fraction
                 var line = Path(); line.move(to: CGPoint(x: left, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
-                context.stroke(line, with: .color(Palette.muted.opacity(0.25)), lineWidth: 0.5)
+                context.stroke(line, with: .color(palette.muted.opacity(0.25)), lineWidth: 0.5)
             }
             context.draw(upper, at: CGPoint(x: labelWidth, y: top), anchor: .trailing)
             context.draw(middle, at: CGPoint(x: labelWidth, y: top + height / 2), anchor: .trailing)
@@ -145,18 +114,18 @@ struct NetworkQualityPanel: View {
                 let shading: GraphicsContext.Shading
                 if let p = sample.packetLossFraction, let lossGrade = sample.packetLossGrade, p > 0 {
                     if p == 1 {
-                        shading = .color(lossGrade.packetLossColor)
+                        shading = .color(palette.network(lossGrade, loss: true))
                     } else {
                         let t = 1 - p
                         shading = .linearGradient(Gradient(stops: [
-                            .init(color: sample.grade.color, location: 0),
-                            .init(color: sample.grade.color, location: t),
-                            .init(color: lossGrade.packetLossColor, location: t),
-                            .init(color: lossGrade.packetLossColor, location: 1)
+                            .init(color: palette.network(sample.grade), location: 0),
+                            .init(color: palette.network(sample.grade), location: t),
+                            .init(color: palette.network(lossGrade, loss: true), location: t),
+                            .init(color: palette.network(lossGrade, loss: true), location: 1)
                         ]), startPoint: CGPoint(x: rect.midX, y: rect.minY), endPoint: CGPoint(x: rect.midX, y: rect.maxY))
                     }
                 } else {
-                    shading = .color(sample.grade.color)
+                    shading = .color(palette.network(sample.grade))
                 }
                 context.fill(path, with: shading)
             }
@@ -389,6 +358,7 @@ struct AvatarCropCanvas: UIViewRepresentable {
 }
 
 struct AvatarCropPage: View {
+    @Environment(\.appPalette) private var palette
     let image: UIImage
     let selection: Int
     let onDismiss: () -> Void
@@ -401,7 +371,7 @@ struct AvatarCropPage: View {
                 let side = max(100, min(420, min(geometry.size.width - 32, geometry.size.height * 0.55)))
                 ScrollView {
                     VStack(spacing: 20) {
-                        Text(L10n.string("avatar_crop_hint")).font(.footnote).foregroundStyle(Palette.muted)
+                        Text(L10n.string("avatar_crop_hint")).font(.footnote).foregroundStyle(palette.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         AvatarCropCanvas(image: image, crop: $crop)
                             .allowsHitTesting(!saving)
@@ -418,7 +388,7 @@ struct AvatarCropPage: View {
                             .accessibilityAction(named: Text(L10n.string("avatar_crop_right"))) { if !saving { crop.move(dx: 0.1, dy: 0, in: image.size) } }
                         Text(L10n.string("avatar_crop_zoom")).frame(maxWidth: .infinity, alignment: .leading)
                         Slider(value: Binding(get: { crop.zoom }, set: { crop.zoom = $0; crop.move(dx: 0, dy: 0, in: image.size) }), in: 1...4).accessibilityLabel(L10n.string("avatar_crop_zoom"))
-                        if failed { Text(L10n.string("avatar_crop_error")).foregroundStyle(Palette.disconnect) }
+                        if failed { Text(L10n.string("avatar_crop_error")).foregroundStyle(palette.disconnect) }
                         Button {
                             guard !saving else { return }
                             saving = true
@@ -431,9 +401,9 @@ struct AvatarCropPage: View {
                         } label: {
                             HStack { if saving { ProgressView() }; Text(L10n.string(saving ? "avatar_crop_saving" : "avatar_crop_use")) }
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                        }.buttonStyle(.borderedProminent).tint(Palette.accent)
+                        }.appProminent(palette)
                     }.padding(16).disabled(saving)
-                }.background(Palette.background)
+                }.background(palette.background)
             }
             .navigationTitle(L10n.string("avatar_crop_title"))
             .navigationBarTitleDisplayMode(.inline)
@@ -614,22 +584,28 @@ private struct PageTitle: View {
     }
 }
 private extension View {
+    func memberSurface(_ palette: AppPalette) -> some View {
+        padding(.horizontal, palette.glass ? 12 : 0).padding(.vertical, palette.glass ? 5 : 0)
+            .background(palette.glass ? palette.card : .clear, in: RoundedRectangle(cornerRadius: palette.cardRadius))
+    }
+
     @ViewBuilder func adaptiveSheetHeight(_ height: CGFloat) -> some View {
         if #available(iOS 16.0, *) { presentationDetents([.height(height)]) }
         else { self }
     }
 
-    @ViewBuilder func channelSheetBackground() -> some View {
+    @ViewBuilder func channelSheetBackground(_ paletteBackground: Color) -> some View {
         if #available(iOS 16.4, *) {
             // Keep the native glass appearance while filling the entire sheet.
-            presentationBackground { Palette.background }
+            presentationBackground { paletteBackground }
         } else {
-            background(Palette.background.ignoresSafeArea())
+            background(paletteBackground.ignoresSafeArea())
         }
     }
 }
 @main struct MobileSpeakApp: App {
     @StateObject private var client = Client.shared
+    @StateObject private var appearance = AppearanceSettings()
     @StateObject private var language = LanguageSettings()
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -644,8 +620,7 @@ private extension View {
                 .onChange(of: language.systemLanguage) { _ in
                     if language.selection == .system { client.refreshLocalizedNotices() }
                 }
-                .preferredColorScheme(.dark)
-                .tint(Palette.accent)
+                .modifier(AppAppearance(settings: appearance))
                 .onAppear { client.setAppActive(phase == .active) }
                 .onChange(of: phase) { phase in
                     client.setAppActive(phase == .active)
@@ -682,6 +657,7 @@ private extension View {
     }
 }
 struct Avatar: View {
+    @Environment(\.appPalette) private var palette
     let name: String
     var path: String? = nil
     var speaking = false
@@ -691,9 +667,9 @@ struct Avatar: View {
     var body: some View {
         ZStack {
             ZStack {
-                Palette.accent
+                palette.fill
                 if member?.statusIcon == nil {
-                    Text(String(name.prefix(2)).uppercased()).font(.system(size: size * 0.36, weight: .bold))
+                    Text(String(name.prefix(2)).uppercased()).font(.system(size: size * 0.36, weight: .bold)).foregroundStyle(palette.onFill)
                 }
                 if let path { LocalImage(path: path).frame(width: size, height: size) }
             }
@@ -702,41 +678,48 @@ struct Avatar: View {
             .frame(width: size, height: size).clipShape(Circle())
             if let icon = member?.statusIcon {
                 AppIcon(name: icon, size: markSize)
-                    .foregroundStyle(icon == "afk" ? Palette.disconnect : Color(hex: 0xF2F3F5))
+                    .foregroundStyle(icon == "afk" ? palette.badge : Color(hex: 0xF2F3F5))
+                    .background {
+                        if !palette.original && icon != "afk" && path != nil {
+                            Circle().fill(.black.opacity(0.58)).padding(-2)
+                        }
+                    }
             }
         }
             .frame(width: size, height: size).clipShape(Circle())
-            .overlay(Circle().strokeBorder(speaking ? Palette.green : .clear, lineWidth: 3))
+            .overlay(Circle().strokeBorder(speaking ? palette.green : .clear, lineWidth: 3))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(member?.accessibilityLabel ?? name)
     }
 }
 private struct BlockedAvatar: View {
+    @Environment(\.appPalette) private var palette
     var size: CGFloat = 34
 
     var body: some View {
-        Circle().fill(Color(hex: 0x202225))
+        Circle().fill(palette.blocked)
             .frame(width: size, height: size)
-            .overlay(AppIcon(name: "member-block", size: size == 24 ? 16 : 22).foregroundStyle(Palette.disconnect))
+            .overlay(AppIcon(name: "member-block", size: size == 24 ? 16 : 22).foregroundStyle(palette.disconnect))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(L10n.string("blocked_user"))
     }
 }
 
-struct ChannelCard<ChatDestination: View>: View {
+struct ChannelCard: View {
+    @Environment(\.appPalette) private var palette
     var blockedIDs: Set<UInt64> = []
     let channel: Channel
     let members: [Member]
     let selected: Bool
     let unread: Int
     let onDetails: () -> Void
-    let chatDestination: () -> ChatDestination
+    let onChat: () -> Void
 
     var body: some View {
         let unreadLabel = unread > 0 ? L10n.format("chat_unread", unread) : ""
         let chatIcon = AppIcon(name: "channel-chat", size: 28).frame(width: 48, height: 48)
-            .background(Palette.bottom).clipShape(RoundedRectangle(cornerRadius: 10))
-            .foregroundStyle(selected ? Color.white : Palette.muted.opacity(0.45))
+            .background(palette.bottom).clipShape(RoundedRectangle(cornerRadius: 10))
+            .foregroundStyle(selected ? palette.icon : palette.muted.opacity(0.45))
             .overlay(alignment: .topTrailing) {
                 UnreadBadge(count: unread).offset(x: 5, y: -5).accessibilityHidden(true)
             }
@@ -747,6 +730,7 @@ struct ChannelCard<ChatDestination: View>: View {
                     HStack(spacing: 11) {
                         ChannelIcon(channel: channel)
                         Text(channel.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            .foregroundStyle(selected && palette.glass ? palette.onSelected : palette.text)
                         Spacer(minLength: 0)
                     }.frame(minHeight: 48)
                         .padding(.trailing, selected || unread > 0 ? 56 : 0)
@@ -759,20 +743,21 @@ struct ChannelCard<ChatDestination: View>: View {
                 .accessibilityValue(selected ? "" : unreadLabel)
 
             if selected {
-                NavigationLink(destination: chatDestination()) { chatIcon }
+                Button(action: onChat) { chatIcon }
                     .accessibilityLabel(L10n.format("channel_chat_open", channel.name))
                     .accessibilityValue(unreadLabel)
             } else if unread > 0 {
                 chatIcon.allowsHitTesting(false).accessibilityHidden(true)
             }
         }.padding(10).padding(.leading, 4)
-            .background(selected ? Palette.selected : Palette.card)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? Palette.accent : Palette.border, lineWidth: selected ? 2 : 1))
+            .background(selected ? palette.selected : palette.card)
+            .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
+            .overlay(RoundedRectangle(cornerRadius: palette.cardRadius).stroke(selected ? palette.accent : palette.border, lineWidth: selected ? 2 : palette.glass ? 0 : 1))
     }
 }
 
 struct ChannelMemberPreview: View {
+    @Environment(\.appPalette) private var palette
     let members: [Member]
     let summary: String
     var blockedIDs: Set<UInt64> = []
@@ -797,14 +782,14 @@ struct ChannelMemberPreview: View {
     var body: some View {
         if !members.isEmpty {
             let font = UIFont.systemFont(ofSize: 11, weight: legibilityWeight == .bold ? .semibold : .regular)
-            let text = ChannelMemberPreviewText(text: summary, font: font)
+            let text = ChannelMemberPreviewText(text: summary, font: font, color: palette.muted)
             let textSize = text.size
             GeometryReader { proxy in
                 Group {
                     if members.count == 1, let member = members.first {
                         let blocked = blockedIDs.contains(member.id)
                         let displayName = blocked ? L10n.string("blocked_user") : member.name
-                        let name = ChannelMemberPreviewText(text: displayName, font: font, color: blocked ? Palette.disconnect : Palette.muted)
+                        let name = ChannelMemberPreviewText(text: displayName, font: font, color: blocked ? palette.disconnect : palette.muted)
                         let minimum = ChannelMemberPreviewText(text: String(displayName.prefix(1)) + "…", font: font).size.width
                         let nameWidth = Self.nicknameWidth(width: proxy.size.width, textWidth: textSize.width,
                             memberCount: members.count, nameWidth: name.size.width, minimumNameWidth: minimum)
@@ -859,6 +844,7 @@ private struct ChannelMemberPreviewText: UIViewRepresentable {
     }
 }
 struct UnreadBadge: View {
+    @Environment(\.appPalette) private var palette
     let count: Int
     var body: some View {
         if count > 0 {
@@ -867,7 +853,7 @@ struct UnreadBadge: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, count > 9 ? 5 : 0)
                 .frame(minWidth: 18, minHeight: 18)
-                .background(Palette.disconnect, in: Capsule())
+                .background(palette.badge, in: Capsule())
                 .allowsHitTesting(false)
         }
     }
@@ -892,6 +878,7 @@ struct LocalImage: View {
     }
 }
 struct GroupIconImage: View {
+    @Environment(\.appPalette) private var palette
     let icon: GroupIcon
     var body: some View {
         Group {
@@ -900,10 +887,10 @@ struct GroupIconImage: View {
             } else if let label = icon.builtinLabel {
                 ZStack(alignment: .bottomTrailing) {
                     Image("Icon-avatar-placeholder").renderingMode(.template)
-                        .resizable().scaledToFit().foregroundStyle(Palette.muted)
+                        .resizable().scaledToFit().foregroundStyle(palette.muted)
                         .frame(width: 17, height: 17)
                     Text(label).font(.system(size: 9, weight: .black))
-                        .foregroundStyle(Palette.disconnect).offset(x: 1, y: 1)
+                        .foregroundStyle(palette.disconnect).offset(x: 1, y: 1)
                 }
             }
         }
@@ -987,6 +974,7 @@ extension View {
 }
 
 private struct VoiceAudioButtonStyle: ButtonStyle {
+    @Environment(\.appPalette) private var palette
     let dragging: Bool
     let reduceMotion: Bool
     @Environment(\.isEnabled) private var enabled
@@ -997,7 +985,7 @@ private struct VoiceAudioButtonStyle: ButtonStyle {
             ZStack {
                 if pressed {
                     Circle()
-                        .fill(Color(hex: 0xF2F3F5).opacity(0.1))
+                        .fill(palette.text.opacity(0.1))
                         .frame(width: 44, height: 44)
                         .transition(.asymmetric(insertion: .scale(scale: 0.4).combined(with: .opacity), removal: .opacity))
                 }
@@ -1012,6 +1000,8 @@ private struct VoiceAudioButtonStyle: ButtonStyle {
 // UIKit owns the pan and spring so a new press can stop at the presentation frame on iOS 15.
 private struct VoiceDrawerHost: UIViewControllerRepresentable {
     let content: AnyView
+    let glass: Bool
+    let footerHeight: CGFloat
     let connected: Bool
     let expanded: Bool
     let travel: CGFloat
@@ -1022,6 +1012,7 @@ private struct VoiceDrawerHost: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> VoiceDrawerController { VoiceDrawerController() }
     func updateUIViewController(_ controller: VoiceDrawerController, context: Context) {
         controller.configure(content: content, connected: connected, expanded: expanded, travel: travel,
+                             glass: glass, footerHeight: footerHeight,
                              reduceMotion: reduceMotion, onExpanded: onExpanded, onTouch: onTouch)
     }
     static func dismantleUIViewController(_ controller: VoiceDrawerController, coordinator: ()) { controller.cancelMotion() }
@@ -1033,7 +1024,15 @@ private final class DrawerHitView: UIView {
     var onPress: (() -> Void)?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01, bounds.contains(point),
-              let pane, (currentFrame?() ?? pane.frame).contains(point) else { return nil }
+              let pane else { return nil }
+        let visible = currentFrame?() ?? pane.frame
+        guard visible.contains(point) else { return nil }
+        let radius = pane.layer.cornerRadius
+        if radius > 0 {
+            let corners: UIRectCorner = pane.layer.maskedCorners.contains(.layerMinXMaxYCorner) ? .allCorners : [.topLeft, .topRight]
+            guard UIBezierPath(roundedRect: visible, byRoundingCorners: corners,
+                               cornerRadii: CGSize(width: radius, height: radius)).contains(point) else { return nil }
+        }
         if event?.allTouches?.contains(where: { $0.phase == .began }) == true { onPress?() }
         // The model frame already holds the spring's destination; route taps to the visible header.
         let frame = currentFrame?() ?? pane.frame
@@ -1058,8 +1057,11 @@ private final class DrawerPanRecognizer: UIPanGestureRecognizer {
 }
 
 final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate {
+    static let headerHeight: CGFloat = 56
+    private var footerHeight: CGFloat = 0
     private let host = UIHostingController(rootView: AnyView(EmptyView()))
     private let pane = UIView()
+    private var glassBackdrop: UIVisualEffectView?
     private var animator: UIViewPropertyAnimator?
     private var springOrigin = CGRect.zero
     private var connected = false
@@ -1088,12 +1090,12 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
         super.viewDidLoad()
         view.clipsToBounds = true
         view.addSubview(pane)
-        pane.backgroundColor = UIColor(Palette.bottom)
+        pane.backgroundColor = .clear
         pane.accessibilityIdentifier = "voice-drawer"
         pane.clipsToBounds = true
         addChild(host); pane.addSubview(host.view); host.didMove(toParent: self)
         host.view.autoresizingMask = []
-        host.view.backgroundColor = UIColor(Palette.bottom)
+        host.view.backgroundColor = .clear
         host.view.clipsToBounds = true
         let hitView = view as! DrawerHitView
         hitView.pane = pane
@@ -1106,11 +1108,44 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
         }
         view.addGestureRecognizer(pan)
     }
-    func configure(content: AnyView, connected: Bool, expanded: Bool, travel: CGFloat, reduceMotion: Bool,
+    private func configureGlass(_ enabled: Bool) {
+        guard #available(iOS 26, *), enabled != (glassBackdrop != nil) else { return }
+        // A fast spring applies its initial velocity to position and bounds differently.
+        // Pin the clipping pane to the glass bottom so only its height animates.
+        let frame = pane.frame
+        pane.layer.anchorPoint = CGPoint(x: 0.5, y: enabled ? 1 : 0.5)
+        pane.frame = frame
+        if enabled {
+            // A fixed half-height radius turns the same capsule into a rounded panel as it grows.
+            let radius = Self.headerHeight / 2
+            let backdrop = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+            backdrop.isUserInteractionEnabled = false
+            backdrop.cornerConfiguration = .uniformCorners(radius: .fixed(radius))
+            backdrop.frame = pane.frame
+            view.insertSubview(backdrop, belowSubview: pane)
+            glassBackdrop = backdrop
+            pane.layer.cornerCurve = .continuous
+            pane.layer.cornerRadius = radius
+        } else {
+            glassBackdrop?.removeFromSuperview()
+            glassBackdrop = nil
+            pane.layer.cornerCurve = .circular
+            pane.layer.cornerRadius = 0
+        }
+        view.clipsToBounds = !enabled
+    }
+    func configure(content: AnyView, connected: Bool, expanded: Bool, travel: CGFloat, glass: Bool = false,
+                   footerHeight: CGFloat = 0, reduceMotion: Bool,
                    onExpanded: @escaping (Bool) -> Void, onTouch: @escaping (Bool) -> Void) {
         loadViewIfNeeded()
         let connectionChanged = self.connected != connected
-        let resized = self.travel != travel
+        let resized = self.travel != travel || glass != (glassBackdrop != nil) || self.footerHeight != footerHeight
+        configureGlass(glass)
+        if self.footerHeight != footerHeight {
+            self.footerHeight = footerHeight
+            pane.layer.maskedCorners = footerHeight > 0 ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        }
         let changed = self.expanded != (connected && expanded)
         let continueClosing = automaticallyClosing && !(connected && expanded)
         let stopAnimation = reduceMotion && !self.reduceMotion
@@ -1166,11 +1201,11 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
     }
     private var offset: CGFloat {
         let frame = presentationFrame
-        let collapsed = min(64, view.bounds.height)
+        let collapsed = min(Self.headerHeight, view.bounds.height)
         // Keep the visible drawer height when an error banner or window change resizes the container.
         return frame.height > collapsed ? frame.height - collapsed : view.bounds.height - frame.minY - collapsed
     }
-    private var resistanceLimit: CGFloat { min(16, max(0, view.bounds.height - 64 - travel)) }
+    private var resistanceLimit: CGFloat { min(16, max(0, view.bounds.height - Self.headerHeight - travel)) }
     private func releaseClickBlock() {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.gestureValid else { return }
@@ -1178,11 +1213,15 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
         }
     }
     private func render(_ offset: CGFloat) {
-        let collapsed = min(64, view.bounds.height)
+        let collapsed = min(Self.headerHeight, view.bounds.height)
         let height = min(view.bounds.height, collapsed + max(0, offset))
         // Keep SwiftUI's content laid out at its expanded size; only reveal it as the pane rises.
         host.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: min(view.bounds.height, collapsed + travel))
-        pane.frame = CGRect(x: 0, y: view.bounds.height - height - min(0, offset), width: view.bounds.width, height: height)
+        let overshoot = glassBackdrop == nil ? min(0, offset) : 0
+        pane.frame = CGRect(x: 0, y: view.bounds.height - height - overshoot, width: view.bounds.width, height: height)
+        // Only the material extends behind the fixed PTT controls. The pan stays above them.
+        glassBackdrop?.frame = CGRect(origin: pane.frame.origin,
+                                      size: CGSize(width: pane.bounds.width, height: height + footerHeight))
     }
     private func stopSpring() {
         guard let animator else { return }
@@ -1278,28 +1317,34 @@ struct PushToTalkPress {
 }
 
 struct PushToTalkButton: View {
+    @Environment(\.appPalette) private var palette
     @Environment(\.sizeCategory) private var sizeCategory
     let available: Bool
     let transmitting: Bool
     let token: String
     let begin: () -> String?
     let end: (String) -> Void
+    var switching = false
     var body: some View {
-        let title = L10n.string(transmitting ? "voice_push_to_talk_active" : "voice_push_to_talk_hold")
-        let visibleTitle = !transmitting && sizeCategory.isAccessibilityCategory ? L10n.string("voice_hold_compact") : title
+        let loading = switching && palette.glass && !transmitting
+        let title = L10n.string(loading ? "settings_audio_switching" : transmitting ? "voice_push_to_talk_active" : "voice_push_to_talk_hold")
+        let visibleTitle = !loading && !transmitting && sizeCategory.isAccessibilityCategory ? L10n.string("voice_hold_compact") : title
         Button {} label: {
             HStack(spacing: 10) {
-                AppIcon(name: "mic-on", size: 20).accessibilityHidden(true)
+                if loading {
+                    ProgressView().controlSize(.small).tint(palette.text).accessibilityHidden(true)
+                } else {
+                    AppIcon(name: palette.glass && transmitting ? "waveform" : "mic-on", size: 20).accessibilityHidden(true)
+                }
                 Text(visibleTitle)
                     .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
             }
-            .font(.headline).foregroundStyle(.white)
+            .font(.headline).foregroundStyle(!available && palette.glass ? palette.text : .white)
             .frame(maxWidth: .infinity, minHeight: 56)
         }
         // Match Join Channel's complete native style, including its added label insets.
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.roundedRectangle(radius: 14))
-        .tint(available ? (transmitting ? Palette.green : Palette.accent) : Palette.muted)
+        .appProminent(palette, tint: available ? (transmitting ? palette.transmitting : palette.fill) : palette.muted)
+        .buttonBorderShape(.roundedRectangle(radius: palette.glass ? 35 : 14))
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(!available)
@@ -1432,22 +1477,19 @@ final class PushToTalkTouchRecognizer: UIGestureRecognizer, UIGestureRecognizerD
 }
 
 struct PushToTalkBar: View {
+    @Environment(\.appPalette) private var palette
     @Environment(\.sizeCategory) private var sizeCategory
     @ObservedObject var client: Client
-    var showsTarget = false
+    var inGlassDrawer = false
     var body: some View {
         if client.speech.mode == .pushToTalk {
             VStack(spacing: sizeCategory.isAccessibilityCategory ? 4 : 8) {
-                if showsTarget {
-                    Text(L10n.format("voice_push_to_talk_channel", client.state.channels.first { $0.id == client.currentChannel }?.name ?? L10n.string("status_disconnected")))
-                        .font(.caption).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("push-to-talk-channel")
-                }
                 PushToTalkButton(available: client.speech.available && client.audioProcessingStatus != "switching" && !client.muted && !client.audioBusy && !client.needsMicrophonePermission,
                     transmitting: client.speech.transmitting, token: client.speech.token,
-                    begin: client.beginPushToTalk, end: { client.endPushToTalk(token: $0) })
+                    begin: client.beginPushToTalk, end: { client.endPushToTalk(token: $0) },
+                    switching: client.audioProcessingStatus == "switching")
                 if client.connected && !client.muted && client.needsMicrophonePermission {
-                    Button {
+                    let permission = Button {
                         Task { await client.requestPushToTalkPermission() }
                     } label: {
                         Text(L10n.string(client.microphonePermission == .denied ? "voice_microphone_settings" : "voice_microphone_allow"))
@@ -1455,11 +1497,20 @@ struct PushToTalkBar: View {
                     }
                     .font(.footnote).frame(minHeight: 44).disabled(client.audioBusy)
                     .accessibilityIdentifier("push-to-talk-permission")
+                    if inGlassDrawer {
+                        // Long permission labels must leave room for a scrollable drawer on compact screens.
+                        permission.dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            .padding(.horizontal, 8)
+                    } else {
+                        permission.padding(.horizontal, palette.glass ? 16 : 0)
+                            .appGlass(palette, radius: 22)
+                    }
                 }
             }
-            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 8)
+            .padding(.horizontal, inGlassDrawer ? 22 : 20)
+            .padding(.top, inGlassDrawer ? 0 : 12).padding(.bottom, inGlassDrawer ? 10 : 8)
             .fixedSize(horizontal: false, vertical: true)
-            .background(Palette.bottom)
+            .background(palette.glass ? .clear : palette.bottom)
         }
     }
 }
@@ -1495,9 +1546,9 @@ final class DrawerNavigationController: UINavigationController, UINavigationCont
         setNavigationBarHidden(true, animated: false)
         interactivePopGestureRecognizer?.isEnabled = false
         if #available(iOS 26.0, *) { interactiveContentPopGestureRecognizer?.isEnabled = false }
-        view.backgroundColor = UIColor(Palette.bottom)
+        view.backgroundColor = .clear
         view.clipsToBounds = true
-        home.view.backgroundColor = UIColor(Palette.bottom)
+        home.view.backgroundColor = .clear
         setViewControllers([home], animated: false)
     }
 
@@ -1522,7 +1573,7 @@ final class DrawerNavigationController: UINavigationController, UINavigationCont
         } else {
             page = requestedPage
             let controller = UIHostingController(rootView: detailContent)
-            controller.view.backgroundColor = UIColor(Palette.bottom)
+            controller.view.backgroundColor = .clear
             detail = controller
             switching = animated
             setViewControllers([home, controller], animated: animated)
@@ -1549,6 +1600,7 @@ final class DrawerNavigationController: UINavigationController, UINavigationCont
 }
 
 struct HomeView: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     @EnvironmentObject private var language: LanguageSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1567,6 +1619,7 @@ struct HomeView: View {
     @State private var channelReport: MemberTarget?
     @State private var memberReport: MemberTarget?
     @State private var channelSheet = ChannelSheetState()
+    @State private var channelChat: Channel?
     @State private var privateChatMember: Member?
     @State private var channelPrivateChatTransition = ChannelPrivateChatTransition()
     @State private var editingChannel: ChannelEditSelection?
@@ -1583,86 +1636,168 @@ struct HomeView: View {
     @State private var channelMemberListHeight: CGFloat = 52
     @State private var viewportHeight = UIScreen.main.bounds.height
     @State private var serverEventsTarget: ServerConnectionTarget?
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 11) {
-                if let server = client.state.server, let target = client.state.serverConnectionTarget {
-                    Button { serverEventsTarget = target } label: {
-                        HStack(spacing: 11) {
-                            AppIcon(name: "server-events", size: 28).foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .accessibilityHidden(true)
-                            Text(server).font(.system(size: 16, weight: .heavy)).lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.format("server_events_open", server))
-                } else {
-                    if let server = client.state.server {
-                        Avatar(name: server).accessibilityHidden(true)
-                    } else {
-                        Image("AppLogo").resizable().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityLabel("MobileSpeak")
-                    }
-                    Text(client.state.server ?? "MobileSpeak").font(.system(size: 16, weight: .heavy)).lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                if client.connected || client.busy {
-                    Button { client.disconnect() } label: {
-                        Image("Icon-off").renderingMode(.original).resizable().scaledToFit()
+    @ViewBuilder private var homeHeader: some View {
+        HStack(spacing: 11) {
+            if let server = client.state.server, let target = client.state.serverConnectionTarget {
+                Button { serverEventsTarget = target } label: {
+                    HStack(spacing: 11) {
+                        AppIcon(name: "server-events", size: 28).foregroundStyle(palette.icon)
                             .frame(width: 34, height: 34)
-                            .frame(width: 44, height: 44)
-                    }.buttonStyle(.plain).accessibilityLabel(L10n.string("action_disconnect"))
+                            .accessibilityHidden(true)
+                        Text(server).font(.system(size: 16, weight: .heavy)).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-            }.padding(.horizontal, 14).frame(height: 64)
-            Divider()
-            if let error = client.error {
-                HStack {
-                    Text(error).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                    Button { client.error = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel(L10n.string("accessibility_close_error"))
-                }.padding(.leading, 16).background(Color(hex: 0x542A30))
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.format("server_events_open", server))
+            } else {
+                if let server = client.state.server {
+                    Avatar(name: server).accessibilityHidden(true)
+                } else {
+                    Image("AppLogo").resizable().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityLabel("MobileSpeak")
+                }
+                Text(client.state.server ?? "MobileSpeak").font(.system(size: 16, weight: .heavy)).lineLimit(1)
+                Spacer(minLength: 0)
             }
-            GeometryReader { proxy in
-                ZStack(alignment: .bottom) {
-                    ZStack {
-                        Group {
-                            if client.busy { VStack(spacing: 20) { ProgressView(); Text(L10n.string(client.reconnecting ? "status_reconnecting" : "status_connecting_server")) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
-                            else if !client.connected { if client.bookmarks.isEmpty { empty } else { bookmarkList } }
-                            else {
-                                ZStack {
-                                    channels
-                                        .opacity(tab == 0 ? 1 : 0)
-                                        .allowsHitTesting(tab == 0)
-                                        .accessibilityHidden(tab != 0)
-                                    members
-                                        .opacity(tab == 1 ? 1 : 0)
-                                        .allowsHitTesting(tab == 1)
-                                        .accessibilityHidden(tab != 1)
-                                }
-                            }
-                        }
-                        .opacity(tab == 2 ? 0 : 1)
-                        .allowsHitTesting(tab != 2)
-                        .accessibilityHidden(tab == 2)
-                        settings
-                            .opacity(tab == 2 ? 1 : 0)
-                            .allowsHitTesting(tab == 2)
-                            .accessibilityHidden(tab != 2)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.bottom, 64)
-                    voiceDrawer(availableHeight: proxy.size.height)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle()).clipped()
+            if client.connected || client.busy {
+                Button { client.disconnect() } label: {
+                    Image("Icon-off").renderingMode(.original).resizable().scaledToFit()
+                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel(L10n.string("action_disconnect"))
             }
+        }.padding(.horizontal, 14).frame(height: palette.glass ? 52 : 64)
+            .appGlass(palette).padding(.horizontal, palette.glass ? 12 : 0)
+            .padding(.vertical, palette.glass ? 6 : 0)
+        if !palette.glass { Divider() }
+        if let error = client.error {
+            let banner = HStack(spacing: 8) {
+                if palette.glass {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(palette.disconnect).accessibilityHidden(true)
+                }
+                Text(error).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, palette.glass ? 10 : 0)
+                Button { client.error = nil } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(L10n.string("accessibility_close_error"))
+            }.padding(.leading, 16)
+            if palette.glass {
+                banner.appGlass(palette, radius: 22)
+                    .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 6)
+            } else {
+                banner.background(palette.errorBackground)
+            }
+        }
+    }
+
+    @ViewBuilder private var homeFooter: some View {
+        if #available(iOS 26, *), palette.glass {
+            GlassTabs(selection: $tab, channels: client.channelUnreadTotal, members: client.privateUnreadTotal)
+                .frame(height: 64).padding(.top, 18)
+        } else {
+            // On short screens the PTT permission prompt can wrap and squeeze the drawer below 44 pt.
+            let compactPTT = viewportHeight < 600 && sizeCategory.isAccessibilityCategory && client.speech.mode == .pushToTalk
             PushToTalkBar(client: client)
             HStack {
                 navigation(L10n.string("tab_channels"), "channels", 0)
                 navigation(L10n.string("tab_members"), "members", 1)
                 navigation(L10n.string("tab_settings"), "settings", 2)
-            }.padding(.top, 10).padding(.bottom, 8).background(Palette.bottom.ignoresSafeArea(edges: .bottom))
+            }
+            // Classic labels end about 3.3 pt above the button edge. Match the glass label gap (~30.7 pt).
+            .padding(.top, compactPTT ? 0 : 10).padding(.bottom, 27.33).background(palette.bottom)
         }
-        .foregroundStyle(Color(hex: 0xF2F3F5))
-        .background(Palette.background.ignoresSafeArea())
+    }
+
+    private var homePages: some View {
+        ZStack {
+            Group {
+                if client.busy { VStack(spacing: 20) { ProgressView(); Text(L10n.string(client.reconnecting ? "status_reconnecting" : "status_connecting_server")) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                else if !client.connected { if client.bookmarks.isEmpty { empty } else { bookmarkList } }
+                else {
+                    ZStack {
+                        channels
+                            .opacity(tab == 0 ? 1 : 0)
+                            .allowsHitTesting(tab == 0)
+                            .accessibilityHidden(tab != 0)
+                        members
+                            .opacity(tab == 1 ? 1 : 0)
+                            .allowsHitTesting(tab == 1)
+                            .accessibilityHidden(tab != 1)
+                    }
+                }
+            }
+            .opacity(tab == 2 ? 0 : 1)
+            .allowsHitTesting(tab != 2)
+            .accessibilityHidden(tab == 2)
+            settings
+                .opacity(tab == 2 ? 1 : 0)
+                .allowsHitTesting(tab == 2)
+                .accessibilityHidden(tab != 2)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func homeLayout(bottomInset: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if !palette.glass { homeHeader }
+            GeometryReader { space in
+                GeometryReader { viewport in
+                    ZStack(alignment: .bottom) {
+                        // Lists draw under the glass and can scroll clear of both the header and PTT.
+                        homePages
+                            .padding(.bottom, palette.glass ? 0 : VoiceDrawerController.headerHeight)
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                if palette.glass {
+                                    Color.clear.frame(height: VoiceDrawerController.headerHeight).allowsHitTesting(false)
+                                }
+                            }
+                        voiceDrawer(availableHeight: viewport.size.height,
+                                    footerHeight: palette.glass ? max(0, space.size.height - viewport.size.height) : 0)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if palette.glass { PushToTalkBar(client: client, inGlassDrawer: true) }
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if palette.glass { VStack(spacing: 0) { homeHeader } }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if palette.glass {
+                    // The 64 pt UITabBar already leaves about 11 pt below the visible capsule.
+                    let capsuleGap: CGFloat = 18
+                    let nativeGap: CGFloat = 11
+                    VStack(spacing: 0) { homeFooter }
+                        .padding(.bottom, capsuleGap - nativeGap - min(bottomInset, 34))
+                }
+            }
+            if !palette.glass { homeFooter }
+        }
+        // Measure the classic tab row from the screen edge, keeping keyboard avoidance.
+        .ignoresSafeArea(.container, edges: palette.glass ? [] : .bottom)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            homeLayout(bottomInset: proxy.safeAreaInsets.bottom)
+                .onAppear { viewportHeight = proxy.size.height }
+                .onChange(of: proxy.size.height) { viewportHeight = $0 }
+        }
+        .foregroundStyle(palette.text)
+        .background(palette.background.ignoresSafeArea())
         .background(privateChatLink)
+        // A channel list refresh must not pop an active conversation with its source card.
+        .background {
+            NavigationLink(isActive: Binding(get: { channelChat != nil }, set: { if !$0 { channelChat = nil } })) {
+                if let channelChat {
+                    let current = client.state.channels.first { $0.id == channelChat.id && $0.key == channelChat.key }
+                    ChannelChatView(client: client, channel: current ?? channelChat)
+                }
+            } label: { EmptyView() }
+            .accessibilityHidden(true)
+        }
         .background {
             NavigationLink(isActive: Binding(get: { serverEventsTarget != nil }, set: { if !$0 { serverEventsTarget = nil } })) {
                 if let serverEventsTarget { ServerEventsView(client: client, target: serverEventsTarget) }
@@ -1681,15 +1816,15 @@ struct HomeView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .background(GeometryReader { proxy in
-            Color.clear
-                .onAppear { viewportHeight = proxy.size.height }
-                .onChange(of: proxy.size.height) { viewportHeight = $0 }
-        })
+        .onChange(of: client.connected) { connected in
+            // A snapshot without server/connection IDs can still close a visible drawer.
+            if !connected { resetDrawer() }
+        }
         .onChange(of: client.state.serverConnectionTarget) { _ in
             // A backgrounded view can miss the disconnected snapshot and see a
             // different server with the same numeric channel and client IDs.
-            drawerExpanded = false; drawerBlocksClick = false; userVolumesOpen = false
+            resetDrawer()
+            channelChat = nil
             editingChannel = nil; channelSheet.selected = nil
             channelSheet.cancelAfterDismissal()
             channelReport = nil; memberReport = nil
@@ -1737,12 +1872,12 @@ struct HomeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let description = current.description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(description).font(.subheadline).foregroundStyle(Palette.muted)
+                            Text(description).font(.subheadline).foregroundStyle(palette.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if members.isEmpty {
-                            Text(L10n.string("channel_no_members")).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, minHeight: 52)
+                            Text(L10n.string("channel_no_members")).foregroundStyle(palette.muted).frame(maxWidth: .infinity, minHeight: 52)
                         } else {
                             ForEach(members) { member in
                                 if let connection, member.id != client.state.ownClient, channelDeleteRequest == nil {
@@ -1770,8 +1905,8 @@ struct HomeView: View {
                 Button { channelSheet.selected = nil; join(current) } label: {
                     Text(L10n.string("channel_join")).font(.headline).frame(maxWidth: .infinity, minHeight: 56)
                 }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .appProminent(palette)
+                    .buttonBorderShape(.roundedRectangle(radius: palette.cardRadius))
                     .frame(maxWidth: .infinity)
                     .disabled(!client.connected || client.currentChannel == channel.id || channelDeleteRequest != nil)
             }
@@ -1780,7 +1915,7 @@ struct HomeView: View {
                 ChannelPrivateChatSheetAnchor(transition: channelPrivateChatTransition)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
-            .channelSheetBackground()
+            .channelSheetBackground(palette.background)
             .onPreferenceChange(ChannelMemberListHeightKey.self) { height in
                 guard channelSheet.selected?.id == channel.id, abs(height - channelMemberListHeight) > 0.5 else { return }
                 withAnimation(.easeInOut(duration: 0.2)) { channelMemberListHeight = height }
@@ -1854,7 +1989,7 @@ struct HomeView: View {
                                 Avatar(name: bookmark.title).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(bookmark.title).font(.headline)
-                                    Text(bookmark.address).font(.caption).foregroundStyle(Palette.muted)
+                                    Text(bookmark.address).font(.caption).foregroundStyle(palette.muted)
                                 }
                                 Spacer()
                             }.frame(minHeight: 64).contentShape(Rectangle())
@@ -1864,28 +1999,28 @@ struct HomeView: View {
                                 Label { Text(L10n.string("action_edit")) } icon: { AppIcon(name: "pencil", scaledSize: 24) }
                             }
                             Button(role: .destructive) { deletingBookmark = bookmark } label: {
-                                Label { Text(L10n.string("action_delete")) } icon: { AppIcon(name: "trash", scaledSize: 24, originalTint: Palette.menuDestructive) }
+                                Label { Text(L10n.string("action_delete")) } icon: { AppIcon(name: "trash", scaledSize: 24, originalTint: palette.menuDestructive) }
                             }
                         } label: { AppIcon(name: "more", scaledSize: 24).frame(width: 44, height: 44) }.accessibilityLabel(L10n.format("bookmark_manage", bookmark.title))
-                    }.padding(12).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.padding(12).background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                         .padding(.horizontal, 16)
                 }
                 Button { showConnect = true } label: { Label { Text(L10n.string("bookmark_add_server")) } icon: { AppIcon(name: "plus", scaledSize: 18) } }
                     .padding(.vertical, 12).padding(.horizontal, 16)
                 if client.connected {
-                    Text(L10n.string("bookmark_disconnect_first")).font(.footnote).foregroundStyle(Palette.muted)
+                    Text(L10n.string("bookmark_disconnect_first")).font(.footnote).foregroundStyle(palette.muted)
                         .padding(.horizontal, 16)
                 }
             }.padding(.top, PageTitle.inset).padding(.bottom, 16)
-        }.background(Palette.background)
+        }.background(palette.background)
     }
     private var empty: some View {
         VStack(spacing: 16) {
-            AppIcon(name: "headphones", size: 52).foregroundStyle(Palette.muted)
+            AppIcon(name: "headphones", size: 52).foregroundStyle(palette.muted)
             Text(L10n.string("empty_title")).font(.system(size: 20, weight: .heavy))
-            Text(L10n.string("empty_message")).font(.subheadline).foregroundStyle(Palette.muted).multilineTextAlignment(.center)
+            Text(L10n.string("empty_message")).font(.subheadline).foregroundStyle(palette.muted).multilineTextAlignment(.center)
             Button { showConnect = true } label: { Label { Text(L10n.string("action_connect_server")) } icon: { AppIcon(name: "plus", scaledSize: 18) }.padding(.vertical, 5) }
-                .buttonStyle(.borderedProminent).clipShape(Capsule()).padding(.top, 8)
+                .appProminent(palette).clipShape(Capsule()).padding(.top, 8)
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private var channels: some View {
@@ -1906,7 +2041,7 @@ struct HomeView: View {
                             Label { Text(L10n.string("channel_create_title")) } icon: { AppIcon(name: "plus", scaledSize: 18) }
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
-                        }.foregroundStyle(Palette.accent)
+                        }.foregroundStyle(palette.accent)
                     }
                 }
                 ForEach(client.orderedChannels, id: \.channel.id) { entry in
@@ -1918,7 +2053,7 @@ struct HomeView: View {
                         Text(text).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                             .frame(maxWidth: .infinity, minHeight: 48, alignment: alignment)
                             .padding(10).padding(.leading, 4)
-                            .background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                            .background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                             .padding(.leading, CGFloat(min(entry.depth, 4)) * 10)
                             .accessibilityLabel(spacer.text).accessibilityHidden(spacer.text.isEmpty)
                             .allowsHitTesting(false)
@@ -1927,13 +2062,16 @@ struct HomeView: View {
                                     selected: client.currentChannel == channel.id, unread: client.channelUnread(channel)) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showChannel(channel)
-                        } chatDestination: {
-                            ChannelChatView(client: client, channel: channel)
+                        } onChat: {
+                            guard channelChat == nil, client.state.currentChannelConversation == channel.conversation else { return }
+                            channelChat = channel
                         }
                             .padding(.leading, CGFloat(min(entry.depth, 4)) * 10)
                     }
                 }
-            }.padding(.horizontal, PageTitle.inset).padding(.bottom, PageTitle.inset)
+            }
+            .padding(.horizontal, PageTitle.inset).padding(.bottom, PageTitle.inset)
+            .modifier(ShrinkingList(count: client.state.channels.count))
         }
         .task(id: channelToReveal) {
             guard let id = channelToReveal else { return }
@@ -2006,26 +2144,29 @@ struct HomeView: View {
     }
     private var members: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: palette.glass ? 6 : 16) {
                 PageTitle(key: "tab_members").padding(.horizontal, PageTitle.inset)
                 ForEach(client.state.clients) { member in
                     let isSelf = member.id == client.state.ownClient
                     if isSelf {
-                        memberRow(member, isSelf: true).padding(.horizontal, 16)
+                        memberRow(member, isSelf: true).memberSurface(palette).padding(.horizontal, 16)
                     } else {
                         let row = memberRow(member, showUnread: member.conversation != nil)
+                            .memberSurface(palette)
                             .modifier(MemberActions(client: client, member: member, report: $memberReport))
                         Group {
                             if member.conversation != nil {
-                                NavigationLink(destination: PrivateChatView(client: client, member: member)) {
-                                    row
-                                }.buttonStyle(.plain)
+                                // The active chat must outlive the lazy row that opened it.
+                                Button { privateChatMember = member } label: { row }
+                                    .buttonStyle(.plain)
                             } else { row }
                         }
                         .padding(.horizontal, 16)
                     }
                 }
-            }.padding(.top, PageTitle.inset).padding(.bottom, 16)
+            }
+            .padding(.top, PageTitle.inset).padding(.bottom, 16)
+            .modifier(ShrinkingList(count: client.state.clients.count))
         }
         .sheet(item: $memberReport) { ReportForm(client: client, target: $0) }
     }
@@ -2037,7 +2178,7 @@ struct HomeView: View {
         if isBlockedMember(m) {
             HStack(spacing: 12) {
                 BlockedAvatar().accessibilityHidden(true)
-                Text(L10n.string("blocked_user")).foregroundStyle(Palette.disconnect).lineLimit(1)
+                Text(L10n.string("blocked_user")).foregroundStyle(palette.disconnect).lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
@@ -2061,7 +2202,7 @@ struct HomeView: View {
             if isSelf {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text(m.name).lineLimit(1).truncationMode(.tail)
-                    Text(L10n.string("member_self_suffix")).foregroundStyle(Palette.muted)
+                    Text(L10n.string("member_self_suffix")).foregroundStyle(palette.muted)
                         .lineLimit(1).truncationMode(.tail).layoutPriority(1)
                 }
                 .accessibilityElement(children: .ignore)
@@ -2096,7 +2237,7 @@ struct HomeView: View {
                 PageTitle(key: "tab_settings").padding(.horizontal, PageTitle.inset)
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L10n.string("profile_title")).font(.footnote).foregroundStyle(Palette.muted)
+                        Text(L10n.string("profile_title")).font(.footnote).foregroundStyle(palette.muted)
                         ProfileCard(nickname: client.profile.nickname, preview: client.avatarPreview,
                                     subtitle: L10n.string(client.avatarIntent == "clear" ? "avatar_cleared_local" : (client.avatarPreview == nil ? "avatar_none" : "avatar_local"))) {
                             UISelectionFeedbackGenerator().selectionChanged()
@@ -2113,7 +2254,7 @@ struct HomeView: View {
                                     .contentShape(Rectangle())
                             }
                                 .buttonStyle(.plain)
-                                .foregroundStyle(Palette.disconnect)
+                                .foregroundStyle(palette.disconnect)
                                 .opacity(client.avatarClearingLocally || client.avatarStatus == "clearing" ? 0.38 : 1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .disabled(client.avatarClearingLocally || client.avatarStatus == "clearing")
@@ -2123,16 +2264,16 @@ struct HomeView: View {
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 avatarSelection = AvatarSelectionRequest(id: client.beginAvatarSelection())
                             }
-                            .buttonStyle(.plain).foregroundStyle(Palette.accent)
+                            .buttonStyle(.plain).foregroundStyle(palette.accent)
                             .frame(minWidth: 48, minHeight: 48, alignment: .trailing)
                             .accessibilityHint(L10n.string("avatar_choose_hint"))
                         }
-                        if let detail = client.avatarCleanupDetail { Text(detail).font(.footnote).foregroundStyle(Palette.disconnect) }
+                        if let detail = client.avatarCleanupDetail { Text(detail).font(.footnote).foregroundStyle(palette.disconnect) }
                         if ["checking", "uploading", "clearing", "failed", "clear_failed", "clear_save_failed"].contains(client.avatarStatus) {
                             Text(L10n.string("avatar_\(client.avatarStatus)")
                                  + (["failed", "clear_failed", "clear_save_failed"].contains(client.avatarStatus) ? client.avatarDetail.map { ": \($0)" } ?? "" : ""))
                                 .font(.footnote)
-                                .foregroundStyle(["failed", "clear_failed", "clear_save_failed"].contains(client.avatarStatus) ? Palette.disconnect : Palette.muted)
+                                .foregroundStyle(["failed", "clear_failed", "clear_save_failed"].contains(client.avatarStatus) ? palette.disconnect : palette.muted)
                         }
                     }
                     .avatarSelectionSheet(selection: $avatarSelection)
@@ -2142,14 +2283,14 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(L10n.string("settings_receive_agc"), isOn: Binding(get: { client.receiveAgc }, set: client.setReceiveAgc))
                             .accessibilityIdentifier("receive-agc")
-                        Text(L10n.string("settings_receive_agc_help")).font(.footnote).foregroundStyle(Palette.muted)
+                        Text(L10n.string("settings_receive_agc_help")).font(.footnote).foregroundStyle(palette.muted)
                     }
                     VStack(alignment: .leading, spacing: 12) {
                         Text(L10n.string("settings_speech_mode"))
                         VStack(spacing: 0) {
                             ForEach(SpeechMode.allCases, id: \.self) { mode in
                                 if mode != SpeechMode.allCases.first {
-                                    Rectangle().fill(Palette.border).frame(height: 1).padding(.leading, 16)
+                                    Rectangle().fill(palette.border).frame(height: 1).padding(.leading, 16)
                                 }
                                 Button {
                                     guard mode != client.speech.mode else { return }
@@ -2161,7 +2302,7 @@ struct HomeView: View {
                                         Spacer()
                                         Image(systemName: client.speech.mode == mode ? "largecircle.fill.circle" : "circle")
                                             .font(.system(size: 22))
-                                            .foregroundStyle(client.speech.mode == mode ? Palette.accent : Palette.muted)
+                                            .foregroundStyle(client.speech.mode == mode ? palette.accent : palette.muted)
                                             .accessibilityHidden(true)
                                     }
                                     .frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 16).contentShape(Rectangle())
@@ -2171,14 +2312,14 @@ struct HomeView: View {
                                 .accessibilityIdentifier("speech-mode-\(mode.rawValue)")
                             }
                         }
-                        .background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                     }
                     VStack(alignment: .leading, spacing: 12) {
                         Text(L10n.string("settings_noise_suppression"))
                         VStack(spacing: 0) {
                             ForEach(NoiseSuppressionMode.allCases, id: \.self) { mode in
                                 if mode != NoiseSuppressionMode.allCases.first {
-                                    Rectangle().fill(Palette.border).frame(height: 1).padding(.leading, 16)
+                                    Rectangle().fill(palette.border).frame(height: 1).padding(.leading, 16)
                                 }
                                 Button {
                                     guard mode != client.noiseSuppression else { return }
@@ -2190,7 +2331,7 @@ struct HomeView: View {
                                         Spacer()
                                         Image(systemName: client.noiseSuppression == mode ? "largecircle.fill.circle" : "circle")
                                             .font(.system(size: 22))
-                                            .foregroundStyle(client.noiseSuppression == mode ? Palette.accent : Palette.muted)
+                                            .foregroundStyle(client.noiseSuppression == mode ? palette.accent : palette.muted)
                                             .accessibilityHidden(true)
                                     }
                                     .frame(maxWidth: .infinity, minHeight: 56)
@@ -2201,11 +2342,14 @@ struct HomeView: View {
                                 .accessibilityValue(L10n.string(client.noiseSuppression == mode ? "selection_selected" : "selection_not_selected"))
                             }
                         }
-                        .background(Palette.card)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        if client.audioProcessingStatus == "switching" { Text(L10n.string("settings_audio_switching")).foregroundStyle(Palette.muted) }
-                        if let error = client.audioProcessingError { Text(error).font(.footnote).foregroundStyle(Palette.disconnect) }
+                        .background(palette.card)
+                        .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
+                        if client.audioProcessingStatus == "switching" { Text(L10n.string("settings_audio_switching")).foregroundStyle(palette.muted) }
+                        if let error = client.audioProcessingError { Text(error).font(.footnote).foregroundStyle(palette.disconnect) }
                     }
+                    NavigationLink(destination: AppearancePage()) {
+                        SettingsEntry(title: L10n.string("settings_appearance"), value: palette.theme.title)
+                    }.buttonStyle(.plain)
                     NavigationLink(destination: SettingsDetailPage(page: .language)) {
                         SettingsEntry(title: L10n.string("settings_language"), value: L10n.string(language.selection.titleKey))
                     }.buttonStyle(.plain)
@@ -2224,12 +2368,12 @@ struct HomeView: View {
             }.padding(.top, PageTitle.inset).padding(.bottom, 20)
         }
     }
-    private func voiceDrawer(availableHeight: CGFloat) -> some View {
+    private func voiceDrawer(availableHeight: CGFloat, footerHeight: CGFloat) -> some View {
         let travel = Self.drawerTravel(availableHeight: availableHeight)
         return VoiceDrawerHost(
             content: AnyView(VStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    Color.clear.frame(height: 16)
+                    Color.clear.frame(height: VoiceDrawerController.headerHeight - 48)
                     voiceBar
                 }
                 .overlay(alignment: .top) {
@@ -2237,8 +2381,10 @@ struct HomeView: View {
                         if !drawerBlocksClick { setDrawerExpanded(!drawerExpanded) }
                     } label: {
                         Image(decorative: "Icon-drawer-handle").renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 44, height: 4).foregroundStyle(client.connected ? Color(hex: 0xF2F3F5) : Palette.muted)
-                            .padding(.top, 10).frame(width: 44, height: 44, alignment: .top).contentShape(Rectangle())
+                            .frame(width: 36, height: 3)
+                            .foregroundStyle(client.connected ? palette.text : palette.muted)
+                            .padding(.top, 5)
+                            .frame(width: 44, height: 44, alignment: .top).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).disabled(!client.connected || travel == 0)
                     .accessibilityLabel(L10n.string(drawerExpanded && client.connected ? "voice_drawer_collapse" : "voice_drawer_expand"))
@@ -2255,18 +2401,22 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
                     .accessibilityHidden(!drawerExpanded || !client.connected)
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .foregroundStyle(Color(hex: 0xF2F3F5)).background(Palette.bottom)
+                .foregroundStyle(palette.text).background(palette.glass ? .clear : palette.bottom)
+                .environment(\.appPalette, palette)
                 .environment(\.sizeCategory, sizeCategory).environment(\.locale, language.locale)
-                .tint(Palette.accent).ignoresSafeArea(.container)),
-            connected: client.connected, expanded: drawerExpanded, travel: travel, reduceMotion: reduceMotion,
+                .tint(palette.accent).ignoresSafeArea(.container)),
+            glass: palette.glass, footerHeight: footerHeight, connected: client.connected,
+            expanded: drawerExpanded, travel: travel, reduceMotion: reduceMotion,
             onExpanded: setDrawerExpanded, onTouch: { drawerBlocksClick = $0 })
+            .padding(.horizontal, palette.glass ? 12 : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private func drawerPage<Content: View>(_ content: Content) -> AnyView {
         AnyView(content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .foregroundStyle(Color(hex: 0xF2F3F5)).background(Palette.bottom)
+            .foregroundStyle(palette.text).background(palette.glass ? .clear : palette.bottom)
+            .environment(\.appPalette, palette)
             .environment(\.sizeCategory, sizeCategory).environment(\.locale, language.locale)
-            .tint(Palette.accent).ignoresSafeArea(.container))
+            .tint(palette.accent).ignoresSafeArea(.container))
     }
     private var drawerTools: some View {
         GeometryReader { viewport in
@@ -2292,28 +2442,33 @@ struct HomeView: View {
     }
     private var drawerToolCards: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.string("volume_tools")).font(.caption).foregroundStyle(Palette.muted)
+            Text(L10n.string("volume_tools")).font(.caption).foregroundStyle(palette.muted)
             Button { userVolumesOpen = true } label: {
                 HStack(spacing: 14) {
-                    AppIcon(name: "speaker-on", scaledSize: 26).foregroundStyle(Palette.accent)
-                    Text(L10n.string("volume_title")).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
-                    AppIcon(name: "chevron-right", size: 18).foregroundStyle(Palette.muted)
-                }.padding(16).frame(minHeight: 72).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    AppIcon(name: "speaker-on", scaledSize: 26).foregroundStyle(palette.accent)
+                    Text(L10n.string("volume_title")).foregroundStyle(palette.icon).frame(maxWidth: .infinity, alignment: .leading)
+                    AppIcon(name: "chevron-right", size: 18).foregroundStyle(palette.muted)
+                }.drawerToolCard(palette)
             }.buttonStyle(.plain).disabled(!client.connected || client.state.ownClient == nil)
             .accessibilityIdentifier("user-volumes-tool")
-            Text(L10n.string("files_tools")).font(.caption).foregroundStyle(Palette.muted)
+            Text(L10n.string("files_tools")).font(.caption).foregroundStyle(palette.muted)
             Button { client.openChannelFiles() } label: {
                 HStack(spacing: 14) {
-                    AppIcon(name: "folder", scaledSize: 26).foregroundStyle(Palette.accent)
+                    AppIcon(name: "folder", scaledSize: 26).foregroundStyle(palette.accent)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.string("files_title")).foregroundStyle(.white)
-                        Text(L10n.string("files_subtitle")).font(.caption).foregroundStyle(Palette.muted)
+                        Text(L10n.string("files_title")).foregroundStyle(palette.icon)
+                        Text(L10n.string("files_subtitle")).font(.caption).foregroundStyle(palette.muted)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    AppIcon(name: "chevron-right", size: 18).foregroundStyle(Palette.muted)
-                }.padding(16).frame(minHeight: 72).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    AppIcon(name: "chevron-right", size: 18).foregroundStyle(palette.muted)
+                }.drawerToolCard(palette)
             }.buttonStyle(.plain).disabled(!client.connected || client.state.ownClient == nil)
             .accessibilityIdentifier("channel-files-tool")
         }.padding(16).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+    private func resetDrawer() {
+        drawerExpanded = false
+        drawerBlocksClick = false
+        userVolumesOpen = false
     }
     private func setDrawerExpanded(_ expanded: Bool) {
         guard client.connected, expanded != drawerExpanded else { return }
@@ -2321,8 +2476,9 @@ struct HomeView: View {
         drawerExpanded = expanded
     }
     static func drawerTravel(availableHeight: CGFloat) -> CGFloat {
+        let headerHeight = VoiceDrawerController.headerHeight
         // Reserve a usable scroll area below the header, including native container insets.
-        max(0, min(availableHeight, max(availableHeight * 7 / 10, 64 + 48)) - 64)
+        return max(0, min(availableHeight, max(availableHeight * 7 / 10, headerHeight + 48)) - headerHeight)
     }
     static func drawerShouldExpand(height: CGFloat, travel: CGFloat, velocity: CGFloat) -> Bool {
         travel > 0 && min(travel, max(0, height)) - velocity * 0.2 > travel / 2
@@ -2341,7 +2497,7 @@ struct HomeView: View {
         let speaking = client.connected && client.state.clients.first { $0.id == client.state.ownClient }?.speaking == true
         return HStack(spacing: 8) {
             HStack(spacing: 8) {
-                AppIcon(name: "waveform", scaledSize: 18).foregroundStyle(client.connected ? client.state.networkQuality?.iconGrade?.color ?? Palette.muted : Palette.muted)
+                AppIcon(name: "waveform", scaledSize: 18).foregroundStyle(client.connected ? palette.network(client.state.networkQuality?.iconGrade) : palette.muted)
                 Text(client.connected ? L10n.format("status_connected_to_channel", client.state.channels.first { $0.id == client.currentChannel }?.name ?? "") : client.busy ? L10n.string("status_connecting") : L10n.string("status_disconnected")).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
             }.padding(.leading, 12).frame(maxWidth: .infinity).frame(height: 48)
@@ -2350,16 +2506,17 @@ struct HomeView: View {
                 UISelectionFeedbackGenerator().selectionChanged()
                 Task { await client.setAudio(input: !client.microphoneMuted) }
             } label: {
-                AppIcon(name: client.muted ? "mic-off" : "mic-on", scaledSize: 20).foregroundStyle(client.muted ? Palette.muted : speaking ? Palette.green : Color(hex: 0xF2F3F5)).frame(width: 44, height: 48).contentShape(Rectangle())
+                AppIcon(name: client.muted ? "mic-off" : "mic-on", scaledSize: 20).foregroundStyle(client.muted ? palette.muted : speaking ? palette.green : palette.text).frame(width: 44, height: 48).contentShape(Rectangle())
             }.accessibilityLabel(L10n.string(client.microphoneMuted ? "voice_enable_microphone" : "voice_mute")).disabled(client.audioBusy || client.deafened)
             Button {
                 guard !drawerBlocksClick else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
                 Task { await client.setAudio(output: !client.deafened) }
             } label: {
-                AppIcon(name: client.deafened ? "speaker-off" : "speaker-on", scaledSize: 22).foregroundStyle(client.deafened ? Palette.muted : Color(hex: 0xF2F3F5)).frame(width: 44, height: 48).contentShape(Rectangle())
+                AppIcon(name: client.deafened ? "speaker-off" : "speaker-on", scaledSize: 22).foregroundStyle(client.deafened ? palette.muted : palette.text).frame(width: 44, height: 48).contentShape(Rectangle())
             }.accessibilityLabel(L10n.string(client.deafened ? "voice_enable_listening" : "voice_disable_listening")).disabled(client.audioBusy)
-        }.padding(.trailing, 8).background(Palette.bottom)
+        }.padding(.trailing, palette.glass ? 12 : 8)
+            .background(palette.glass ? .clear : palette.bottom)
             .buttonStyle(VoiceAudioButtonStyle(dragging: drawerBlocksClick, reduceMotion: reduceMotion))
     }
     private func navigation(_ title: String, _ icon: String, _ index: Int) -> some View {
@@ -2372,7 +2529,7 @@ struct HomeView: View {
                     }
                 Text(title).font(.system(size: 12, weight: .bold))
             }
-                .frame(maxWidth: .infinity).frame(minHeight: 44).foregroundStyle(tab == index ? Palette.accent : Palette.muted)
+                .frame(maxWidth: .infinity).frame(minHeight: 44).foregroundStyle(tab == index ? palette.accent : palette.muted)
         }
     }
     private func join(_ channel: Channel) {
@@ -2433,6 +2590,7 @@ struct HomeView: View {
 }
 
 struct ChannelManagementMenu: UIViewRepresentable {
+    @Environment(\.appPalette) private var palette
     enum Action: Equatable { case createChild, edit, move, delete }
 
     struct Items: Equatable {
@@ -2451,21 +2609,22 @@ struct ChannelManagementMenu: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
-        button.tintColor = UIColor(Palette.accent)
         button.showsMenuAsPrimaryAction = true
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        context.coordinator.update(button, items: items, iconSize: iconSize, onAction: onAction)
+        button.tintColor = UIColor(palette.accent)
+        context.coordinator.update(button, items: items, iconSize: iconSize, palette: palette, onAction: onAction)
     }
 
     @MainActor final class Coordinator {
         private var displayed: Items?
         private var displayedIconSize: CGFloat?
+        private var colors: AppPalette?
         private var onAction: ((Action) -> Void)?
 
-        func update(_ button: UIButton, items: Items, iconSize: CGFloat, onAction: @escaping (Action) -> Void) {
+        func update(_ button: UIButton, items: Items, iconSize: CGFloat, palette: AppPalette = Palette, onAction: @escaping (Action) -> Void) {
             self.onAction = onAction
             if displayedIconSize != iconSize, let image = UIImage(named: "Icon-more") {
                 let size = CGSize(width: iconSize, height: iconSize)
@@ -2475,12 +2634,13 @@ struct ChannelManagementMenu: UIViewRepresentable {
             }
 
             // Reassigning the system menu while it is visible can animate its rows again.
-            guard displayed != items else { return }
+            guard displayed != items || colors != palette else { return }
+            colors = palette
             displayed = items
             button.accessibilityLabel = L10n.string("channel_manage")
             func action(_ kind: Action, _ title: String, _ icon: String, destructive: Bool = false) -> UIAction {
                 AppMenu.action(L10n.string(title), icon: icon, destructive: destructive,
-                               tint: destructive ? Palette.menuDestructive : nil) { [weak self] in
+                               palette: palette, tint: destructive ? palette.menuDestructive : nil) { [weak self] in
                     if let self, self.displayed == items {
                         self.onAction?(kind)
                     }
@@ -2508,13 +2668,14 @@ struct ChannelCreation: Identifiable {
 }
 
 private struct ChannelFormChoice: View {
+    @Environment(\.appPalette) private var palette
     let title: String
     let prefix: String
     @Binding var selection: String
     let options: [String]
 
     var body: some View {
-        let label = ChannelFormChoiceMenu.Label(title: L10n.string(title), value: L10n.string(prefix + selection))
+        let label = ChannelFormChoiceMenu.Label(title: L10n.string(title), value: L10n.string(prefix + selection), palette: palette)
         label.hidden().overlay {
             ChannelFormChoiceMenu(label: label, selection: selection,
                 options: options.map { .init(value: $0, title: L10n.string(prefix + $0)) }) { selection = $0 }
@@ -2527,14 +2688,15 @@ struct ChannelFormChoiceMenu: UIViewControllerRepresentable {
     struct Label: View, Equatable {
         let title: String
         let value: String
+        var palette = Palette
 
         var body: some View {
             HStack(spacing: 6) {
-                Text(title).foregroundStyle(Palette.text)
+                Text(title).foregroundStyle(palette.text)
                 Spacer(minLength: 12)
                 Text(value).multilineTextAlignment(.trailing)
                 AppIcon(name: "chevrons-up-down", size: 14)
-            }.foregroundStyle(Palette.accent).frame(minHeight: 22)
+            }.foregroundStyle(palette.accent).frame(minHeight: 22)
         }
     }
 
@@ -2599,6 +2761,7 @@ struct ChannelFormChoiceMenu: UIViewControllerRepresentable {
             loadViewIfNeeded()
             self.onSelect = onSelect
             if button.isEnabled != enabled { button.isEnabled = enabled }
+            let colorsChanged = labelHost.rootView.palette != label.palette
             if labelHost.rootView != label || button.accessibilityLabel == nil {
                 labelHost.rootView = label
                 button.accessibilityLabel = label.title
@@ -2606,25 +2769,29 @@ struct ChannelFormChoiceMenu: UIViewControllerRepresentable {
             }
 
             // Keep the visible native actions through unrelated Client updates.
-            guard self.selection != selection || self.options != options else { return }
+            guard colorsChanged || self.selection != selection || self.options != options else { return }
             self.selection = selection
             self.options = options
             button.menu = UIMenu(children: options.map { option in
                 let selected = option.value == selection
-                let image = Self.checkmark?.withTintColor(selected ? UIColor(Palette.text) : .clear, renderingMode: .alwaysOriginal)
-                let action = UIAction(title: option.title, image: image) { [weak self] _ in
+                let image = label.palette.glass ? nil : Self.checkmark?.withTintColor(
+                    selected ? UIColor(label.palette.text) : .clear, renderingMode: .alwaysOriginal)
+                return UIAction(title: option.title, image: image, state: label.palette.glass && selected ? .on : .off) { [weak self] _ in
                     guard let self, self.button.isEnabled, self.options == options, self.selection == selection else { return }
                     self.onSelect?(option.value)
                 }
-                if selected { action.accessibilityTraits.insert(.selected) }
-                return action
             })
+            // UIKit can copy menu elements when installing them on a button.
+            for (option, action) in zip(options, button.menu?.children ?? []) where option.value == selection {
+                action.accessibilityTraits.insert(.selected)
+            }
         }
     }
 }
 
 // Form sheets share native navigation, grouped surfaces and one final action.
 struct AppSheet<Content: View>: View {
+    @Environment(\.appPalette) private var palette
     let title: String
     var saving = false
     var closeLabel = "action_cancel"
@@ -2643,7 +2810,7 @@ struct AppSheet<Content: View>: View {
                 }
         }
         .navigationViewStyle(.stack)
-        .tint(Palette.accent)
+        .tint(palette.accent)
         .interactiveDismissDisabled(saving)
     }
 }
@@ -2664,6 +2831,7 @@ struct AppFormAction: View {
 }
 
 struct ChannelCreateView: View {
+    @Environment(\.appPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var client: Client
     let selection: ChannelCreation
@@ -2695,7 +2863,7 @@ struct ChannelCreateView: View {
                     if let parent = selection.parent { Text(L10n.format("channel_create_under", parent.name)) }
                 }.disabled(request != nil)
                 Section {
-                    if let error { Text(error).foregroundStyle(Palette.disconnect) }
+                    if let error { Text(error).foregroundStyle(palette.disconnect) }
                     AppFormAction(title: "channel_create_action", enabled: nameValid, saving: request != nil, action: save)
                 }
             }
@@ -2723,6 +2891,7 @@ struct ChannelCreateView: View {
 }
 
 struct ChannelMoveView: View {
+    @Environment(\.appPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var client: Client
@@ -2791,7 +2960,7 @@ struct ChannelMoveView: View {
                                 moveTarget
                                 Text(L10n.string("channel_move_drag"))
                                     .font(.callout.weight(.semibold))
-                                    .foregroundStyle(Palette.muted)
+                                    .foregroundStyle(palette.muted)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 24)
                                     .accessibilityAddTraits(.isHeader)
@@ -2842,13 +3011,13 @@ struct ChannelMoveView: View {
     private var moveTarget: some View {
         Button { choosingParent = true } label: {
             HStack {
-                Text(L10n.string("channel_move_target")).foregroundStyle(Palette.text)
+                Text(L10n.string("channel_move_target")).foregroundStyle(palette.text)
                 Spacer()
                 Text(parent == 0 ? L10n.string("channel_as_root") :
                     L10n.format("channel_as_child", client.state.channels.first { $0.id == parent }?.name ?? ""))
                     .multilineTextAlignment(.trailing)
                 AppIcon(name: "chevron-right", scaledSize: 14).accessibilityHidden(true)
-            }.foregroundStyle(Palette.accent)
+            }.foregroundStyle(palette.accent)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .frame(minHeight: 72)
@@ -2885,16 +3054,16 @@ struct ChannelMoveView: View {
             HStack(spacing: 10) {
                 ChannelIcon(channel: row)
                 Text(row.spacer.flatMap { $0.text.isEmpty ? nil : $0.text } ?? row.name)
-                    .foregroundStyle(Palette.text)
+                    .foregroundStyle(palette.text)
                     .lineLimit(2)
                 Spacer(minLength: 0)
             }.padding(.horizontal, 12).frame(minHeight: 48)
-                .background(selected ? Palette.selected : Palette.card)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? Palette.accent : Palette.border))
+                .background(selected ? palette.selected : palette.card)
+                .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
+                .overlay(RoundedRectangle(cornerRadius: palette.cardRadius).strokeBorder(selected ? palette.accent : palette.border))
             if selected && request == nil {
                 AppIcon(name: "channel-reorder-handle", size: 22)
-                    .foregroundStyle(Color(hex: 0x49494B))
+                    .foregroundStyle(palette.original ? Color(hex: 0x49494B) : palette.muted)
                     .frame(width: 32)
                     .accessibilityHidden(true)
             }
@@ -2986,7 +3155,7 @@ struct ChannelMoveView: View {
 
     private var saveBar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let error { Text(error).foregroundStyle(Palette.disconnect) }
+            if let error { Text(error).foregroundStyle(palette.disconnect) }
             AppFormAction(title: "channel_move_save", enabled: canSave, saving: request != nil, action: save)
                 .buttonStyle(ChannelMoveSaveStyle())
         }.padding(.horizontal, 16).padding(.vertical, 8)
@@ -2996,7 +3165,7 @@ struct ChannelMoveView: View {
     private func parentEntry(id: UInt64, name: String, depth: Int) -> some View {
         Button { setParent(id); choosingParent = false } label: {
             HStack {
-                Text(name).foregroundStyle(Palette.text)
+                Text(name).foregroundStyle(palette.text)
                 Spacer()
                 if id == parent { AppIcon(name: "checkmark", scaledSize: 18).accessibilityHidden(true) }
             }.padding(.leading, CGFloat(min(depth, 4)) * 10).frame(minHeight: 40)
@@ -3042,12 +3211,13 @@ private struct ChannelMoveDrag {
 }
 
 private struct ChannelMoveSaveStyle: ButtonStyle {
+    @Environment(\.appPalette) private var palette
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         let recovery = Animation.timingCurve(0, 0, 0.2, 1, duration: 0.35)
-        configuration.label.font(.body).foregroundStyle(enabled ? Palette.accent : Color(uiColor: .tertiaryLabel))
+        configuration.label.font(.body).foregroundStyle(enabled ? palette.accent : Color(uiColor: .tertiaryLabel))
             .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26))
             .contentShape(Rectangle())
@@ -3057,6 +3227,7 @@ private struct ChannelMoveSaveStyle: ButtonStyle {
 }
 
 struct ChannelEditView: View {
+    @Environment(\.appPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var client: Client
     let selection: ChannelEditSelection
@@ -3130,7 +3301,7 @@ struct ChannelEditView: View {
                                 .frame(minHeight: 96)
                                 .accessibilityLabel(L10n.string("channel_edit_description"))
                         } else if client.channelCommandResults["description"]?.error != nil {
-                            Text(L10n.string("error_channel_description_failed")).font(.footnote).foregroundStyle(Palette.muted)
+                            Text(L10n.string("error_channel_description_failed")).font(.footnote).foregroundStyle(palette.muted)
                         } else {
                             ProgressView()
                         }
@@ -3152,7 +3323,7 @@ struct ChannelEditView: View {
                                       options: (selection.channel.channelType == nil ? ["unknown"] : []) + ["temporary", "semi_permanent", "permanent"])
                 }.disabled(request != nil)
                 Section {
-                    if let error { Text(error).foregroundStyle(Palette.disconnect) }
+                    if let error { Text(error).foregroundStyle(palette.disconnect) }
                     AppFormAction(title: "action_save", enabled: valid && !changes.isEmpty, saving: request != nil, action: save)
                 }
             }
@@ -3170,7 +3341,7 @@ struct ChannelEditView: View {
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(L10n.string(label)).font(.subheadline).foregroundStyle(Palette.muted)
+            Text(L10n.string(label)).font(.subheadline).foregroundStyle(palette.muted)
             content()
         }
     }
@@ -3209,6 +3380,7 @@ struct ChannelChatView: View {
 }
 
 struct ServerEventsView: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     let target: ServerConnectionTarget
     @State private var visibilityToken = UUID()
@@ -3220,14 +3392,14 @@ struct ServerEventsView: View {
         VStack(spacing: 0) {
             if !visible {
                 Text(L10n.string(client.reconnecting ? "status_reconnecting" : "status_disconnected"))
-                    .font(.caption).foregroundStyle(Palette.muted)
+                    .font(.caption).foregroundStyle(palette.muted)
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.card, ignoresSafeAreaEdges: [])
+                    .background(palette.card, ignoresSafeAreaEdges: [])
             }
             if entries.isEmpty {
                 Text(L10n.string("server_events_empty"))
-                    .font(.body).foregroundStyle(Palette.muted).multilineTextAlignment(.center)
+                    .font(.body).foregroundStyle(palette.muted).multilineTextAlignment(.center)
                     .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -3236,7 +3408,7 @@ struct ServerEventsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(Date(timeIntervalSince1970: Double(entry.timestamp) / 1000)
                                     .formatted(.dateTime.year(.twoDigits).month(.defaultDigits).day().hour().minute().second().locale(L10n.locale)))
-                                    .font(.caption).foregroundStyle(Palette.muted)
+                                    .font(.caption).foregroundStyle(palette.muted)
                                 Text(entry.body).font(.body).textSelection(.enabled)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3245,8 +3417,8 @@ struct ServerEventsView: View {
                 }
             }
         }
-        .foregroundStyle(Palette.text)
-        .background(Palette.background.ignoresSafeArea())
+        .foregroundStyle(palette.text)
+        .background(palette.background.ignoresSafeArea())
         .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle(L10n.string("server_events_title"))
@@ -3262,6 +3434,7 @@ struct ServerEventsView: View {
 }
 
 struct ChatView: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     let title: String
     let conversation: String
@@ -3281,48 +3454,92 @@ struct ChatView: View {
         if let uid = member?.uid { return client.state.clients.contains { $0.uid == uid } }
         return false
     }
-    var body: some View {
+    private var chatControls: some View {
         let editorToken = draftToken
         let sendEnabled = available && editorToken != nil &&
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(messages) { message in
-                            messageRow(message).id(message.id)
+        return VStack(spacing: 0) {
+            if !palette.glass { Divider() }
+            PushToTalkBar(client: client)
+            Group {
+                if client.isBlocked(member?.uid) {
+                    Text(L10n.string("error_member_blocked")).foregroundStyle(palette.muted)
+                        .frame(maxWidth: .infinity, minHeight: 38).padding(10)
+                } else {
+                    HStack(alignment: .bottom, spacing: palette.glass ? 0 : 10) {
+                        ChatComposer(placeholder: L10n.string("chat_input_placeholder"), text: Binding(
+                            get: { text }, set: { value in
+                                guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
+                                client.chatDrafts.edit(value, token: editorToken)
+                                text = value
+                            }))
+                        Button { send(draftToken: editorToken) } label: {
+                            let icon = AppIcon(name: "send", size: 22)
+                            if palette.glass {
+                                icon.foregroundStyle(sendEnabled ? palette.onFill : palette.muted)
+                                    .frame(width: 38, height: 30)
+                                    .background(sendEnabled ? palette.fill : palette.selected, in: Capsule())
+                                    .frame(width: 52, height: 44).contentShape(Rectangle())
+                            } else {
+                                icon.frame(width: 38, height: 38)
+                                    .foregroundStyle(sendEnabled ? palette.text : palette.muted)
+                            }
                         }
-                    }.padding(14)
-                }
-                .onChange(of: messages) { value in
-                    if let id = value.last?.id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
-                }
-                .onAppear { if let id = messages.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
-            }
-            Divider()
-            PushToTalkBar(client: client, showsTarget: true)
-            if client.isBlocked(member?.uid) {
-                Text(L10n.string("error_member_blocked")).foregroundStyle(Palette.muted)
-                    .frame(maxWidth: .infinity, minHeight: 38).padding(10).background(Palette.bottom)
-            } else {
-                HStack(alignment: .bottom, spacing: 10) {
-                    ChatComposer(placeholder: L10n.string("chat_input_placeholder"), text: Binding(
-                        get: { text }, set: { value in
-                            guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
-                            client.chatDrafts.edit(value, token: editorToken)
-                            text = value
-                        }))
-                    Button { send(draftToken: editorToken) } label: {
-                        AppIcon(name: "send", size: 22).frame(width: 38, height: 38)
-                            .foregroundStyle(sendEnabled ? Color(hex: 0xF2F3F5) : Palette.muted)
+                        .disabled(!sendEnabled)
+                        .accessibilityLabel(L10n.string("action_send"))
                     }
-                    .disabled(!sendEnabled)
-                    .accessibilityLabel(L10n.string("action_send"))
-                }.padding(10).background(Palette.bottom)
+                    .padding(palette.glass ? 0 : 10)
+                }
+            }
+            .appGlass(palette, radius: 22)
+            .padding(.horizontal, palette.glass ? 16 : 0)
+            .padding(.vertical, palette.glass ? 6 : 0)
+            .background(palette.glass ? .clear : palette.bottom)
+        }
+    }
+
+    private struct ChatViewport: Equatable {
+        let height: CGFloat
+        let atBottom: Bool
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            let padding: CGFloat = 14
+            let history = ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(messages) { message in
+                        messageRow(message).id(message.id)
+                    }
+                }.padding(padding)
+            }
+            .onChange(of: messages) { value in
+                if let id = value.last?.id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
+            }
+            .onAppear { if let id = messages.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
+
+            if #available(iOS 26, *), palette.glass {
+                history
+                    .onScrollGeometryChange(for: ChatViewport.self) { geometry in
+                        let bottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
+                        return ChatViewport(height: geometry.containerSize.height,
+                                            atBottom: bottom >= geometry.contentSize.height - padding - 1)
+                    } action: { old, new in
+                        // Follow a growing composer or keyboard only when already reading the latest message.
+                        if old.atBottom, new.height < old.height, let id = messages.last?.id {
+                            proxy.scrollTo(id, anchor: .bottom)
+                        }
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { chatControls }
+            } else {
+                VStack(spacing: 0) {
+                    history
+                    chatControls
+                }
             }
         }
-        .background(Palette.background.ignoresSafeArea())
-        .foregroundStyle(Color(hex: 0xF2F3F5))
+        .background(palette.background.ignoresSafeArea())
+        .foregroundStyle(palette.text)
         .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("")
@@ -3401,20 +3618,21 @@ struct ChatView: View {
             }
             VStack(alignment: message.own ? .trailing : .leading, spacing: 4) {
                 if showsSenderName && !message.own {
-                    Text(message.senderName).font(.caption).foregroundStyle(Palette.muted).accessibilityLabel(sender?.accessibilityLabel ?? message.senderName)
+                    Text(message.senderName).font(.caption).foregroundStyle(palette.muted).accessibilityLabel(sender?.accessibilityLabel ?? message.senderName)
                 }
                 Text(message.text)
                     .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(message.own ? Palette.accent : Palette.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(message.own ? palette.onFill : palette.text)
+                    .background(message.own ? palette.fill : palette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                     .textSelection(.enabled)
                 if message.own {
                     HStack(spacing: 4) {
                         if message.status == .pending { ProgressView().scaleEffect(0.65) }
                         if message.status == .failed {
                             let error = message.error
-                            AppIcon(name: "error", scaledSize: 12, relativeTo: .caption2).foregroundStyle(.red)
-                            Text(error.map { L10n.coreError($0, detail: "") } ?? L10n.string("chat_send_failed")).foregroundStyle(.red)
+                            AppIcon(name: "error", scaledSize: 12, relativeTo: .caption2).foregroundStyle(palette.original ? .red : palette.disconnect)
+                            Text(error.map { L10n.coreError($0, detail: "") } ?? L10n.string("chat_send_failed")).foregroundStyle(palette.original ? .red : palette.disconnect)
                         }
                     }.font(.caption2)
                 }
@@ -3426,33 +3644,41 @@ struct ChatView: View {
 }
 
 private struct ChatComposer: View {
+    @Environment(\.appPalette) private var palette
     let placeholder: String
     @Binding var text: String
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
     @State private var height: CGFloat = 34
 
     var body: some View {
+        let minimum: CGFloat = palette.glass ? 44 : 34
+        let insets = palette.glass ? UIEdgeInsets(top: 11, left: 15, bottom: 11, right: 7)
+                                   : UIEdgeInsets(top: 6, left: 7, bottom: 6, right: 7)
         GeometryReader { geometry in
-            ChatTextInput(text: $text, height: $height, placeholder: placeholder, fontSize: fontSize)
+            ChatTextInput(text: $text, height: $height, placeholder: placeholder, fontSize: fontSize, insets: insets)
                 .frame(width: geometry.size.width, height: geometry.size.height)
         }
-        .frame(minHeight: 34, idealHeight: height, maxHeight: height)
+        .frame(minHeight: minimum, idealHeight: max(minimum, height), maxHeight: max(minimum, height))
         .overlay(alignment: .topLeading) {
             if text.isEmpty {
-                Text(placeholder).font(.system(size: fontSize)).foregroundStyle(Color(hex: 0x646468))
-                    .lineLimit(1).padding(.horizontal, 7).padding(.top, 6)
+                Text(placeholder).font(.system(size: fontSize)).foregroundStyle(palette.placeholder)
+                    .lineLimit(1).padding(.leading, insets.left).padding(.trailing, insets.right).padding(.top, insets.top)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .background(.black, in: RoundedRectangle(cornerRadius: 5))
+        .background {
+            if !palette.glass { RoundedRectangle(cornerRadius: palette.inputRadius).fill(palette.input) }
+        }
     }
 }
 
 private struct ChatTextInput: UIViewRepresentable {
+    @Environment(\.appPalette) private var palette
     @Binding var text: String
     @Binding var height: CGFloat
     let placeholder: String
     let fontSize: CGFloat
+    let insets: UIEdgeInsets
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -3465,9 +3691,7 @@ private struct ChatTextInput: UIViewRepresentable {
         let input = Input(frame: .zero, textContainer: container)
         input.delegate = context.coordinator
         input.backgroundColor = .clear
-        input.textColor = UIColor(Palette.text)
-        input.tintColor = UIColor(Palette.accent)
-        input.textContainerInset = UIEdgeInsets(top: 6, left: 7, bottom: 6, right: 7)
+        input.textContainerInset = insets
         input.textContainer.lineFragmentPadding = 0
         input.textContainer.widthTracksTextView = true
         input.returnKeyType = .default
@@ -3478,6 +3702,9 @@ private struct ChatTextInput: UIViewRepresentable {
     func updateUIView(_ input: Input, context: Context) {
         context.coordinator.text = $text
         input.accessibilityLabel = placeholder
+        if input.textContainerInset != insets { input.textContainerInset = insets }
+        input.textColor = UIColor(palette.text)
+        input.tintColor = UIColor(palette.accent)
         let font = UIFont.systemFont(ofSize: fontSize)
         if input.font != font { input.font = font }
         if input.text != text { input.text = text }
@@ -3533,6 +3760,7 @@ private struct ChatTextInput: UIViewRepresentable {
 }
 
 struct ProfileCard: View {
+    @Environment(\.appPalette) private var palette
     let nickname: String
     let preview: UIImage?
     let subtitle: String
@@ -3541,17 +3769,17 @@ struct ProfileCard: View {
         HStack(spacing: 14) {
             Group {
                 if let preview { Image(uiImage: preview).resizable().scaledToFill() }
-                else { AppIcon(name: "avatar-placeholder", size: 28).foregroundStyle(Palette.muted) }
+                else { AppIcon(name: "avatar-placeholder", size: 28).foregroundStyle(palette.muted) }
             }
-            .frame(width: 64, height: 64).background(Palette.selected).clipShape(Circle())
+            .frame(width: 64, height: 64).background(palette.selected).clipShape(Circle())
             .accessibilityLabel(L10n.string("avatar_preview"))
             Button(action: edit) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         Text(nickname).font(.body.weight(.semibold)).lineLimit(1).truncationMode(.tail)
-                        AppIcon(name: "pencil", size: 17).foregroundStyle(Palette.accent).fixedSize().layoutPriority(1)
+                        AppIcon(name: "pencil", size: 17).foregroundStyle(palette.accent).fixedSize().layoutPriority(1)
                     }
-                    Text(subtitle).font(.footnote).foregroundStyle(Palette.muted)
+                    Text(subtitle).font(.footnote).foregroundStyle(palette.muted)
                 }
                 .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading).contentShape(Rectangle())
             }
@@ -3560,11 +3788,12 @@ struct ProfileCard: View {
             .accessibilityValue(subtitle)
             .accessibilityIdentifier("profile-nickname")
         }
-        .padding(16).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+        .padding(16).background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
     }
 }
 
 struct NicknameEditor: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     @Environment(\.dismiss) private var dismiss
     @State private var draft: String
@@ -3583,7 +3812,7 @@ struct NicknameEditor: View {
                 }
                 Section {
                     if submitted != nil, let error = client.nicknameSaveError {
-                        Text(error).foregroundStyle(Palette.disconnect)
+                        Text(error).foregroundStyle(palette.disconnect)
                     }
                     AppFormAction(title: "action_save", saving: client.nicknameSaving) {
                         submitted = client.saveNickname(draft)
@@ -3598,6 +3827,7 @@ struct NicknameEditor: View {
 }
 
 struct ConnectView: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     var bookmark: Bookmark? = nil
     @State private var title = ""
@@ -3620,7 +3850,7 @@ struct ConnectView: View {
                 }
                 Section {
                     if let error = formError {
-                        Text(LocalizedNotice.source(of: error)?.text ?? error.localizedDescription).foregroundStyle(Palette.disconnect)
+                        Text(LocalizedNotice.source(of: error)?.text ?? error.localizedDescription).foregroundStyle(palette.disconnect)
                     }
                     AppFormAction(title: bookmark != nil || client.connected || client.busy ? "bookmark_save" : "action_save_and_connect",
                                   enabled: passwordLoaded) {
@@ -3646,20 +3876,22 @@ struct ConnectView: View {
 enum SettingsPage { case language, about }
 
 struct SettingsEntry: View {
+    @Environment(\.appPalette) private var palette
     let title: String
     var value: String? = nil
     var body: some View {
         HStack(spacing: 12) {
             Text(title).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if let value { Text(value).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true) }
-            AppIcon(name: "chevron-right", scaledSize: 16, relativeTo: .caption).foregroundStyle(Palette.muted).accessibilityHidden(true)
+            if let value { Text(value).foregroundStyle(palette.muted).fixedSize(horizontal: false, vertical: true) }
+            AppIcon(name: "chevron-right", scaledSize: 16, relativeTo: .caption).foregroundStyle(palette.muted).accessibilityHidden(true)
         }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 16).padding(.vertical, 4)
-            .contentShape(Rectangle()).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle()).background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
     }
 }
 
 struct SettingsDetailPage: View {
+    @Environment(\.appPalette) private var palette
     let page: SettingsPage
     @EnvironmentObject private var language: LanguageSettings
     @Environment(\.sizeCategory) private var sizeCategory
@@ -3677,20 +3909,20 @@ struct SettingsDetailPage: View {
                                 HStack {
                                     Text(L10n.string(option.titleKey))
                                     Spacer()
-                                    if language.selection == option { AppIcon(name: "checkmark", scaledSize: 20).foregroundStyle(Palette.accent).accessibilityHidden(true) }
+                                    if language.selection == option { AppIcon(name: "checkmark", scaledSize: 20).foregroundStyle(palette.accent).accessibilityHidden(true) }
                                 }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 16).padding(.vertical, 4).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                                 .accessibilityValue(L10n.string(language.selection == option ? "selection_selected" : "selection_not_selected"))
                                 .accessibilityAddTraits(language.selection == option ? .isSelected : [])
                         }
-                    }.background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(L10n.string("about_project"))
                         Link("https://github.com/langstaffe/MobileSpeak", destination: URL(string: "https://github.com/langstaffe/MobileSpeak")!)
-                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            .font(.callout).fixedSize(horizontal: false, vertical: true).tint(palette.link)
                             .accessibilityHint(L10n.string("about_browser"))
-                    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                     VStack(spacing: 0) {
                         ForEach(LegalDocument.allCases, id: \.self) { document in
                             if document != .privacy { Divider().padding(.leading, 16) }
@@ -3698,30 +3930,33 @@ struct SettingsDetailPage: View {
                                 SettingsEntry(title: document.title)
                             }.buttonStyle(.plain)
                         }
-                    }.background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                     Group {
                         if sizeCategory.isAccessibilityCategory {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(L10n.string("about_version")).fixedSize(horizontal: false, vertical: true)
-                                Text("v" + Self.installedVersion).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("v" + Self.installedVersion).foregroundStyle(palette.muted).frame(maxWidth: .infinity, alignment: .trailing)
                             }.padding(.vertical, 12)
                         } else {
-                            HStack { Text(L10n.string("about_version")); Spacer(); Text("v" + Self.installedVersion).foregroundStyle(Palette.muted) }
+                            HStack { Text(L10n.string("about_version")); Spacer(); Text("v" + Self.installedVersion).foregroundStyle(palette.muted) }
                         }
                     }
-                        .frame(minHeight: 56).padding(.horizontal, 16).background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .frame(minHeight: 56).padding(.horizontal, 16).background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                 }
             }.padding(20)
-        }.foregroundStyle(Color(hex: 0xF2F3F5)).background(Palette.background.ignoresSafeArea())
+        }.foregroundStyle(palette.text).background(palette.background.ignoresSafeArea())
             .navigationBarHidden(false).navigationBarTitleDisplayMode(.inline)
             .navigationTitle(L10n.string(page == .language ? "settings_language" : "settings_about"))
     }
 }
 
 struct UserVolumesDrawer: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     var presentation: Snapshot? = nil
     var onBack: () -> Void
+    @State private var pinnedMembers: [Member]?
+    @State private var dragging: Set<String> = []
     @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 17
     @ScaledMetric(relativeTo: .callout) private var actionSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var chromeSize: CGFloat = 12
@@ -3731,35 +3966,58 @@ struct UserVolumesDrawer: View {
             HStack(spacing: 4) {
                 Button(action: onBack) {
                     HStack(spacing: 2) { AppIcon(name: "chevron-right", size: 18).scaleEffect(x: -1, y: 1); Text(L10n.string("action_back")) }
-                        .frame(minWidth: 64, minHeight: 44).foregroundStyle(Palette.accent)
+                        .frame(minWidth: 64, minHeight: 44).foregroundStyle(palette.accent)
                 }.accessibilityIdentifier("volumes-back")
                 VStack(spacing: 2) {
                     Text(L10n.string("volume_title")).font(.system(size: min(titleSize, 22), weight: .semibold))
-                    Text(snapshot.server ?? "").font(.system(size: min(chromeSize, 16))).foregroundStyle(Palette.muted).lineLimit(1)
+                    Text(snapshot.server ?? "").font(.system(size: min(chromeSize, 16))).foregroundStyle(palette.muted).lineLimit(1)
                 }.frame(maxWidth: .infinity)
                 Color.clear.frame(width: 64, height: 44).accessibilityHidden(true)
             }.font(.system(size: min(actionSize, 20))).padding(.horizontal, 8)
-            Divider().overlay(Palette.border)
+            Divider().overlay(palette.border)
             ScrollView {
-                let members = snapshot.clients.filter { $0.id != snapshot.ownClient }.sorted { $0.id < $1.id }
+                // Preserve the core's member order. Keep even departed rows in place until the last drag ends.
+                let live = snapshot.clients.filter { $0.id != snapshot.ownClient }
+                let members = pinnedMembers ?? live
+                let online = pinnedMembers == nil ? nil : Set(live.map(\.volumeRowId))
                 LazyVStack(spacing: 0) {
-                    if members.isEmpty { Text(L10n.string("volume_empty")).foregroundStyle(Palette.muted).padding(24) }
+                    if members.isEmpty { Text(L10n.string("volume_empty")).foregroundStyle(palette.muted).padding(24) }
                     ForEach(members, id: \.volumeRowId) { member in
-                        UserVolumeRow(client: client, server: snapshot.serverId ?? "", member: member)
+                        UserVolumeRow(client: client, server: snapshot.serverId ?? "", member: member,
+                                      online: online?.contains(member.volumeRowId) ?? true) { active in
+                            if active {
+                                if dragging.isEmpty { pinnedMembers = members }
+                                dragging.insert(member.volumeRowId)
+                            } else {
+                                dragging.remove(member.volumeRowId)
+                                if dragging.isEmpty { pinnedMembers = nil }
+                            }
+                        }
                     }
-                }.padding(.top, members.isEmpty ? 0 : 12)
+                }
+                .padding(.top, members.isEmpty ? 0 : 12)
+                // Only the displayed rows count. A pending refresh must not replace an active slider.
+                .modifier(ShrinkingList(count: members.count, paused: !dragging.isEmpty))
             }.accessibilityIdentifier("user-volumes-list")
         }.accessibilityIdentifier("user-volumes-page")
+            .onChange(of: snapshot.serverConnectionTarget) { _ in
+                dragging.removeAll()
+                pinnedMembers = nil
+            }
     }
 }
 private struct UserVolumeRow: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     let server: String
     let member: Member
+    let online: Bool
+    let onEditing: (Bool) -> Void
     @State private var value: Double
     @State private var editing = false
-    init(client: Client, server: String, member: Member) {
+    init(client: Client, server: String, member: Member, online: Bool, onEditing: @escaping (Bool) -> Void) {
         self.client = client; self.server = server; self.member = member
+        self.online = online; self.onEditing = onEditing
         _value = State(initialValue: Double(member.volumePercent ?? 100))
     }
     var body: some View {
@@ -3767,22 +4025,30 @@ private struct UserVolumeRow: View {
             HStack(spacing: 12) {
                 Avatar(name: member.name, path: member.avatarPath, speaking: member.speaking, member: member).accessibilityHidden(true)
                 Text(member.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel(member.accessibilityLabel)
-                Text(L10n.percent(value)).foregroundStyle(Palette.muted).monospacedDigit().fixedSize()
+                Text(L10n.percent(value)).foregroundStyle(palette.muted).monospacedDigit().fixedSize()
             }
             Slider(value: Binding(get: { value }, set: { next in
+                guard online else { return }
                 value = next
                 client.setUserVolume(server: server, member: member, percent: Int(next))
             }), in: 0...300, step: 1, onEditingChanged: { active in
                 editing = active
-                if !active {
+                onEditing(active)
+                if !active && online {
                     client.setUserVolume(server: server, member: member, percent: Int(value))
-                    value = Double(member.volumePercent ?? 100)
+                    let current = client.state.clients.first { $0.volumeRowId == member.volumeRowId }
+                    value = Double(current?.volumePercent ?? 100)
                 }
-            }).frame(minHeight: 48).disabled(!client.connected || member.volumeToken == nil)
+            }).frame(minHeight: 48).disabled(!client.connected || member.volumeToken == nil || (!online && !editing))
                 .accessibilityLabel(L10n.format("volume_accessibility", member.name))
                 .accessibilityValue(L10n.percent(value))
                 .accessibilityIdentifier("user-volume-\(member.id)")
         }.padding(.horizontal, 16).padding(.vertical, 4)
+            .opacity(online ? 1 : 0.4)
+            .accessibilityHidden(!online)
+            .onDisappear {
+                if editing { editing = false; onEditing(false) }
+            }
             .onChange(of: member.volumePercent) { percent in if !editing { value = Double(percent ?? 100) } }
     }
 }
@@ -3791,6 +4057,94 @@ private extension View {
     @ViewBuilder func memberAction(_ title: String, enabled: Bool, perform: @escaping () -> Void) -> some View {
         if enabled { accessibilityAction(named: Text(title), perform) }
         else { self }
+    }
+}
+
+// LazyVStack can leave the old offset past the end after rows disappear, even on a hidden tab.
+private struct ShrinkingList: ViewModifier {
+    // Keep the stack identity distinct from the numeric channel IDs used by scrollTo.
+    private struct StackID: Hashable { let generation: Int }
+    let count: Int
+    var paused = false
+    @State private var generation = 0
+
+    func body(content: Content) -> some View {
+        content.id(StackID(generation: generation))
+            .background(LazyListScrollBounds(count: count, paused: paused, generation: generation) {
+                generation += 1
+            }.allowsHitTesting(false))
+    }
+}
+
+private struct LazyListScrollBounds: UIViewRepresentable {
+    let count: Int
+    let paused: Bool
+    let generation: Int
+    let refresh: () -> Void
+
+    final class Observer: UIView {
+        var refresh: (() -> Void)?
+        var count = 0
+        var paused = false
+        var generation = 0
+        var wasScrolled = false
+        private var laidOutCount = 0
+        private var laidOutGeneration = 0
+        private var correcting = false
+
+        var scrollView: UIScrollView? {
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            return ancestor as? UIScrollView
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard !paused else { return }
+            // Replacing estimated heights with measured ones can nudge the offset again.
+            let refreshed = generation != laidOutGeneration && count == laidOutCount
+            defer {
+                laidOutCount = count
+                laidOutGeneration = generation
+            }
+            if count != laidOutCount { correcting = false }
+            guard count < laidOutCount || correcting || refreshed else { return }
+            // Lazy stacks can refine their height over several layouts. Read the scroll
+            // bounds after the parent commits each new content size.
+            DispatchQueue.main.async { [weak self, count, generation] in
+                guard let self, !self.paused, self.count == count, self.generation == generation else { return }
+                self.clampOffset(allowRefresh: !refreshed)
+            }
+        }
+
+        private func clampOffset(allowRefresh: Bool) {
+            guard let scroll = scrollView, scroll.bounds.height > 0 else { return }
+            let insets = scroll.adjustedContentInset
+            let bottom = max(-insets.top, scroll.contentSize.height - scroll.bounds.height + insets.bottom)
+            // UIKit may already have reset the offset while the lazy stack still
+            // has no rows mounted. Only refresh a previously scrolled stack that now fits.
+            let pastEnd = scroll.contentOffset.y > bottom
+            if allowRefresh && (wasScrolled || correcting || pastEnd) && bottom == -insets.top { refresh?() }
+            wasScrolled = false
+            correcting = pastEnd && bottom > -insets.top
+            if pastEnd {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottom), animated: false)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Observer { Observer() }
+
+    func updateUIView(_ view: Observer, context: Context) {
+        view.refresh = refresh
+        guard count != view.count || paused != view.paused || generation != view.generation else { return }
+        if count != view.count, let scroll = view.scrollView {
+            view.wasScrolled = count < view.count && scroll.contentOffset.y > -scroll.adjustedContentInset.top
+        }
+        view.paused = paused
+        view.generation = generation
+        view.count = count
+        view.setNeedsLayout()
     }
 }
 
@@ -3830,6 +4184,7 @@ private struct MemberActions: ViewModifier {
 // Build actions only when a long press succeeds. Replacing a visible context
 // menu on each network or speaking update replays its text animation.
 private struct MemberContextMenu: UIViewRepresentable {
+    @Environment(\.appPalette) private var palette
     enum Action { case toggle, report }
     struct Items: Equatable {
         let connection: ServerConnectionTarget
@@ -3882,11 +4237,12 @@ private struct MemberContextMenu: UIViewRepresentable {
         func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                     configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
             let items = menu.items
+            let palette = menu.palette
             func action(_ kind: Action, _ title: String, _ enabled: Bool) -> UIAction {
                 let toggle = kind == .toggle
                 let icon = toggle ? (items.blocked ? "member-unblock" : "member-block") : "member-report"
                 return AppMenu.action(title, icon: icon, enabled: enabled, destructive: toggle,
-                                      tint: toggle ? nil : UIColor(Palette.warning)) { [weak self] in
+                                      palette: palette, tint: toggle ? nil : UIColor(palette.warning)) { [weak self] in
                     guard let self, self.menu.items == items else { return }
                     self.menu.select(kind)
                 }
@@ -3901,6 +4257,7 @@ private struct MemberContextMenu: UIViewRepresentable {
 }
 
 private struct ReportForm: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     let target: MemberTarget
     @Environment(\.dismiss) private var dismiss
@@ -3916,7 +4273,7 @@ private struct ReportForm: View {
             Form {
                 Section {
                     Text(target.member.name).font(.headline)
-                    Text(L10n.string("report_admin")).foregroundStyle(Palette.muted)
+                    Text(L10n.string("report_admin")).foregroundStyle(palette.muted)
                     if let result {
                         let key: String = switch result.status {
                         case "sent": "report_sent"
@@ -3929,7 +4286,7 @@ private struct ReportForm: View {
                         Text(L10n.string(key))
                         if result.status == "rejected", let detail = result.detail {
                             Text(detail == "DatabaseDuplicateEntry" ? L10n.string("report_duplicate") : detail)
-                                .foregroundStyle(Palette.muted)
+                                .foregroundStyle(palette.muted)
                         }
                     } else {
                         Text(L10n.string("report_reason"))
@@ -3939,7 +4296,7 @@ private struct ReportForm: View {
                 }
                 if result == nil {
                     Section {
-                        if let error { Text(error).foregroundStyle(Palette.disconnect) }
+                        if let error { Text(error).foregroundStyle(palette.disconnect) }
                         AppFormAction(title: "action_send",
                                       enabled: !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                                           !reason.utf8.contains(0) && reason.utf8.count <= 8192 && target.matches(client.state),
@@ -3958,27 +4315,28 @@ private struct ReportForm: View {
 }
 
 private struct BlockedMembers: View {
+    @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 12) {
-                if client.blocked.isEmpty { Text(L10n.string("blocked_empty")).foregroundStyle(Palette.muted) }
+                if client.blocked.isEmpty { Text(L10n.string("blocked_empty")).foregroundStyle(palette.muted) }
                 ForEach(client.blocked, id: \.self) { entry in
                     let online = client.state.serverId == entry.server ? client.state.onlineMember(uid: entry.uid) : nil
                     HStack(spacing: 12) {
                         Avatar(name: online?.name ?? entry.name, path: online?.avatarPath).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(online?.name ?? entry.name)
-                            Text(entry.serverName).font(.subheadline).foregroundStyle(Palette.muted)
+                            Text(entry.serverName).font(.subheadline).foregroundStyle(palette.muted)
                         }
                         Spacer(minLength: 0)
                         Button { client.unblock(server: entry.server, uid: entry.uid) } label: {
                             Text(L10n.string("member_unblock")).frame(minHeight: 44).contentShape(Rectangle())
-                        }.foregroundStyle(Palette.disconnect)
-                    }.padding(.horizontal, 16).padding(.vertical, 8).background(Palette.card, in: RoundedRectangle(cornerRadius: 14))
+                        }.foregroundStyle(palette.disconnect)
+                    }.padding(.horizontal, 16).padding(.vertical, 8).background(palette.card, in: RoundedRectangle(cornerRadius: palette.cardRadius))
                 }
             }.padding(20)
-        }.background(Palette.background.ignoresSafeArea())
+        }.background(palette.background.ignoresSafeArea())
             .navigationBarHidden(false).navigationTitle(L10n.string("members_blocked")).navigationBarTitleDisplayMode(.inline)
     }
 }

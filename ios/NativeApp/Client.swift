@@ -1089,7 +1089,10 @@ private func coreChanged(_ context: Int) {
         reportResult = nil
     }
     func setUserVolume(server: String, member: Member, percent: Int) {
-        guard let token = member.volumeToken else { return }
+        guard connected, state.serverId == server, member.id != state.ownClient,
+              let token = member.volumeToken, state.clients.contains(where: {
+                  $0.id == member.id && $0.uid == member.uid && $0.volumeToken == token
+              }) else { return }
         do { try send(["type": "set_user_volume", "server": server, "client": member.id,
                        "uid": member.uid as Any? ?? NSNull(), "token": token, "percent": percent]) }
         catch { self.error = localizedDetail("error_generic", error: error, for: .error) }

@@ -27,13 +27,12 @@ import kotlinx.coroutines.launch
 internal data class ContentPressFeedback(val pressedAlpha: Float, val releaseMillis: Int) : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): Modifier.Node = PressFeedbackNode(interactionSource, this)
 }
+// Both themes fade the content of rows and toolbar actions. Only audio controls draw a circle.
 internal val RowPressFeedback = ContentPressFeedback(0.75f, 350)
 internal val ToolbarPressFeedback = ContentPressFeedback(0.4f, 400)
 internal val ObservedPressRecovery = CubicBezierEasing(0f, 0f, 0.2f, 1f)
-internal object AudioPressFeedback : IndicationNodeFactory {
-    override fun create(interactionSource: InteractionSource): Modifier.Node = PressFeedbackNode(interactionSource, null)
-    override fun equals(other: Any?) = other === this
-    override fun hashCode() = javaClass.hashCode()
+internal data class AudioPressFeedback(val color: androidx.compose.ui.graphics.Color) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): Modifier.Node = PressFeedbackNode(interactionSource, null, color)
 }
 
 @Composable
@@ -52,6 +51,7 @@ internal fun PressFeedback(feedback: IndicationNodeFactory?, content: @Composabl
 private class PressFeedbackNode(
     private val source: InteractionSource,
     private val content: ContentPressFeedback?,
+    private val color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Transparent,
 ) : Modifier.Node(), DrawModifierNode {
     private val progress = Animatable(0f)
     private val scale = Animatable(0.4f)
@@ -102,7 +102,7 @@ private class PressFeedbackNode(
                 canvas.restore()
             }
         } else {
-            if (content == null) drawCircle(Palette.text.copy(alpha = 0.1f * progress.value), radius = 22.dp.toPx() * scale.value)
+            if (content == null) drawCircle(color.copy(alpha = 0.1f * progress.value), radius = 22.dp.toPx() * scale.value)
             drawContent()
         }
     }

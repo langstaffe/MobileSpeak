@@ -65,14 +65,15 @@ internal fun AvatarCropDialog(uri: String, selection: Long, onDismiss: () -> Uni
     Dialog(onDismissRequest = { if (!saving) onDismiss() }, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = !saving, dismissOnClickOutside = !saving,
     )) {
-        Surface(Modifier.fillMaxSize(), color = Palette.background, contentColor = Palette.text) {
+        DialogBarColors()
+        Surface(Modifier.fillMaxSize(), color = palette.background, contentColor = palette.text) {
             Column(Modifier.fillMaxSize().systemBarsPadding()) {
                 // Reserve the same measured width on both sides, including when labels wrap.
                 Layout(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), content = {
                     OutlinedButton(onClick = onDismiss, enabled = !saving,
                         modifier = Modifier.heightIn(min = 44.dp), shape = CircleShape,
-                        border = BorderStroke(1.dp, Palette.border), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.text)) {
+                        border = BorderStroke(1.dp, palette.border), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.text)) {
                         Text(stringResource(R.string.action_cancel), fontSize = 17.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
                     }
                     Text(stringResource(R.string.avatar_crop_title), fontSize = 17.sp, lineHeight = 22.sp,
@@ -90,7 +91,7 @@ internal fun AvatarCropDialog(uri: String, selection: Long, onDismiss: () -> Uni
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val side = minOf(420.dp, maxWidth - 32.dp, maxHeight * .55f).coerceAtLeast(100.dp)
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        Text(stringResource(R.string.avatar_crop_hint), Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally), fontSize = 13.sp, lineHeight = 18.sp, color = Palette.muted)
+                        Text(stringResource(R.string.avatar_crop_hint), Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally), fontSize = 13.sp, lineHeight = 18.sp, color = palette.muted)
                         val description = stringResource(R.string.avatar_crop_area)
                         val directions = listOf(Triple(R.string.avatar_crop_left, -.1f, 0f), Triple(R.string.avatar_crop_up, 0f, -.1f),
                             Triple(R.string.avatar_crop_down, 0f, .1f), Triple(R.string.avatar_crop_right, .1f, 0f))
@@ -118,23 +119,28 @@ internal fun AvatarCropDialog(uri: String, selection: Long, onDismiss: () -> Uni
                                 drawCircle(Color.White, style = Stroke(2.dp.toPx()))
                             }
                             Text(stringResource(R.string.avatar_crop_zoom), fontSize = 17.sp, lineHeight = 22.sp)
-                            Slider(value = zoom, onValueChange = { adjust(1f, factor = it / zoom) }, valueRange = 1f..4f,
+                            val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            val slider = remember { SliderState(zoom, trackRange = 1f..4f) }
+                            slider.value = zoom
+                            Slider(state = slider, interactionSource = interaction, onValueChange = { adjust(1f, factor = it / zoom) },
                                 enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     .semantics { contentDescription = context.localized(R.string.avatar_crop_zoom) },
-                                thumb = { Box(Modifier.size(width = 36.dp, height = 24.dp)
-                                    .background(Color.White.copy(alpha = if (saving) .38f else 1f), CircleShape)) },
+                                thumb = { if (palette.material) SliderDefaults.Thumb(interaction, enabled = !saving)
+                                    else Box(Modifier.size(width = 36.dp, height = 24.dp)
+                                    .background(palette.thumb.copy(alpha = if (saving) .38f else 1f), CircleShape)) },
                                 track = { state ->
-                                    SliderDefaults.Track(sliderState = state, modifier = Modifier.height(6.dp), enabled = !saving,
-                                        colors = SliderDefaults.colors(activeTrackColor = Palette.accent,
-                                            inactiveTrackColor = Color.White.copy(alpha = .12f)),
+                                    if (palette.material) SliderDefaults.Track(sliderState = state, enabled = !saving)
+                                    else SliderDefaults.Track(sliderState = state, modifier = Modifier.height(6.dp), enabled = !saving,
+                                        colors = SliderDefaults.colors(activeTrackColor = palette.accent,
+                                            inactiveTrackColor = palette.track),
                                         drawStopIndicator = null, thumbTrackGapSize = 0.dp, trackInsideCornerSize = 3.dp)
                                 })
                         } else if (loaded == null) CircularProgressIndicator()
-                        if (failed) Text(stringResource(R.string.avatar_crop_error), color = Palette.disconnect)
+                        if (failed) Text(stringResource(R.string.avatar_crop_error), color = palette.disconnect)
                         Button(onClick = { if (image != null) ClientSession.saveAvatar(image, AvatarCrop(x, y, zoom), selection) },
                             enabled = image != null && !saving, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
                             shape = CircleShape, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Palette.accent, contentColor = Palette.text)) {
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.fill, contentColor = palette.onFill)) {
                             if (saving) CircularProgressIndicator(Modifier.size(20.dp).padding(end = 4.dp))
                             Text(stringResource(if (saving) R.string.avatar_crop_saving else R.string.avatar_crop_use), fontSize = 17.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
                         }

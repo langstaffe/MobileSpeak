@@ -406,4 +406,23 @@
     <string name="legal_terms">이용약관</string>
     <string name="legal_link_error">링크를 열 수 없습니다. 길게 눌러 복사하세요.</string>
     <string name="legal_load_error">문서를 불러오지 못했습니다.</string>
+    <string name="settings_appearance">모양</string>
+    <string name="appearance_theme">테마</string>
+    <string name="appearance_default">기본</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">화면 모드</string>
+    <string name="appearance_system">시스템 설정 따르기</string>
+    <string name="appearance_light">라이트</string>
+    <string name="appearance_dark">다크</string>
+    <string name="appearance_accent">강조 색상</string>
+    <string name="appearance_dynamic">동적 색상</string>
+    <string name="appearance_dynamic_info">배경화면에 맞춘 시스템 색상을 사용합니다. 이 옵션을 끄면 강조 색상을 선택할 수 있습니다.</string>
+    <string name="accent_indigo">남색</string>
+    <string name="accent_blue">파란색</string>
+    <string name="accent_purple">보라색</string>
+    <string name="accent_pink">분홍색</string>
+    <string name="accent_red">빨간색</string>
+    <string name="accent_orange">주황색</string>
+    <string name="accent_green">초록색</string>
+    <string name="accent_cyan">청록색</string>
 </resources>

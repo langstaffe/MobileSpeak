@@ -406,4 +406,23 @@
     <string name="legal_terms">用户协议</string>
     <string name="legal_link_error">无法打开链接，请长按复制。</string>
     <string name="legal_load_error">无法加载文档。</string>
+    <string name="settings_appearance">外观</string>
+    <string name="appearance_theme">主题</string>
+    <string name="appearance_default">默认</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">显示模式</string>
+    <string name="appearance_system">跟随系统</string>
+    <string name="appearance_light">浅色</string>
+    <string name="appearance_dark">深色</string>
+    <string name="appearance_accent">主题色</string>
+    <string name="appearance_dynamic">动态取色</string>
+    <string name="appearance_dynamic_info">使用系统根据壁纸生成的配色。关闭后可手动选择主题色。</string>
+    <string name="accent_indigo">靛蓝</string>
+    <string name="accent_blue">蓝色</string>
+    <string name="accent_purple">紫色</string>
+    <string name="accent_pink">粉色</string>
+    <string name="accent_red">红色</string>
+    <string name="accent_orange">橙色</string>
+    <string name="accent_green">绿色</string>
+    <string name="accent_cyan">青色</string>
 </resources>

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MenuDefaults
@@ -36,8 +37,8 @@ internal fun AppMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = Palette.card,
+        shape = if (palette.material) MaterialTheme.shapes.large else RoundedCornerShape(24.dp),
+        containerColor = if (palette.material) palette.colors.surfaceContainer else palette.card,
         content = content,
     )
 }
@@ -62,7 +63,7 @@ internal fun AppMenuItem(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     destructive: Boolean = false,
-    iconColor: Color = if (destructive) Palette.disconnect else Palette.accent,
+    iconColor: Color = if (destructive) palette.disconnect else palette.accent,
     isSelected: Boolean? = null,
     contentPadding: PaddingValues = PaddingValues(horizontal = 28.dp),
     onClick: () -> Unit,
@@ -80,10 +81,10 @@ internal fun AppMenuItem(
     DropdownMenuItem(
         text = { Text(stringResource(title), fontSize = 17.sp, lineHeight = 22.sp) },
         leadingIcon = leading,
-        contentPadding = contentPadding,
+        contentPadding = if (palette.material) MenuDefaults.DropdownMenuItemContentPadding else contentPadding,
         colors = MenuDefaults.itemColors(
-            textColor = if (destructive) Palette.disconnect else Palette.text,
-            leadingIconColor = if (isSelected != null) Palette.text else iconColor,
+            textColor = if (destructive) palette.disconnect else palette.text,
+            leadingIconColor = if (isSelected != null) palette.text else iconColor,
         ),
         modifier = if (isSelected == null) Modifier else Modifier.semantics {
             role = Role.RadioButton

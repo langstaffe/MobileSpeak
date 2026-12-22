@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -21,23 +22,69 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
+internal fun <T> SettingsChoices(
+    options: List<T>,
+    title: (T) -> Int,
+    selected: (T) -> Boolean,
+    compact: Boolean = false,
+    classicIndicator: @Composable (Boolean) -> Unit,
+    onSelect: (T) -> Unit,
+) {
+    val material = palette.material
+    Column(
+        modifier = Modifier.selectableGroup().then(if (material) Modifier else Modifier.clip(palette.cardShape).background(palette.card)),
+        verticalArrangement = Arrangement.spacedBy(if (material) ListItemDefaults.SegmentedGap else 0.dp),
+    ) {
+        options.forEachIndexed { index, option ->
+            val checked = selected(option)
+            val label = stringResource(title(option))
+            val selection = stringResource(if (checked) R.string.selection_selected else R.string.selection_not_selected)
+            val action = Modifier.fillMaxWidth().semantics { stateDescription = selection }
+                .selectable(checked, interactionSource = null, indication = RowPressFeedback, role = Role.RadioButton) {
+                    onSelect(option)
+                }
+            if (material) {
+                // A single selectable parent owns both accessibility and press feedback.
+                SegmentedListItem(
+                    shapes = ListItemDefaults.segmentedShapes(index, options.size),
+                    modifier = action,
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = if (checked) palette.selected else palette.card,
+                        contentColor = if (checked) palette.onSelected else palette.text,
+                    ),
+                    trailingContent = { RadioButton(checked, onClick = null) },
+                ) {
+                    Text(label, style = AppTypography.body)
+                }
+            } else {
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = palette.border)
+                Row(action.heightIn(min = if (compact) 52.dp else 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.weight(1f))
+                    classicIndicator(checked)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun SettingsEntry(title: String, value: String? = null, onClickLabel: String = title, pressFeedback: Indication? = RowPressFeedback, grouped: Boolean = false, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().then(if (grouped) Modifier else Modifier.clip(RoundedCornerShape(14.dp)))
+    Row(Modifier.fillMaxWidth().then(if (grouped) Modifier else Modifier.clip(palette.cardShape))
         .clickable(interactionSource = null, indication = pressFeedback, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
-        .background(Palette.card)
+        .background(palette.card)
         .semantics { if (value != null) stateDescription = value }
         .heightIn(min = if (grouped) 64.dp else 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, Modifier.weight(1f), fontSize = 17.sp, lineHeight = 22.sp)
-        if (value != null) Text(value, Modifier.weight(1f), color = Palette.muted, fontSize = 17.sp, lineHeight = 22.sp, textAlign = TextAlign.End)
-        Icon(UiIcons.ChevronRight, null, Modifier.size(16.dp), tint = Palette.muted)
+        Text(title, Modifier.weight(1f), style = AppTypography.form)
+        if (value != null) Text(value, Modifier.weight(1f), color = palette.muted, style = AppTypography.form, textAlign = TextAlign.End)
+        Icon(UiIcons.ChevronRight, null, Modifier.size(16.dp), tint = palette.muted)
     }
 }
 
@@ -45,10 +92,10 @@ internal fun SettingsEntry(title: String, value: String? = null, onClickLabel: S
 internal fun SettingsHeader(title: String, onBack: () -> Unit) {
     Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
         IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart).size(44.dp)) {
-            Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = Palette.text)
+            Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = palette.text)
         }
         Text(title, Modifier.align(Alignment.Center).padding(horizontal = 52.dp, vertical = 16.dp), textAlign = TextAlign.Center,
-            fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+            style = AppTypography.navigationTitle)
     }
 }
 
@@ -67,83 +114,80 @@ internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Bool
         LegalReader(it) { reading = null }
         return
     }
-    val title = stringResource(when (page) { "language" -> R.string.settings_language; "blocked" -> R.string.members_blocked; else -> R.string.settings_about })
-    Column(Modifier.fillMaxSize().background(Palette.background)
+    val title = stringResource(when (page) { "appearance" -> R.string.settings_appearance; "language" -> R.string.settings_language; "blocked" -> R.string.members_blocked; else -> R.string.settings_about })
+    Column(Modifier.fillMaxSize().background(palette.background)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).navigationBarsPadding()) {
         SettingsHeader(title, onBack)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            if (page == "blocked") {
+            if (page == "appearance") {
+                Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 405.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                    AppearancePage()
+                }
+            } else if (page == "blocked") {
                 val ui by ClientSession.state.collectAsStateWithLifecycle()
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (ui.blocked.isEmpty()) Text(stringResource(R.string.blocked_empty), Modifier.align(Alignment.CenterHorizontally), color = Palette.muted)
+                    if (ui.blocked.isEmpty()) Text(stringResource(R.string.blocked_empty), Modifier.align(Alignment.CenterHorizontally), color = palette.muted)
                     ui.blocked.forEach { entry ->
-                        Row(Modifier.fillMaxWidth().background(Palette.card, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 8.dp),
+                        Row(Modifier.fillMaxWidth().background(palette.card, palette.cardShape).padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             val online = if (ui.snapshot.serverId == entry.server) ui.snapshot.onlineMember(entry.uid) else null
                             Avatar(online?.name ?: entry.name, online?.avatarPath, false, 34, accessible = false)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(online?.name ?: entry.name, fontSize = 17.sp)
-                                Text(entry.serverName, color = Palette.muted, fontSize = 15.sp)
+                                Text(entry.serverName, color = palette.muted, fontSize = 15.sp)
                             }
                             Text(stringResource(R.string.member_unblock), Modifier.widthIn(max = 148.dp).heightIn(min = 44.dp)
                                 .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button) {
                                     ClientSession.unblock(entry.server, entry.uid)
-                                }.wrapContentHeight(), color = Palette.disconnect, fontSize = 17.sp)
+                                }.wrapContentHeight(), color = palette.disconnect, fontSize = 17.sp)
                         }
                     }
                 }
             } else if (page == "language") {
                 val selected = AppLanguage.selected()
-                Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
-                    AppLanguage.entries.forEachIndexed { index, option ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                            .selectable(selected == option, interactionSource = null, indication = RowPressFeedback, role = Role.RadioButton) { AppLanguage.select(option) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(option.title), Modifier.weight(1f), fontSize = 17.sp, lineHeight = 22.sp)
-                            if (selected == option) Icon(UiIcons.Check, null, Modifier.size(20.dp), tint = Palette.accent)
-                        }
-                    }
-                }
+                SettingsChoices(AppLanguage.entries, { it.title }, { it == selected },
+                    classicIndicator = { if (it) Icon(UiIcons.Check, null, Modifier.size(20.dp), tint = palette.accent) },
+                    onSelect = { AppLanguage.select(it) })
             } else {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card)
+                Column(Modifier.fillMaxWidth().clip(palette.cardShape).background(palette.card)
                     .clickable(interactionSource = null, indication = null, role = Role.Button, onClickLabel = stringResource(R.string.about_browser)) {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, "https://github.com/langstaffe/MobileSpeak".toUri())) }
                     }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.about_project))
-                    Text("https://github.com/langstaffe/MobileSpeak", color = Palette.accent, fontSize = 15.sp, lineHeight = 20.sp)
+                    Text("https://github.com/langstaffe/MobileSpeak", color = palette.accent, style = AppTypography.callout)
                 }
-                Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
+                Column(Modifier.clip(palette.cardShape).background(palette.card)) {
                     LegalDocument.entries.forEach { document ->
-                        if (document != LegalDocument.Privacy) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
+                        if (document != LegalDocument.Privacy) HorizontalDivider(Modifier.padding(start = 16.dp), color = palette.border)
                         SettingsEntry(stringResource(document.title), grouped = true) { reading = document }
                     }
                 }
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card).heightIn(min = 56.dp).padding(16.dp)) {
+                Box(Modifier.fillMaxWidth().clip(palette.cardShape).background(palette.card).heightIn(min = 56.dp).padding(16.dp)) {
                     if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(stringResource(R.string.about_version))
-                            Text("v" + AppUpdates.installedVersion(), Modifier.align(Alignment.End), color = Palette.muted, maxLines = 1)
+                            Text("v" + AppUpdates.installedVersion(), Modifier.align(Alignment.End), color = palette.muted, maxLines = 1)
                         }
                     } else Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.about_version), Modifier.weight(1f))
-                        Text("v" + AppUpdates.installedVersion(), color = Palette.muted, maxLines = 1)
+                        Text("v" + AppUpdates.installedVersion(), color = palette.muted, maxLines = 1)
                     }
                 }
                 SettingsEntry(stringResource(if (updates.checking) R.string.update_checking else R.string.update_check), pressFeedback = null) { AppUpdates.check(manual = true) }
                 updates.result?.let { result ->
-                    Text(stringResource(result.message, result.version) + result.detail.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty(), color = Palette.muted)
+                    Text(stringResource(result.message, result.version) + result.detail.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty(), color = palette.muted)
                     if (result.asset != null && UpdatePolicy.downloadAllowed(updates.download, updates.downloadVersion, result.version)) {
                         Button(onClick = { AppUpdates.download(result) }) { Text(stringResource(R.string.update_download)) }
                     }
                 }
                 when (updates.download) {
-                    DownloadStatus.DOWNLOADING, DownloadStatus.VERIFYING -> Text(stringResource(if (updates.download == DownloadStatus.VERIFYING) R.string.update_verifying else R.string.update_downloading, updates.downloadVersion), color = Palette.muted)
-                    DownloadStatus.FAILED -> Text(stringResource(updates.downloadError) + updates.detail.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty(), color = Palette.disconnect)
+                    DownloadStatus.DOWNLOADING, DownloadStatus.VERIFYING -> Text(stringResource(if (updates.download == DownloadStatus.VERIFYING) R.string.update_verifying else R.string.update_downloading, updates.downloadVersion), color = palette.muted)
+                    DownloadStatus.FAILED -> Text(stringResource(updates.downloadError) + updates.detail.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty(), color = palette.disconnect)
                     DownloadStatus.READY -> {
-                        Text(stringResource(R.string.update_downloaded, updates.downloadVersion), color = Palette.muted)
+                        Text(stringResource(R.string.update_downloaded, updates.downloadVersion), color = palette.muted)
                         Button(enabled = !updates.installing, onClick = { installConfirmation = true }) { Text(stringResource(R.string.update_install)) }
-                        Text(stringResource(R.string.update_install_permission), color = Palette.muted, fontSize = 13.sp, lineHeight = 18.sp)
+                        Text(stringResource(R.string.update_install_permission), color = palette.muted, fontSize = 13.sp, lineHeight = 18.sp)
                     }
                     DownloadStatus.NONE -> Unit
                 }

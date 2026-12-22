@@ -28,18 +28,17 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal fun NetworkGrade?.networkColor(): Color = when (this) {
-    NetworkGrade.GOOD -> Color(0xFF3DBE78)
-    NetworkGrade.FAIR -> Color(0xFFE9B44C)
-    NetworkGrade.POOR -> Color(0xFFFF375F)
-    null -> Palette.muted
+internal fun NetworkGrade?.networkColor(p: AppPalette = Palette): Color = when (this) {
+    NetworkGrade.GOOD -> if (p.dark) Color(0xFF3DBE78) else Color(0xFF087342)
+    NetworkGrade.FAIR -> if (p.dark) Color(0xFFE9B44C) else Color(0xFF805B00)
+    NetworkGrade.POOR -> if (p.dark) Color(0xFFFF375F) else Color(0xFFB31B38)
+    null -> p.muted
 }
 
-internal fun NetworkGrade?.packetLossColor(): Color = when (this) {
-    NetworkGrade.GOOD -> Color(0xFF3DBE78)
-    NetworkGrade.FAIR -> Color(0xFFFF8000)
-    NetworkGrade.POOR -> Color(0xFF581C87)
-    null -> Palette.muted
+internal fun NetworkGrade?.packetLossColor(p: AppPalette = Palette): Color = when (this) {
+    NetworkGrade.FAIR -> if (p.dark) Color(0xFFFF8000) else Color(0xFFA34300)
+    NetworkGrade.POOR -> if (p.original) Color(0xFF581C87) else if (p.dark) Color(0xFFD5A6FF) else Color(0xFF6E329D)
+    else -> networkColor(p)
 }
 
 @Composable
@@ -64,6 +63,7 @@ internal fun NetworkQualityPanel(quality: NetworkQuality, modifier: Modifier = M
 
 @Composable
 private fun NetworkNumbers(quality: NetworkQuality, style: TextStyle, modifier: Modifier) {
+    val colors = palette
     val locale = androidx.compose.ui.platform.LocalResources.current.configuration.locales[0]
     val latency = NetworkQuality.number(quality.rttMs, 0, 999.0, locale)
     val deviation = NetworkQuality.number(quality.deviationMs, 1, 999.9, locale)
@@ -73,27 +73,28 @@ private fun NetworkNumbers(quality: NetworkQuality, style: TextStyle, modifier: 
         else stringResource(R.string.network_summary, latency, deviation, loss)
     val lossLabel = stringResource(R.string.network_packet_loss)
     Column(modifier.clearAndSetSemantics { contentDescription = description }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(R.string.network_latency), color = Palette.muted, fontSize = 12.sp)
+        Text(stringResource(R.string.network_latency), color = colors.muted, fontSize = 12.sp)
         Text(buildAnnotatedString {
-            withStyle(SpanStyle(color = quality.rttGrade.networkColor())) { append(latency) }
-            withStyle(SpanStyle(color = Palette.muted)) { append(" ms ± ") }
-            withStyle(SpanStyle(color = quality.deviationGrade.networkColor())) { append(deviation) }
+            withStyle(SpanStyle(color = quality.rttGrade.networkColor(colors))) { append(latency) }
+            withStyle(SpanStyle(color = colors.muted)) { append(" ms ± ") }
+            withStyle(SpanStyle(color = quality.deviationGrade.networkColor(colors))) { append(deviation) }
         }, style = style)
         Text(buildAnnotatedString {
-            withStyle(SpanStyle(color = Palette.muted)) { append("$lossLabel ") }
-            withStyle(SpanStyle(color = Palette.muted)) { append(percentPrefix) }
-            withStyle(SpanStyle(color = quality.packetLossGrade.packetLossColor())) { append(loss) }
-            withStyle(SpanStyle(color = Palette.muted)) { append(percentSuffix) }
+            withStyle(SpanStyle(color = colors.muted)) { append("$lossLabel ") }
+            withStyle(SpanStyle(color = colors.muted)) { append(percentPrefix) }
+            withStyle(SpanStyle(color = quality.packetLossGrade.packetLossColor(colors))) { append(loss) }
+            withStyle(SpanStyle(color = colors.muted)) { append(percentSuffix) }
         }, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
     }
 }
 
 @Composable
 internal fun NetworkChart(quality: NetworkQuality, modifier: Modifier) {
+    val colors = palette
     val density = LocalDensity.current
     val axisFontSize = with(density) { minOf(12.sp.toPx(), 16.dp.toPx()).toSp() }
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(fontSize = axisFontSize, color = Palette.muted, fontFeatureSettings = "tnum")
+    val style = TextStyle(fontSize = axisFontSize, color = colors.muted, fontFeatureSettings = "tnum")
     val resources = androidx.compose.ui.platform.LocalResources.current
     val locale = resources.configuration.locales[0]
     val axis = NetworkQuality.axisNumber(quality.axisMaxMs, locale)
@@ -115,7 +116,7 @@ internal fun NetworkChart(quality: NetworkQuality, modifier: Modifier) {
         val height = baseline - top
         for (fraction in listOf(0f, .5f, 1f)) {
             val y = top + height * fraction
-            drawLine(Palette.muted.copy(alpha = .25f), Offset(plotLeft, y), Offset(size.width, y), .5.dp.toPx())
+            drawLine(colors.muted.copy(alpha = .25f), Offset(plotLeft, y), Offset(size.width, y), .5.dp.toPx())
         }
         drawText(upper, topLeft = Offset(labelWidth - upper.size.width, top - upper.size.height / 2f))
         drawText(middle, topLeft = Offset(labelWidth - middle.size.width, top + height / 2f - middle.size.height / 2f))
@@ -132,13 +133,13 @@ internal fun NetworkChart(quality: NetworkQuality, modifier: Modifier) {
                 addRoundRect(RoundRect(left, baseline - barHeight, left + width, baseline, topLeftCornerRadius = radius, topRightCornerRadius = radius))
             }
             val p = sample.packetLossFraction
-            val brush = if (p == null || p == 0.0) SolidColor(sample.grade.networkColor())
-                else if (p == 1.0) SolidColor(sample.packetLossGrade.packetLossColor())
+            val brush = if (p == null || p == 0.0) SolidColor(sample.grade.networkColor(colors))
+                else if (p == 1.0) SolidColor(sample.packetLossGrade.packetLossColor(colors))
                 else {
                     val t = (1 - p).toFloat()
                     Brush.verticalGradient(
-                        0f to sample.grade.networkColor(), t to sample.grade.networkColor(),
-                        t to sample.packetLossGrade.packetLossColor(), 1f to sample.packetLossGrade.packetLossColor(),
+                        0f to sample.grade.networkColor(colors), t to sample.grade.networkColor(colors),
+                        t to sample.packetLossGrade.packetLossColor(colors), 1f to sample.packetLossGrade.packetLossColor(colors),
                         startY = baseline - barHeight, endY = baseline,
                     )
                 }

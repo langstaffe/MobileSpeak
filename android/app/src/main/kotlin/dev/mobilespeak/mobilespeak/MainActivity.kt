@@ -50,11 +50,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -114,6 +116,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -179,23 +182,9 @@ class MainActivity : AppCompatActivity() {
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
         )
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    background = Palette.background,
-                    surface = Palette.card,
-                    surfaceVariant = Palette.selected,
-                    primary = Palette.accent,
-                    secondary = Palette.green,
-                    error = Palette.disconnect,
-                    onBackground = Palette.text,
-                    onPrimary = Palette.text,
-                    onSurface = Palette.text,
-                ),
-            ) {
-                Surface(Modifier.fillMaxSize(), color = Palette.background) {
-                    ProvideTextStyle(androidx.compose.ui.text.TextStyle(fontSize = 17.sp, lineHeight = 20.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif)) {
-                        MobileSpeakApp({ requestVoicePermissions() }, openAbout, requestPushToTalkPermission = { requestVoicePermissions(false) }) { openAbout = false; intent.removeExtra("show_about") }
-                    }
+            MobileSpeakTheme {
+                Surface(Modifier.fillMaxSize(), color = palette.background, contentColor = palette.text) {
+                    MobileSpeakApp({ requestVoicePermissions() }, openAbout, requestPushToTalkPermission = { requestVoicePermissions(false) }) { openAbout = false; intent.removeExtra("show_about") }
                 }
             }
         }
@@ -245,20 +234,6 @@ class MainActivity : AppCompatActivity() {
         }
         permissionRequest.launch(permissions.toTypedArray())
     }
-}
-
-internal object Palette {
-    val text = Color(0xFFF2F3F5)
-    val background = Color(0xFF2B2D31)
-    val bottom = Color(0xFF292B2F)
-    val card = Color(0xFF36393F)
-    val selected = Color(0xFF3A3D42)
-    val border = Color(0xFF3A3E46)
-    val muted = Color(0xFF949BA4)
-    val accent = Color(0xFF5865F2)
-    val green = Color(0xFF23A559)
-    val disconnect = Color(0xFFC83F4A)
-    val warning = Color(0xFFFFB340)
 }
 
 private val ChannelDetailScrim = Color.Black.copy(alpha = .55f)
@@ -321,29 +296,24 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     var pageOrigin by remember { mutableStateOf(IntOffset.Zero) }
     val homeView = LocalView.current
     val activityWindow = LocalActivity.current?.window
-    if (activityWindow != null && (selectedChannel != null || channelChatSource != null)) {
+    val channelOverlay = selectedChannel != null || channelChatSource != null
+    if (activityWindow != null && channelOverlay) {
         // Keep the scrim and the outgoing card in the same viewport as the system bars.
         @Suppress("DEPRECATION")
         DisposableEffect(activityWindow) {
             val statusColor = activityWindow.statusBarColor
-            val navigationColor = activityWindow.navigationBarColor
-            val navigationContrast = Build.VERSION.SDK_INT >= 29 && activityWindow.isNavigationBarContrastEnforced
             val statusContrast = Build.VERSION.SDK_INT >= 29 && activityWindow.isStatusBarContrastEnforced
             if (Build.VERSION.SDK_INT < 35) {
                 activityWindow.statusBarColor = android.graphics.Color.TRANSPARENT
             }
-            activityWindow.navigationBarColor = android.graphics.Color.TRANSPARENT
             if (Build.VERSION.SDK_INT >= 29) {
-                activityWindow.isNavigationBarContrastEnforced = false
                 activityWindow.isStatusBarContrastEnforced = false
             }
             onDispose {
                 if (Build.VERSION.SDK_INT < 35) {
                     activityWindow.statusBarColor = statusColor
                 }
-                activityWindow.navigationBarColor = navigationColor
                 if (Build.VERSION.SDK_INT >= 29) {
-                    activityWindow.isNavigationBarContrastEnforced = navigationContrast
                     activityWindow.isStatusBarContrastEnforced = statusContrast
                 }
             }
@@ -440,7 +410,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     }
 
     navigation.AnimatedContent(
-        modifier = Modifier.fillMaxSize().background(Palette.background)
+        modifier = Modifier.fillMaxSize().background(palette.background)
             .onGloballyPositioned { pageOrigin = it.positionOnScreen().round() }
             .pointerInput(navigation.isRunning) {
                 if (navigation.isRunning) awaitPointerEventScope {
@@ -478,7 +448,8 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     else -> "members:$connectionKey"
                 }
                 Scaffold(
-                    containerColor = Palette.background,
+                    containerColor = palette.background,
+                    contentColor = palette.text,
                     contentWindowInsets = WindowInsets(0),
                     modifier = Modifier.windowInsetsPadding(
                         WindowInsets.safeDrawing.union(WindowInsets.systemBarsIgnoringVisibility)
@@ -490,11 +461,13 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                         }
                     },
                     bottomBar = {
-                        Column(Modifier.background(Palette.bottom).windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)) {
+                        // Share the same baseline, moving both themes up together above taller system bars.
+                        val navigationInsets = WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets(bottom = 24.dp))
+                        Column(Modifier.background(palette.bottom).windowInsetsPadding(navigationInsets)) {
                             PushToTalkBar(ui, requestPushToTalkPermission,
                                 active = page.key == "home" && !navigation.isRunning && !settingsModal &&
                                     editingBookmark == null && !showNewBookmark && deletingBookmark == null && selectedChannel == null)
-                            Row(Modifier.padding(top = 10.dp, bottom = 8.dp)) {
+                            AppNavigationBar {
                                 NavigationItem(stringResource(R.string.tab_channels), UiIcons.Number, tab == 0,
                                     minOf(ui.unread.channelUnreadTotal(ui.snapshot), 100L).toInt()) { tab = 0 }
                                 NavigationItem(stringResource(R.string.tab_members), UiIcons.People, tab == 1, ui.unread.privateCounts.values.sum()) { tab = 1 }
@@ -504,20 +477,11 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     },
                 ) { padding ->
                     Column(Modifier.padding(padding).fillMaxSize()) {
-                        ui.error?.let {
-                            Row(
-                                Modifier.fillMaxWidth().background(Color(0xFF542A30)).padding(start = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(it, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 16.sp)
-                                PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                                    TextButton(interactionSource = source, modifier = feedback, onClick = ClientSession::clearError) { Text(stringResource(R.string.action_close)) }
-                                }
-                            }
-                        }
+                        ui.error?.let { HomeErrorBanner(it, ClientSession::clearError) }
                         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                            // Only the collapsed header takes layout space; expansion overlays the same list viewport.
-                            Box(Modifier.fillMaxSize().padding(bottom = 64.dp)) {
+                            // Let scrolling content show through the rounded corners. Reserve the
+                            // same space at the end of the scroll range, independent of expansion.
+                            Box(Modifier.fillMaxSize().padding(bottom = palette.voiceDrawerHeaderHeight - palette.drawerOverlap)) {
                                 tabState.SaveableStateProvider(tabPageKey) { when {
                                     tab == 2 -> SettingsScreen(ui, requestPermissions, onPage = { settingsPage = it }, onModal = { settingsModal = it })
                                     ui.snapshot.status in setOf("connecting", "reconnecting") -> BusyScreen(ui.snapshot.status)
@@ -548,7 +512,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     }
                 }
             }
-            if (target.key == "home" && (selectedChannel != null || channelChatSource != null)) {
+            if (target.key == "home" && channelOverlay) {
                 // Keep the backdrop in one window throughout the handoff.
                 Canvas(Modifier.matchParentSize()) {
                     val source = channelChatSource
@@ -608,14 +572,50 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }
             },
             homeSheet = channelSheet,
-            navigationButtonInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElementIgnoringVisibility
-                else WindowInsets.navigationBarsIgnoringVisibility,
         )
+    }
+}
+
+private val headerDividerThickness = .5.dp
+
+@Composable
+private fun HomeErrorBanner(message: String, onClose: () -> Unit) {
+    val material = palette.material
+    val container = if (material) Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+        .background(palette.errorBackground, MaterialTheme.shapes.large)
+    else Modifier.background(palette.errorBackground)
+    Row(
+        Modifier.fillMaxWidth().then(container).padding(start = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (material) {
+            Icon(UiIcons.Error, null, Modifier.size(22.dp), tint = palette.onErrorBackground)
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(message, Modifier.weight(1f).padding(vertical = if (material) 12.dp else 0.dp)
+            .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+            color = palette.onErrorBackground, style = AppTypography.footnote)
+        PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
+            if (material) {
+                IconButton(onClick = onClose, interactionSource = source, modifier = feedback.size(48.dp)) {
+                    Icon(UiIcons.Plus, stringResource(R.string.action_close), Modifier.size(24.dp).rotate(45f),
+                        tint = palette.onErrorBackground)
+                }
+            } else {
+                TextButton(interactionSource = source, modifier = feedback, onClick = onClose,
+                    colors = ButtonDefaults.textButtonColors(contentColor = if (palette.original) palette.accent else palette.onErrorBackground),
+                ) { Text(stringResource(R.string.action_close)) }
+            }
+        }
     }
 }
 
 @Composable
 internal fun Header(ui: SessionUiState, onServerEvents: (ServerConnectionTarget) -> Unit = {}) {
+    if (palette.material) {
+        ServerAppBar(ui, onServerEvents)
+        return
+    }
     val disconnectLabel = stringResource(R.string.action_disconnect)
     Column {
     Row(
@@ -635,10 +635,9 @@ internal fun Header(ui: SessionUiState, onServerEvents: (ServerConnectionTarget)
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
             ) {
                 Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-                    Icon(UiIcons.ServerEvents, null, Modifier.size(28.dp), tint = Color.White)
+                    Icon(UiIcons.ServerEvents, null, Modifier.size(28.dp), tint = palette.icon)
                 }
-                Text(server, fontSize = 16.sp, lineHeight = 19.sp,
-                    overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                Text(server, style = AppTypography.server, overflow = TextOverflow.Ellipsis, maxLines = 1)
             }
         } else {
             if (server == null) {
@@ -650,7 +649,7 @@ internal fun Header(ui: SessionUiState, onServerEvents: (ServerConnectionTarget)
             } else {
                 Avatar(server, null, false, 34, accessible = false)
             }
-            Text(server ?: "MobileSpeak", Modifier.weight(1f), fontSize = 16.sp, lineHeight = 19.sp, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+            Text(server ?: "MobileSpeak", Modifier.weight(1f), style = AppTypography.server, overflow = TextOverflow.Ellipsis, maxLines = 1)
         }
         if (ui.snapshot.status != "disconnected") {
             Box(
@@ -661,18 +660,18 @@ internal fun Header(ui: SessionUiState, onServerEvents: (ServerConnectionTarget)
             }
         }
     }
-    HorizontalDivider(color = Palette.border, thickness = .5.dp)
+    HorizontalDivider(color = palette.border, thickness = headerDividerThickness)
     }
 }
 
 @Composable
 private fun BusyScreen(status: String) {
     Column(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().padding(bottom = palette.drawerOverlap),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CircularProgressIndicator()
+        if (palette.material) CircularWavyProgressIndicator() else CircularProgressIndicator()
         Spacer(Modifier.height(18.dp))
         Text(stringResource(if (status == "reconnecting") R.string.status_reconnecting else R.string.status_connecting_server))
     }
@@ -687,42 +686,42 @@ internal fun BookmarkScreen(
     onConnect: (Bookmark) -> Unit,
 ) {
     if (ui.bookmarks.isEmpty()) {
-        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(UiIcons.Headphones, null, Modifier.size(52.dp), tint = Palette.muted)
+        Column(Modifier.fillMaxSize().padding(bottom = palette.drawerOverlap).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(UiIcons.Headphones, null, Modifier.size(52.dp), tint = palette.muted)
             Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.empty_title), fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.ExtraBold)
+            Text(stringResource(R.string.empty_title), style = AppTypography.pageTitle)
             Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.empty_message), color = Palette.muted, textAlign = TextAlign.Center, fontSize = 15.sp, lineHeight = 18.sp)
+            Text(stringResource(R.string.empty_message), color = palette.muted, textAlign = TextAlign.Center, style = AppTypography.subheadline)
             PressFeedback(RowPressFeedback) { source, feedback, pressed ->
-                val background by animateColorAsState(if (pressed) lerp(Palette.accent, Color.White, 0.2f) else Palette.accent,
+                val background by animateColorAsState(if (pressed) lerp(palette.fill, Color.White, 0.2f) else palette.fill,
                     tween(if (pressed) 0 else 350, easing = ObservedPressRecovery), label = "Connect press background")
                 Button(onClick = onAdd, interactionSource = source, modifier = Modifier.padding(top = 8.dp), shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = Palette.text)) {
+                    colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = palette.onFill)) {
                     Row(feedback, verticalAlignment = Alignment.CenterVertically) {
                         Icon(UiIcons.Plus, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_connect_server))
+                        Text(stringResource(R.string.action_connect_server), style = AppTypography.body)
                     }
                 }
             }
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pageTitleInset, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pageTitleInset, bottom = 16.dp + palette.drawerOverlap), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { PageTitle(stringResource(R.string.bookmarks_title), Modifier.padding(horizontal = pageTitleInset)) }
         items(ui.bookmarks, key = { it.id }) { bookmark ->
             var menu by remember { mutableStateOf(false) }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(14.dp)).background(Palette.card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(palette.cardShape).background(palette.card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).heightIn(min = 64.dp).clickable(interactionSource = null, indication = RowPressFeedback) { onConnect(bookmark) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Avatar(bookmark.title, null, false, 34, accessible = false)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(bookmark.title, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(bookmark.address, fontSize = 12.sp, lineHeight = 14.sp, color = Palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(bookmark.address, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Box {
                     PressFeedback(null) { source, _, _ ->
-                        IconButton(interactionSource = source, onClick = { menu = true }, modifier = Modifier.size(44.dp)) { Icon(UiIcons.More, stringResource(R.string.bookmark_manage, bookmark.title), tint = Palette.text) }
+                        IconButton(interactionSource = source, onClick = { menu = true }, modifier = Modifier.size(44.dp)) { Icon(UiIcons.More, stringResource(R.string.bookmark_manage, bookmark.title), tint = palette.text) }
                     }
                     AppMenu(menu, { menu = false }) {
                         AppMenuItem(R.string.action_edit, UiIcons.Pencil) { menu = false; onEdit(bookmark) }
@@ -774,7 +773,7 @@ private val pageTitleBottomSpacing = 8.dp
 
 @Composable
 private fun PageTitle(title: String, modifier: Modifier = Modifier) {
-    Text(title, modifier.padding(bottom = pageTitleBottomSpacing), fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.ExtraBold)
+    Text(title, modifier.padding(bottom = pageTitleBottomSpacing), style = AppTypography.pageTitle)
 }
 
 @Composable
@@ -803,42 +802,67 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
     }
     val titlePaddingDifference = with(LocalDensity.current) { pageTitleInset.roundToPx() - pageTitleBottomSpacing.roundToPx() }
     LazyColumn(Modifier.fillMaxSize(), state = listState,
-        contentPadding = PaddingValues(start = pageTitleInset, end = pageTitleInset, bottom = pageTitleInset),
-        verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        contentPadding = PaddingValues(start = pageTitleInset, end = pageTitleInset, bottom = pageTitleInset + palette.drawerOverlap),
+        verticalArrangement = Arrangement.spacedBy(if (palette.material) ListItemDefaults.SegmentedGap else 9.dp)) {
         item {
-            Row {
+            Row(Modifier.padding(bottom = if (palette.material) 6.dp else 0.dp)) {
                 // Align the button with the text inside the title's asymmetric padding.
                 PageTitle(stringResource(R.string.tab_channels), Modifier.weight(1f).padding(top = pageTitleInset)
                     .alignBy { (it.measuredHeight + titlePaddingDifference) / 2 })
                 if (target != null) {
-                    Row(Modifier.heightIn(min = 44.dp).alignBy { it.measuredHeight / 2 }
+                    Row(Modifier.heightIn(min = if (palette.material) 48.dp else 44.dp).alignBy { it.measuredHeight / 2 }
                         .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button) {
                         ClientSession.cancelPushToTalk(); creating = true
                     }, verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(UiIcons.Plus, null, Modifier.size(18.dp), tint = Palette.accent)
-                        Text(stringResource(R.string.channel_create_title), color = Palette.accent)
+                        if (palette.material) {
+                            Row(Modifier.background(palette.colors.secondaryContainer, CircleShape)
+                                .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(UiIcons.Plus, null, Modifier.size(18.dp), tint = palette.colors.onSecondaryContainer)
+                                Text(stringResource(R.string.channel_create_title), color = palette.colors.onSecondaryContainer,
+                                    style = AppTypography.body)
+                            }
+                        } else {
+                            Icon(UiIcons.Plus, null, Modifier.size(18.dp), tint = palette.accent)
+                            Text(stringResource(R.string.channel_create_title), color = palette.accent)
+                        }
                     }
                 }
             }
         }
-        items(tree, key = { it.first.id }) { (channel, depth) ->
+        itemsIndexed(tree, key = { _, item -> item.first.id }) { index, (channel, depth) ->
             val spacer = channelSpacer(channel)
             val selected = channel.id == ownChannel
             val members = ui.snapshot.clients.filter { it.channel == channel.id }
-            val shape = RoundedCornerShape(14.dp)
+            val material = palette.material
+            val shape = if (material) {
+                // Both sides of a shared edge round together when either row is current.
+                val outer = palette.cardRadius
+                fun edgeRadius(at: Int): Dp {
+                    val (other, otherDepth) = tree.getOrNull(at) ?: return outer
+                    return if (selected || other.id == ownChannel || depth != otherDepth ||
+                        channel.parent != other.parent || spacer != null || channelSpacer(other) != null) outer else 4.dp
+                }
+                val motion = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
+                val top by androidx.compose.animation.core.animateDpAsState(edgeRadius(index - 1), motion, label = "Channel top")
+                val bottom by androidx.compose.animation.core.animateDpAsState(edgeRadius(index + 1), motion, label = "Channel bottom")
+                RoundedCornerShape(top, top, bottom, bottom)
+            } else palette.cardShape
             val card = Modifier.fillMaxWidth().padding(start = (depth.coerceAtMost(4) * 10).dp).clip(shape)
-                .background(if (selected) Palette.selected else Palette.card)
+                .background(if (selected) palette.selected else palette.card)
             if (spacer != null) {
                 val marker = channel.name.substringBefore(']').lowercase()
                 val text = channelSpacerDisplayText(channel, spacer)
-                Text(text, card.padding(10.dp).padding(start = 4.dp).heightIn(min = 48.dp), fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                Text(text, card.padding(10.dp).padding(start = 4.dp).heightIn(min = 48.dp), style = AppTypography.channel, maxLines = 1,
                     textAlign = when { marker.startsWith("[c") -> TextAlign.Center; marker.startsWith("[r") -> TextAlign.End; else -> TextAlign.Start })
             } else {
                 val unread = ui.unread.channelUnread(ui.snapshot, channel, selected)
                 val unreadLabel = if (unread > 0) stringResource(R.string.chat_unread, unread) else null
                 val showsChat = selected || unread > 0
-                Box(card.border(if (selected) 2.dp else 1.dp, if (selected) Palette.accent else Palette.border, shape).padding(10.dp).padding(start = 4.dp)) {
+                val outline = if (material) Modifier else Modifier.border(if (selected) 2.dp else 1.dp,
+                    if (selected) palette.accent else palette.border, shape)
+                Box(card.then(outline).padding(horizontal = 10.dp, vertical = if (material) 8.dp else 10.dp).padding(start = 4.dp)) {
                     Column(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = RowPressFeedback) {
                         haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                         onSelect(channel)
@@ -847,10 +871,19 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
                     }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth().padding(end = if (showsChat) 56.dp else 0.dp).heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                            ChannelIcon(channel)
-                            Text(channel.name, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (material) {
+                                Box(Modifier.size(38.dp).background(
+                                    if (selected) palette.fill else palette.colors.secondaryContainer,
+                                    if (selected) MaterialTheme.shapes.medium else CircleShape),
+                                    contentAlignment = Alignment.Center) {
+                                    ChannelIcon(channel, 22, if (selected) palette.onFill else palette.colors.onSecondaryContainer)
+                                }
+                            } else ChannelIcon(channel)
+                            Text(channel.name, color = if (selected && material) palette.onSelected else palette.text,
+                                style = AppTypography.channel,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        ChannelMemberPreview(members, Modifier.padding(start = 30.dp), blockedIDs)
+                        ChannelMemberPreview(members, Modifier.padding(start = if (material) 49.dp else 30.dp), blockedIDs)
                     }
                     if (showsChat) {
                         val chatAction = if (selected) Modifier.clickable(interactionSource = null, indication = ToolbarPressFeedback) {
@@ -859,9 +892,11 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
                             if (unreadLabel != null) stateDescription = unreadLabel
                         } else Modifier
                         Box(Modifier.align(Alignment.TopEnd).size(48.dp).then(chatAction)) {
-                            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(Palette.bottom), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxSize().background(if (material && selected) palette.fill else palette.bottom,
+                                if (material) CircleShape else RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
                                 Icon(UiIcons.Chat, if (selected) stringResource(R.string.channel_chat_open, channel.name) else null,
-                                    Modifier.size(28.dp), tint = if (selected) Color.White else Palette.muted.copy(alpha = .45f))
+                                    Modifier.size(if (material) 24.dp else 28.dp),
+                                    tint = if (!selected) palette.muted.copy(alpha = .45f) else if (material) palette.onFill else palette.icon)
                             }
                             UnreadBadge(minOf(unread, 100L).toInt(), Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp)
                                 .clearAndSetSemantics {})
@@ -878,7 +913,7 @@ internal fun ChannelScreen(ui: SessionUiState, onSelect: (Channel) -> Unit, onCh
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ChannelDialog(
     channel: Channel,
@@ -886,7 +921,6 @@ internal fun ChannelDialog(
     onDismiss: () -> Unit,
     onPrivateChat: suspend (Member, ServerConnectionTarget, ChannelSheetFrame?) -> Unit,
     homeSheet: SheetMotion? = null,
-    navigationButtonInsets: WindowInsets = if (Build.VERSION.SDK_INT >= 29) WindowInsets.tappableElement else WindowInsets.navigationBars,
 ) {
     var passwordPrompt by remember(channel.id) { mutableStateOf(false) }
     var password by remember(channel.id) { mutableStateOf("") }
@@ -930,16 +964,30 @@ internal fun ChannelDialog(
     }
     val canDismiss = deleteRequest == null && !openingPrivateChat
     motion.DismissEffect(!canDismiss, onDismiss)
-    val sheetCornerRadius = 40.dp
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = motion.state, containerColor = Palette.background, contentColor = Palette.text,
-        // Keep system buttons outside the card. Material's content insets keep controls above the gesture handle.
-        modifier = Modifier.windowInsetsPadding(navigationButtonInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp).then(motion.measure),
+    val sheetCornerRadius = if (palette.material) 28.dp else 40.dp
+    val sheetBackground = palette.background
+    // A gesture handle has no tappable inset. Keep the Expressive card above the
+    // entire navigation area and let the dimmed home surface show beneath it.
+    val navigationInsets = if (palette.material || Build.VERSION.SDK_INT < 29) {
+        WindowInsets.navigationBarsIgnoringVisibility
+    } else WindowInsets.tappableElementIgnoringVisibility
+    // A larger gap exposes the bottom strokes of the Expressive tab labels.
+    val bottomGap = if (palette.material) 4.dp else 8.dp
+    // Only the classic gesture handle sits over the card. Buttons sit over the dimmed home.
+    val lightNavigationBar = !palette.material && !palette.dark && navigationInsets.getBottom(LocalDensity.current) == 0
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = motion.state, containerColor = palette.background, contentColor = palette.text,
+        modifier = Modifier.windowInsetsPadding(navigationInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(start = 8.dp, end = 8.dp, bottom = bottomGap).then(motion.measure),
         shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = Color.Transparent,
         // Include the sheet's content insets in the recorded layer.
         contentWindowInsets = { WindowInsets(0) },
         sheetGesturesEnabled = canDismiss,
-        properties = ModalBottomSheetProperties(shouldDismissOnClickOutside = canDismiss)) {
+        properties = ModalBottomSheetProperties(
+            isAppearanceLightStatusBars = !palette.dark,
+            isAppearanceLightNavigationBars = lightNavigationBar,
+            shouldDismissOnClickOutside = canDismiss,
+        )) {
+        DialogBarColors(lightNavigationBar)
         BackHandler(enabled = !canDismiss) {}
         BoxWithConstraints(Modifier.fillMaxWidth()
             .onGloballyPositioned { sheetTopLeft = it.positionOnScreen().round() }
@@ -947,12 +995,12 @@ internal fun ChannelDialog(
                 sheetLayer.setRoundRectOutline(cornerRadius = sheetCornerRadius.toPx())
                 sheetLayer.clip = true
                 sheetLayer.record {
-                    drawRect(Palette.background)
+                    drawRect(sheetBackground)
                     this@drawWithContent.drawContent()
                 }
                 drawLayer(sheetLayer)
             }
-            .windowInsetsPadding(BottomSheetDefaults.windowInsets)) {
+            .windowInsetsPadding(BottomSheetDefaults.modalWindowInsets)) {
             val contentPadding = 20.dp
             val spacing = 16.dp
             val headerMinimum = 44.dp
@@ -967,13 +1015,13 @@ internal fun ChannelDialog(
                     Text(current.name, Modifier.weight(1f), fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (deleteRequest != null) {
                         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(20.dp), color = Palette.accent, strokeWidth = 2.dp)
+                            CircularProgressIndicator(Modifier.size(20.dp), color = palette.accent, strokeWidth = 2.dp)
                         }
                     } else if (target != null) {
                         Box {
                             PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
                                 IconButton(onClick = { menu = true }, enabled = !motion.closing, interactionSource = source, modifier = feedback.size(44.dp)) {
-                                    Icon(UiIcons.More, stringResource(R.string.channel_manage), Modifier.size(24.dp), tint = Palette.accent)
+                                    Icon(UiIcons.More, stringResource(R.string.channel_manage), Modifier.size(24.dp), tint = palette.accent)
                                 }
                             }
                             AppMenu(menu, { menu = false }) {
@@ -1003,15 +1051,15 @@ internal fun ChannelDialog(
                         }
                     }
                     PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                        TextButton(interactionSource = source, modifier = feedback, onClick = motion::dismiss, enabled = deleteRequest == null && !motion.closing) { Text(stringResource(R.string.action_close), fontSize = 17.sp, lineHeight = 20.sp) }
+                        TextButton(interactionSource = source, modifier = feedback, onClick = motion::dismiss, enabled = deleteRequest == null && !motion.closing) { Text(stringResource(R.string.action_close), style = AppTypography.body) }
                     }
                 }
                 // Reserve the measured header and button heights before sizing the scrolling area.
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = listMinimum).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     current.description?.takeIf { it.isNotBlank() }?.let { description ->
-                        Text(description, modifier = Modifier.fillMaxWidth(), fontSize = 15.sp, lineHeight = 20.sp, color = Palette.muted)
+                        Text(description, modifier = Modifier.fillMaxWidth(), fontSize = 15.sp, lineHeight = 20.sp, color = palette.muted)
                     }
-                    if (members.isEmpty()) Text(stringResource(R.string.channel_no_members), Modifier.padding(vertical = 16.dp), color = Palette.muted)
+                    if (members.isEmpty()) Text(stringResource(R.string.channel_no_members), Modifier.padding(vertical = 16.dp), color = palette.muted)
                     members.forEach { member ->
                         key(target, member.id, member.uid) {
                             val openChat: (() -> Unit)? =
@@ -1041,9 +1089,11 @@ internal fun ChannelDialog(
                     if (current.password) passwordPrompt = true
                     else { ClientSession.join(current, ""); motion.dismiss() }
                 }, enabled = ui.snapshot.status == "connected" && ownChannel != current.id && deleteRequest == null && !motion.closing,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = joinMinimum), shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Palette.accent, contentColor = Palette.text, disabledContainerColor = Color(0xFF050608), disabledContentColor = Palette.card)) {
-                    Text(stringResource(R.string.channel_join), fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+                    modifier = Modifier.fillMaxWidth().heightIn(min = joinMinimum), shape = palette.cardShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.fill, contentColor = palette.onFill,
+                        disabledContainerColor = if (palette.original) Color(0xFF050608) else palette.disabled,
+                        disabledContentColor = if (palette.original) palette.card else palette.onDisabled)) {
+                    Text(stringResource(R.string.channel_join), style = AppTypography.headline)
                 }
             }
         }
@@ -1077,7 +1127,7 @@ internal fun ChannelDialog(
                     deleteRequest = request
                     ClientSession.channelCommand("delete", selection.target, selection.channel.id, request)
                 }
-            }) { Text(stringResource(R.string.action_delete), color = Palette.disconnect) } },
+            }) { Text(stringResource(R.string.action_delete), color = palette.disconnect) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.action_cancel)) } })
     }
     deleteError?.let { error ->
@@ -1096,12 +1146,15 @@ internal fun ChannelDialog(
 internal fun MemberScreen(ui: SessionUiState, onChat: (Member) -> Unit) {
     var report by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<MemberTarget?>(null) }
     report?.let { ReportForm(it, ui) { report = null } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pageTitleInset, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pageTitleInset, bottom = 16.dp + palette.drawerOverlap), verticalArrangement = Arrangement.spacedBy(if (palette.material) ListItemDefaults.SegmentedGap else 16.dp)) {
         item { PageTitle(stringResource(R.string.tab_members), Modifier.padding(horizontal = pageTitleInset)) }
-        items(ui.snapshot.clients, key = { it.id }) { member ->
+        itemsIndexed(ui.snapshot.clients, key = { _, member -> member.id }) { index, member ->
             val isSelf = member.id == ui.snapshot.ownClient
             MemberRow(member, ui,
-                Modifier.padding(horizontal = 16.dp),
+                Modifier.padding(horizontal = 16.dp).then(if (palette.material)
+                    Modifier.clip(ListItemDefaults.segmentedShapes(index, ui.snapshot.clients.size).shape)
+                        .background(palette.card).padding(horizontal = 12.dp, vertical = 5.dp)
+                    else Modifier),
                 unread = if (isSelf) 0 else ui.unread.privateCounts[member.uid] ?: 0,
                 isSelf = isSelf, onReport = { report = it },
                 onChat = if (isSelf) null else ({ onChat(member) }))
@@ -1111,9 +1164,9 @@ internal fun MemberScreen(ui: SessionUiState, onChat: (Member) -> Unit) {
 
 @Composable
 internal fun BlockedAvatar(size: Int, accessible: Boolean = false) {
-    Box(Modifier.size(size.dp).background(Color(0xFF202225), CircleShape), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size.dp).background(palette.blocked, CircleShape), contentAlignment = Alignment.Center) {
         Icon(UiIcons.MemberBlock, if (accessible) stringResource(R.string.blocked_user) else null,
-            Modifier.size(if (size == 24) 16.dp else 22.dp), tint = Palette.disconnect)
+            Modifier.size(if (size == 24) 16.dp else 22.dp), tint = palette.disconnect)
     }
 }
 
@@ -1151,7 +1204,7 @@ private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = M
                     if (blocked) member.uid?.let { ClientSession.unblock(connection.serverId, it) }
                     else ClientSession.block(target)
                 }
-                AppMenuItem(R.string.member_report, UiIcons.MemberReport, iconColor = Palette.warning,
+                AppMenuItem(R.string.member_report, UiIcons.MemberReport, iconColor = palette.warning,
                     contentPadding = rowPadding,
                     enabled = (member.databaseId ?: 0) > 0 && member.volumeToken != null) {
                     menu = false
@@ -1162,7 +1215,7 @@ private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = M
         Row(interaction.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (blocked) {
                 BlockedAvatar(34)
-                Text(stringResource(R.string.blocked_user), Modifier.weight(1f), color = Palette.disconnect,
+                Text(stringResource(R.string.blocked_user), Modifier.weight(1f), color = palette.disconnect,
                     fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 return@Row
             }
@@ -1175,7 +1228,7 @@ private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = M
                 val suffix = stringResource(R.string.member_self_suffix)
                 Row(Modifier.weight(1f).clearAndSetSemantics { contentDescription = description + suffix }) {
                     Text(member.name, Modifier.weight(1f, fill = false).alignByBaseline(), fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(suffix, Modifier.alignByBaseline(), color = Palette.muted, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(suffix, Modifier.alignByBaseline(), color = palette.muted, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 Text(member.name, Modifier.weight(1f).clearAndSetSemantics { contentDescription = description }, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1192,10 +1245,10 @@ private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = M
 @Composable
 internal fun ProfileCard(ui: SessionUiState, edit: () -> Unit) {
     val editLabel = stringResource(R.string.profile_edit_nickname, ui.profile.nickname)
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card).padding(16.dp),
+    Row(Modifier.fillMaxWidth().clip(palette.cardShape).background(palette.card).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(64.dp).clip(CircleShape).background(Palette.selected), contentAlignment = Alignment.Center) {
-            if (ui.avatarPreviewPath == null) Icon(UiIcons.Person, stringResource(R.string.avatar_preview), Modifier.size(28.dp), tint = Palette.muted)
+        Box(Modifier.size(64.dp).clip(CircleShape).background(palette.selected), contentAlignment = Alignment.Center) {
+            if (ui.avatarPreviewPath == null) Icon(UiIcons.Person, stringResource(R.string.avatar_preview), Modifier.size(28.dp), tint = palette.muted)
             else LocalImage(ui.avatarPreviewPath, Modifier.fillMaxSize(), stringResource(R.string.avatar_preview), ui.avatarRevision)
         }
         Column(Modifier.weight(1f).heightIn(min = 64.dp).semantics { contentDescription = editLabel }
@@ -1205,10 +1258,10 @@ internal fun ProfileCard(ui: SessionUiState, edit: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(ui.profile.nickname, Modifier.weight(1f, fill = false), fontSize = 17.sp, lineHeight = 22.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Icon(UiIcons.Pencil, null, Modifier.size(17.dp), tint = Palette.accent)
+                Icon(UiIcons.Pencil, null, Modifier.size(17.dp), tint = palette.accent)
             }
             Text(stringResource(if (ui.avatarIntent == "clear") R.string.avatar_cleared_local else if (ui.avatarPreviewPath == null) R.string.avatar_none else R.string.avatar_local),
-                fontSize = 13.sp, lineHeight = 17.sp, color = Palette.muted)
+                fontSize = 13.sp, lineHeight = 17.sp, color = palette.muted)
         }
     }
 }
@@ -1256,35 +1309,35 @@ internal fun SettingsScreen(ui: SessionUiState, requestPermissions: () -> Unit, 
         onDismissRequest = { avatarClearPresented = false },
         title = { Text(stringResource(R.string.avatar_remove)) },
         text = { Text(stringResource(if (ui.snapshot.status == "connected") R.string.avatar_clear_confirm_connected else R.string.avatar_clear_confirm_offline)) },
-        confirmButton = { TextButton(onClick = { avatarClearPresented = false; ClientSession.clearAvatar() }) { Text(stringResource(R.string.avatar_remove), color = Palette.disconnect) } },
+        confirmButton = { TextButton(onClick = { avatarClearPresented = false; ClientSession.clearAvatar() }) { Text(stringResource(R.string.avatar_remove), color = palette.disconnect) } },
         dismissButton = { TextButton(onClick = { avatarClearPresented = false }) { Text(stringResource(R.string.action_cancel)) } },
-        containerColor = Palette.card, titleContentColor = Palette.text, textContentColor = Palette.text,
+        containerColor = palette.card, titleContentColor = palette.text, textContentColor = palette.text,
     )
     DisposableEffect(nicknamePresented, avatarClearPresented, avatarUri) {
         onModal(nicknamePresented || avatarClearPresented || avatarUri != null)
         onDispose { onModal(false) }
     }
     val selectedLanguage = AppLanguage.selected()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = pageTitleInset, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = pageTitleInset, bottom = 20.dp + palette.drawerOverlap), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         PageTitle(stringResource(R.string.tab_settings), Modifier.padding(horizontal = pageTitleInset))
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.profile_title), fontSize = 13.sp, lineHeight = 17.sp, color = Palette.muted)
+                Text(stringResource(R.string.profile_title), fontSize = 13.sp, lineHeight = 17.sp, color = palette.muted)
                 ProfileCard(ui) {
                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     nicknamePresented = true
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     PressFeedback(RowPressFeedback) { source, feedback, _ ->
                         TextButton(onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                             avatarClearPresented = true
                         }, enabled = !ui.avatarClearingLocally && ui.avatarStatus != "clearing",
-                            interactionSource = source, modifier = Modifier.heightIn(min = 48.dp).then(feedback),
+                            interactionSource = source, modifier = Modifier.padding(end = 8.dp).heightIn(min = 48.dp).then(feedback),
                             contentPadding = PaddingValues(0.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = Palette.disconnect,
-                                disabledContentColor = Palette.disconnect.copy(alpha = 0.38f))) {
-                            Text(stringResource(R.string.avatar_remove), fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal)
+                            colors = ButtonDefaults.textButtonColors(contentColor = palette.disconnect,
+                                disabledContentColor = palette.disconnect.copy(alpha = 0.38f))) {
+                            Text(stringResource(R.string.avatar_remove), style = AppTypography.form)
                         }
                     }
                     PressFeedback(RowPressFeedback) { source, feedback, _ ->
@@ -1295,10 +1348,10 @@ internal fun SettingsScreen(ui: SessionUiState, requestPermissions: () -> Unit, 
                                 androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         }) { Text(stringResource(if (ui.avatarPreviewPath == null) R.string.avatar_choose else R.string.avatar_change),
-                            fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal) }
+                            style = AppTypography.form) }
                     }
                 }
-                ui.avatarCleanupDetail?.let { Text(it, fontSize = 13.sp, color = Palette.disconnect) }
+                ui.avatarCleanupDetail?.let { Text(it, fontSize = 13.sp, color = palette.disconnect) }
                 if (ui.avatarStatus in listOf("checking", "uploading", "clearing", "failed", "clear_failed", "clear_save_failed")) {
                     val status = when (ui.avatarStatus) {
                         "checking" -> R.string.avatar_checking
@@ -1309,7 +1362,7 @@ internal fun SettingsScreen(ui: SessionUiState, requestPermissions: () -> Unit, 
                         else -> R.string.avatar_clear_save_failed
                     }
                     Text(stringResource(status) + (if (ui.avatarStatus in listOf("failed", "clear_failed", "clear_save_failed") && ui.avatarDetail != null) ": ${ui.avatarDetail}" else ""),
-                        fontSize = 13.sp, lineHeight = 17.sp, color = if (ui.avatarStatus in listOf("failed", "clear_failed", "clear_save_failed")) Palette.disconnect else Palette.muted)
+                        fontSize = 13.sp, lineHeight = 17.sp, color = if (ui.avatarStatus in listOf("failed", "clear_failed", "clear_save_failed")) palette.disconnect else palette.muted)
                 }
             }
             SettingSwitch(stringResource(R.string.settings_microphone), !ui.microphoneMuted, !ui.deafened) { enabled ->
@@ -1319,47 +1372,39 @@ internal fun SettingsScreen(ui: SessionUiState, requestPermissions: () -> Unit, 
             SettingSwitch(stringResource(R.string.settings_listening), !ui.deafened) { ClientSession.setAudio(deafened = !it) }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SettingSwitch(stringResource(R.string.settings_receive_agc), ui.receiveAgc, onChange = ClientSession::setReceiveAgc)
-                Text(stringResource(R.string.settings_receive_agc_help), fontSize = 13.sp, lineHeight = 16.sp, color = Palette.muted)
+                Text(stringResource(R.string.settings_receive_agc_help), fontSize = 13.sp, lineHeight = 16.sp, color = palette.muted)
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.settings_speech_mode), fontSize = 17.sp, lineHeight = 20.sp)
-                Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
-                    listOf("automatic" to R.string.settings_speech_automatic, "push_to_talk" to R.string.settings_speech_push_to_talk).forEachIndexed { index, (mode, label) ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
-                        val selected = ui.speech.mode == mode
-                        val selectionState = stringResource(if (selected) R.string.selection_selected else R.string.selection_not_selected)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics { stateDescription = selectionState }
-                            .selectable(selected, interactionSource = null, indication = RowPressFeedback, role = Role.RadioButton) {
-                                if (!selected) { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); ClientSession.setSpeechMode(mode) }
-                            }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(label), Modifier.weight(1f), fontSize = 17.sp, lineHeight = 20.sp)
-                            SelectionCircle(selected)
-                        }
+                SettingsChoices(
+                    listOf("automatic" to R.string.settings_speech_automatic, "push_to_talk" to R.string.settings_speech_push_to_talk),
+                    title = { it.second }, selected = { it.first == ui.speech.mode },
+                    classicIndicator = { SelectionCircle(it) },
+                ) { (mode, _) ->
+                    if (mode != ui.speech.mode) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        ClientSession.setSpeechMode(mode)
                     }
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.settings_noise_suppression), fontSize = 17.sp, lineHeight = 20.sp)
-                Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Palette.card)) {
-                    listOf("dpdfnet2" to R.string.settings_noise_enhanced, "rnnoise" to R.string.settings_noise_standard, "none" to R.string.settings_noise_none).forEachIndexed { index, (mode, label) ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
-                        val selected = ui.noiseSuppression == mode
-                        val selectionState = stringResource(if (selected) R.string.selection_selected else R.string.selection_not_selected)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics { stateDescription = selectionState }.selectable(selected, interactionSource = null, indication = RowPressFeedback, role = Role.RadioButton) {
-                            if (!selected) {
-                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                ClientSession.setNoiseSuppression(mode)
-                            }
-                        }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(label), Modifier.weight(1f), fontSize = 17.sp, lineHeight = 20.sp)
-                            SelectionCircle(selected)
-                        }
+                SettingsChoices(
+                    listOf("dpdfnet2" to R.string.settings_noise_enhanced, "rnnoise" to R.string.settings_noise_standard, "none" to R.string.settings_noise_none),
+                    title = { it.second }, selected = { it.first == ui.noiseSuppression },
+                    classicIndicator = { SelectionCircle(it) },
+                ) { (mode, _) ->
+                    if (mode != ui.noiseSuppression) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        ClientSession.setNoiseSuppression(mode)
                     }
                 }
-                if (ui.audioProcessingStatus == "switching") Text(stringResource(R.string.settings_audio_switching), color = Palette.muted)
-                ui.audioProcessingError?.let { Text(it, fontSize = 13.sp, color = Palette.disconnect,
+                if (ui.audioProcessingStatus == "switching") Text(stringResource(R.string.settings_audio_switching), color = palette.muted)
+                ui.audioProcessingError?.let { Text(it, fontSize = 13.sp, color = palette.disconnect,
                     modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }) }
             }
+            SettingsEntry(stringResource(R.string.settings_appearance),
+                stringResource((LocalAppearance.current?.theme ?: AppTheme.Classic).title)) { onPage("appearance") }
             SettingsEntry(stringResource(R.string.settings_language), stringResource(selectedLanguage.title), stringResource(R.string.accessibility_choose_language)) { onPage("language") }
             SettingsEntry(stringResource(R.string.members_blocked)) { onPage("blocked") }
             FileCacheSettings(ui)
@@ -1371,8 +1416,8 @@ internal fun SettingsScreen(ui: SessionUiState, requestPermissions: () -> Unit, 
 
 @Composable
 private fun SelectionCircle(selected: Boolean) {
+    val color = if (selected) palette.accent else palette.muted
     Canvas(Modifier.size(22.dp)) {
-        val color = if (selected) Palette.accent else Palette.muted
         drawCircle(color, radius = size.minDimension / 2 - 1.dp.toPx(), style = Stroke(1.8.dp.toPx()))
         if (selected) drawCircle(color, radius = size.minDimension / 2 - 4.dp.toPx())
     }
@@ -1386,9 +1431,11 @@ private fun SettingSwitch(title: String, checked: Boolean, enabled: Boolean = tr
         haptic.performHapticFeedback(toggleHapticType(it))
         onChange(it)
     }, verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), fontSize = 17.sp, lineHeight = 20.sp)
-        Canvas(Modifier.size(63.dp, 28.dp).alpha(if (enabled) 1f else 0.5f)) {
-            drawRoundRect(if (checked) Palette.accent else Color(0xFF63656B), cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2))
+        Text(title, Modifier.weight(1f).padding(end = 8.dp), style = AppTypography.body)
+        val track = if (checked) palette.fill else palette.switchOff
+        if (palette.material) Switch(checked, onCheckedChange = null, enabled = enabled)
+        else Canvas(Modifier.size(63.dp, 28.dp).alpha(if (enabled) 1f else 0.5f)) {
+            drawRoundRect(track, cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2))
             val inset = 2.dp.toPx()
             val width = 37.dp.toPx()
             drawRoundRect(Color.White, topLeft = androidx.compose.ui.geometry.Offset(inset + position * (size.width - width - inset * 2), inset),
@@ -1414,14 +1461,20 @@ internal fun detailNavigationTransition(entering: Boolean): ContentTransform {
     }
 }
 
+private val AppPalette.voiceDrawerHeaderHeight: Dp get() = if (material) 64.dp else 56.dp
+private val AppPalette.drawerOverlap: Dp get() = if (material) voiceDrawerHeaderHeight else 0.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VoiceDrawer(ui: SessionUiState, requestPermissions: () -> Unit, expanded: Boolean, onExpandedChange: (Boolean) -> Unit, availableHeight: Dp, availableWidth: Dp, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
     val connected = ui.snapshot.status == "connected"
-    val travel = with(density) { voiceDrawerTravel(availableHeight.toPx(), 64.dp.toPx()) }
-    val limit = with(density) { minOf(16.dp.toPx(), (availableHeight.toPx() - 64.dp.toPx() - travel).coerceAtLeast(0f)) }
+    val headerHeight = palette.voiceDrawerHeaderHeight
+    val headerPx = with(density) { headerHeight.toPx() }
+    val travel = with(density) { voiceDrawerTravel(availableHeight.toPx(), headerPx) }
+    val limit = with(density) { minOf(16.dp.toPx(), (availableHeight.toPx() - headerPx - travel).coerceAtLeast(0f)) }
     val touchSlop = LocalViewConfiguration.current.touchSlop
-    val geometry = remember(availableHeight, availableWidth, density.density) { Any() }
+    val geometry = remember(availableHeight, availableWidth, headerHeight, density.density) { Any() }
     val session = remember(connected, geometry) { Any() }
     val currentSession by rememberUpdatedState(session)
     val currentExpanded by rememberUpdatedState(expanded)
@@ -1433,11 +1486,14 @@ internal fun VoiceDrawer(ui: SessionUiState, requestPermissions: () -> Unit, exp
     var automaticallyClosing by remember { mutableStateOf(false) }
     val currentAutomaticClose by rememberUpdatedState(automaticallyClosing)
     var filesHeaderHeight by remember { mutableIntStateOf(0) }
-    val containerOffset = with(density) { (availableHeight.toPx() - 64.dp.toPx()).coerceAtLeast(0f) }
+    val containerOffset = with(density) { (availableHeight.toPx() - headerPx).coerceAtLeast(0f) }
     // A resized expansion anchor must not clip an automatic close or the user's next gesture.
     val maximumOffset = maxOf(travel + limit, height).coerceAtMost(containerOffset)
     var configuredSession by remember { mutableStateOf<Any?>(null) }
     var configuredGeometry by remember { mutableStateOf<Any?>(null) }
+    val drawerMotion = if (palette.material) MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+        else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow,
+            visibilityThreshold = with(density) { .5.dp.toPx() })
     LaunchedEffect(session, expanded, held, settleRequest) {
         if (configuredSession !== session) {
             val resized = configuredGeometry !== geometry
@@ -1464,10 +1520,7 @@ internal fun VoiceDrawer(ui: SessionUiState, requestPermissions: () -> Unit, exp
                 return@LaunchedEffect
             }
             val maxVelocity = minOf(with(density) { 1500.dp.toPx() }, maxOf(with(density) { 80.dp.toPx() }, abs(target - height) * 8f))
-            AnimationState(height, initialVelocity = (-releaseVelocity).coerceIn(-maxVelocity, maxVelocity)).animateTo(
-                target, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow,
-                    visibilityThreshold = with(density) { .5.dp.toPx() }),
-            ) {
+            AnimationState(height, initialVelocity = (-releaseVelocity).coerceIn(-maxVelocity, maxVelocity)).animateTo(target, drawerMotion) {
                 if (currentSession === session && currentExpanded == expanded && !held) height = value.coerceIn(-limit, maximumOffset)
             }
             if (currentSession === session && currentExpanded == expanded && !held) {
@@ -1480,7 +1533,7 @@ internal fun VoiceDrawer(ui: SessionUiState, requestPermissions: () -> Unit, exp
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             // Measure through the file toolbar divider; content below it keeps its own scrolling.
-            if (!connected || travel == 0f || (down.position.y >= with(density) { 64.dp.toPx() } + filesHeaderHeight)) return@awaitEachGesture
+            if (!connected || travel == 0f || (down.position.y >= headerPx + filesHeaderHeight)) return@awaitEachGesture
             val closingOnPress = currentAutomaticClose
             if (!closingOnPress) {
                 held = true
@@ -1539,18 +1592,23 @@ internal fun VoiceDrawer(ui: SessionUiState, requestPermissions: () -> Unit, exp
     Box(modifier.fillMaxWidth().height(availableHeight).clipToBounds()) {
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             .offset { IntOffset(0, (-minOf(0f, visibleOffset)).roundToInt()) }
-            .height((64.dp + with(density) { maxOf(0f, visibleOffset).toDp() }).coerceAtMost(availableHeight))
-            .background(Palette.bottom).clipToBounds().testTag("voice-drawer").then(drag)) {
-            Box(Modifier.fillMaxWidth().height(64.dp)) {
+            .height((headerHeight + with(density) { maxOf(0f, visibleOffset).toDp() }).coerceAtMost(availableHeight))
+            .then(if (palette.material) Modifier.clip(BottomSheetDefaults.ExpandedShape) else Modifier.clipToBounds())
+            .background(palette.bottom).testTag("voice-drawer").then(drag)) {
+            Box(Modifier.fillMaxWidth().height(headerHeight)) {
                 Column {
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(headerHeight - 48.dp))
                     VoiceBar(ui, requestPermissions)
                 }
                 Box(Modifier.align(Alignment.TopCenter).size(48.dp)
                     .clickable(interactionSource = null, indication = RowPressFeedback, enabled = connected && travel > 0f, role = Role.Button, onClickLabel = label) { changeExpanded(!currentExpanded) }
                     .semantics { contentDescription = label; stateDescription = state }
-                    .padding(top = 10.dp), contentAlignment = Alignment.TopCenter) {
-                    Icon(UiIcons.DrawerHandle, null, Modifier.size(44.dp, 4.dp), tint = if (connected) Palette.text else Palette.muted)
+                    .padding(top = if (palette.material) 8.dp else 5.dp), contentAlignment = Alignment.TopCenter) {
+                    if (palette.material) {
+                        Spacer(Modifier.size(32.dp, 4.dp).background(palette.muted.copy(alpha = if (connected) .65f else .38f), CircleShape))
+                    } else {
+                        Icon(UiIcons.DrawerHandle, null, Modifier.size(36.dp, 3.dp), tint = if (connected) palette.text else palette.muted)
+                    }
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
@@ -1587,26 +1645,39 @@ private fun VoiceBar(ui: SessionUiState, requestPermissions: () -> Unit) {
     val ownClient = ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }
     val channel = ownClient?.channel
     val muted = ui.microphoneMuted || ui.deafened
-    Row(Modifier.fillMaxWidth().background(Palette.bottom).padding(end = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.weight(1f).height(48.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(UiIcons.Wave, null, Modifier.size(18.dp), tint = if (connected) ui.snapshot.networkQuality?.iconGrade.networkColor() else Palette.muted)
-            Text(if (connected) stringResource(R.string.status_connected_to_channel, ui.snapshot.channels.firstOrNull { it.id == channel }?.name.orEmpty()) else if (ui.snapshot.status in listOf("connecting", "reconnecting")) stringResource(R.string.status_connecting) else stringResource(R.string.status_disconnected), Modifier.weight(1f), fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val material = palette.material
+    val quality = if (connected) ui.snapshot.networkQuality?.iconGrade.networkColor(palette) else palette.muted
+    val status = when {
+        connected -> stringResource(R.string.status_connected_to_channel, ui.snapshot.channels.firstOrNull { it.id == channel }?.name.orEmpty())
+        ui.snapshot.status in listOf("connecting", "reconnecting") -> stringResource(R.string.status_connecting)
+        else -> stringResource(R.string.status_disconnected)
+    }
+    Row(Modifier.fillMaxWidth().padding(end = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.weight(1f).height(48.dp).padding(start = if (material) 16.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (material) 12.dp else 8.dp)) {
+            val wave = if (material) Modifier.size(36.dp).background(quality.copy(alpha = .12f), CircleShape).padding(8.dp)
+                else Modifier.size(18.dp)
+            Icon(UiIcons.Wave, null, wave, tint = quality)
+            Text(status, Modifier.weight(1f), color = palette.text,
+                style = AppTypography.connection, maxLines = 1,
+                // Keep the channel name visible when the translated connection prefix fills the row.
+                overflow = if (material && connected) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis)
         }
-        PressFeedback(AudioPressFeedback) { source, feedback, _ ->
+        PressFeedback(AudioPressFeedback(palette.text)) { source, feedback, _ ->
             IconButton(onClick = {
                 haptic.performHapticFeedback(toggleHapticType(ui.microphoneMuted))
                 if (ui.microphoneMuted && !ClientSession.microphonePermission) requestPermissions()
                 else ClientSession.setAudio(inputMuted = !ui.microphoneMuted)
-            }, enabled = !ui.deafened, interactionSource = source, modifier = Modifier.size(44.dp, 48.dp).then(feedback)) {
-                Icon(if (muted) UiIcons.MicOff else UiIcons.Mic, stringResource(if (muted) R.string.voice_enable_microphone else R.string.voice_mute), Modifier.size(20.dp).alpha(if (ui.deafened) 0.5f else 1f), tint = if (muted) Palette.muted else if (connected && ownClient?.speaking == true) Palette.green else Palette.text)
+            }, enabled = !ui.deafened, interactionSource = source, modifier = Modifier.size(if (palette.material) 48.dp else 44.dp, 48.dp).then(feedback)) {
+                Icon(if (muted) UiIcons.MicOff else UiIcons.Mic, stringResource(if (muted) R.string.voice_enable_microphone else R.string.voice_mute), Modifier.size(20.dp).alpha(if (ui.deafened) 0.5f else 1f), tint = if (muted) palette.muted else if (connected && ownClient?.speaking == true) palette.green else palette.text)
             }
         }
-        PressFeedback(AudioPressFeedback) { source, feedback, _ ->
+        PressFeedback(AudioPressFeedback(palette.text)) { source, feedback, _ ->
             IconButton(onClick = {
                 haptic.performHapticFeedback(toggleHapticType(ui.deafened))
                 ClientSession.setAudio(deafened = !ui.deafened)
-            }, interactionSource = source, modifier = Modifier.size(44.dp, 48.dp).then(feedback)) {
-                Icon(if (ui.deafened) UiIcons.SpeakerOff else UiIcons.Speaker, stringResource(if (ui.deafened) R.string.voice_enable_listening else R.string.voice_disable_listening), Modifier.size(22.dp), tint = if (ui.deafened) Palette.muted else Palette.text)
+            }, interactionSource = source, modifier = Modifier.size(if (palette.material) 48.dp else 44.dp, 48.dp).then(feedback)) {
+                Icon(if (ui.deafened) UiIcons.SpeakerOff else UiIcons.Speaker, stringResource(if (ui.deafened) R.string.voice_enable_listening else R.string.voice_disable_listening), Modifier.size(22.dp), tint = if (ui.deafened) palette.muted else palette.text)
             }
         }
     }
@@ -1639,26 +1710,26 @@ internal fun ServerEventsScreen(target: ServerConnectionTarget, ui: SessionUiSta
     val dateFormat = remember(locale) {
         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM, locale)
     }
-    Column(Modifier.fillMaxSize().background(Palette.background)
+    Column(Modifier.fillMaxSize().background(palette.background)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
         .navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
             IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart).size(44.dp)) {
-                Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = Palette.text)
+                Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = palette.text)
             }
             Text(stringResource(R.string.server_events_title),
                 Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
-                color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                color = palette.text, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center)
         }
         if (!connected) {
             Text(stringResource(if (ui.snapshot.status == "reconnecting") R.string.status_reconnecting else R.string.status_disconnected),
-                Modifier.fillMaxWidth().background(Palette.card).padding(horizontal = 14.dp, vertical = 8.dp),
-                color = Palette.muted, fontSize = 12.sp, lineHeight = 14.sp)
+                Modifier.fillMaxWidth().background(palette.card).padding(horizontal = 14.dp, vertical = 8.dp),
+                color = palette.muted, fontSize = 12.sp, lineHeight = 14.sp)
         }
         if (entries.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.server_events_empty), color = Palette.muted,
+                Text(stringResource(R.string.server_events_empty), color = palette.muted,
                     fontSize = 17.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
             }
         } else {
@@ -1666,10 +1737,10 @@ internal fun ServerEventsScreen(target: ServerConnectionTarget, ui: SessionUiSta
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(entries, key = { it.id }) { entry ->
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(dateFormat.format(java.util.Date(entry.timestamp)), color = Palette.muted,
+                        Text(dateFormat.format(java.util.Date(entry.timestamp)), color = palette.muted,
                             fontSize = 12.sp, lineHeight = 14.sp)
                         SelectionContainer {
-                            Text(entry.localizedBody(context), color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp)
+                            Text(entry.localizedBody(context), color = palette.text, fontSize = 17.sp, lineHeight = 20.sp)
                         }
                     }
                 }
@@ -1719,15 +1790,17 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
     }
     val peer = livePeer ?: target.member
-    Column(Modifier.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).navigationBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(palette.background)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .imePadding()) {
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
             Box(
                 Modifier.align(Alignment.CenterStart).size(48.dp)
                     .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button, onClick = onBack)
-                    .padding(2.dp).background(Palette.selected, CircleShape),
+                    .padding(2.dp).background(palette.selected, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = Palette.text)
+                Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = palette.text)
             }
             Row(Modifier.align(Alignment.Center).padding(horizontal = 52.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 peer?.let { Avatar(it.name, livePeer?.avatarPath ?: target.member?.avatarPath, livePeer?.speaking == true, 30, livePeer, accessible = false) }
@@ -1749,16 +1822,17 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                         Column(Modifier.widthIn(max = bubbleWidth), horizontalAlignment = if (message.own) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (showsSenderName && !message.own) {
                                 val description = sender?.accessibilityLabel(context) ?: message.senderName
-                                Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = Palette.muted)
+                                Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted)
                             }
                             SelectionContainer {
-                                Text(message.text, Modifier.clip(RoundedCornerShape(14.dp)).background(if (message.own) Palette.accent else Palette.card).padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 17.sp, lineHeight = 20.sp)
+                                Text(message.text, Modifier.clip(palette.cardShape).background(if (message.own) palette.fill else palette.card)
+                                    .padding(horizontal = 12.dp, vertical = 9.dp), color = if (message.own) palette.onFill else palette.text, fontSize = 17.sp, lineHeight = 20.sp)
                             }
-                            if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = Palette.muted)
+                            if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = palette.muted)
                             if (message.own && message.status == "failed") Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 val error = message.error
-                                Icon(UiIcons.Error, stringResource(R.string.chat_send_failed), Modifier.size(12.dp), tint = Palette.disconnect)
-                                Text(error?.let { context.localizedCoreError(it, "") } ?: stringResource(R.string.chat_send_failed), fontSize = 11.sp, lineHeight = 13.sp, color = Palette.disconnect)
+                                Icon(UiIcons.Error, stringResource(R.string.chat_send_failed), Modifier.size(12.dp), tint = palette.disconnect)
+                                Text(error?.let { context.localizedCoreError(it, "") } ?: stringResource(R.string.chat_send_failed), fontSize = 11.sp, lineHeight = 13.sp, color = palette.disconnect)
                             }
                         }
                         if (message.own) {
@@ -1769,30 +1843,38 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                 }
             }
         }
-        HorizontalDivider(color = Palette.border, thickness = .5.dp)
-        PushToTalkBar(ui, requestPermissions, active = active, showTarget = true)
+        HorizontalDivider(color = palette.border, thickness = .5.dp)
+        PushToTalkBar(ui, requestPermissions, active = active, showTarget = !palette.material)
+        // Extend the composer surface behind the gesture handle, keeping its content above it.
+        val composer = Modifier.fillMaxWidth().background(palette.bottom).navigationBarsPadding().padding(10.dp)
         if (target.conversation.startsWith("client:") && ui.isBlocked(target.conversation.removePrefix("client:"))) {
-            Text(stringResource(R.string.error_member_blocked), Modifier.fillMaxWidth().background(Palette.bottom)
-                .padding(10.dp).heightIn(min = 38.dp).wrapContentHeight(), color = Palette.muted,
+            Text(stringResource(R.string.error_member_blocked), composer.heightIn(min = 38.dp).wrapContentHeight(), color = palette.muted,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        } else Row(Modifier.fillMaxWidth().background(Palette.bottom).padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        } else Row(composer, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val material = palette.material
+            val sendSize = if (material) 48.dp else 38.dp
             BasicTextField(input, { value ->
                 if (draft == null || ClientSession.editChatDraft(draft.token, value)) input = value
-            }, Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(5.dp)).background(Color.Black)
-                .then(if (input.toByteArray().size > 8192) Modifier.border(1.dp, Palette.disconnect, RoundedCornerShape(5.dp)) else Modifier).padding(horizontal = 7.dp, vertical = 6.dp),
-                textStyle = androidx.compose.ui.text.TextStyle(color = Palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(Palette.accent),
+            }, Modifier.weight(1f).heightIn(min = if (material) sendSize else 34.dp).clip(palette.inputShape).background(palette.input)
+                .then(if (input.toByteArray().size > 8192) Modifier.border(1.dp, palette.disconnect, palette.inputShape) else Modifier)
+                .then(if (material) Modifier else Modifier.padding(horizontal = 7.dp, vertical = 6.dp)),
+                textStyle = androidx.compose.ui.text.TextStyle(color = palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(palette.accent),
                 maxLines = 6,
-                decorationBox = { field -> Box {
+                decorationBox = { field -> Box(
+                    modifier = if (material) Modifier.padding(horizontal = 14.dp, vertical = 6.dp) else Modifier,
+                    contentAlignment = if (material) Alignment.CenterStart else Alignment.TopStart,
+                ) {
                     if (input.isEmpty()) Text(stringResource(R.string.chat_input_placeholder),
                         modifier = Modifier.matchParentSize().wrapContentHeight(unbounded = true),
-                        color = Color(0xFF646468), fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1)
+                        color = palette.placeholder, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1)
                     field()
                 } })
             PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
                 IconButton(interactionSource = source, enabled = valid, onClick = {
                     if (draft != null && ClientSession.sendChatDraft(draft)) input = ""
-                }, modifier = Modifier.size(38.dp).then(feedback)) {
-                    Icon(UiIcons.Send, stringResource(R.string.action_send), Modifier.size(22.dp), tint = if (valid) Palette.text else Palette.muted)
+                }, modifier = Modifier.size(sendSize)
+                    .then(if (material && valid) Modifier.background(palette.fill, CircleShape) else Modifier).then(feedback)) {
+                    Icon(UiIcons.Send, stringResource(R.string.action_send), Modifier.size(22.dp), tint = if (valid) { if (material) palette.onFill else palette.text } else palette.muted)
                 }
             }
         }
@@ -1801,14 +1883,43 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
 
 @Composable
 internal fun RowScope.NavigationItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, unread: Int, onClick: () -> Unit) {
-    val color = if (selected) Palette.accent else Palette.muted
+    if (palette.material) {
+        PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
+            NavigationBarItem(
+                modifier = Modifier.padding(top = materialTabTopPadding).heightIn(min = materialTabHeight).then(feedback),
+                interactionSource = source, selected = selected, onClick = onClick,
+                label = { MaterialTabLabel(label) },
+                icon = {
+                    BadgedBox(badge = { if (unread > 0) UnreadBadge(unread) }) {
+                        Icon(icon, null, Modifier.size(24.dp))
+                    }
+                },
+            )
+        }
+        return
+    }
+    val color = if (selected) palette.accent else palette.muted
     Column(Modifier.weight(1f).heightIn(min = 44.dp).selectable(selected, interactionSource = null, indication = ToolbarPressFeedback, role = Role.Tab, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box {
             Icon(icon, null, Modifier.size(22.dp), tint = color)
             UnreadBadge(unread, Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-7).dp))
         }
-        Text(label, fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, color = color)
+        Text(label, style = AppTypography.tab, color = color)
     }
+}
+
+@Composable
+private fun MaterialTabLabel(label: String) {
+    // NavigationBarItem centers the whole icon/label stack. Preserve its native
+    // baseline and descent, including fallback fonts taller than the nominal line.
+    val slot = rememberTextMeasurer().measure(label, style = LocalTextStyle.current, maxLines = 1)
+    val padding = with(LocalDensity.current) {
+        Modifier.paddingFromBaseline(
+            top = slot.firstBaseline.toDp(),
+            bottom = (slot.size.height - slot.lastBaseline).toDp(),
+        )
+    }
+    Text(label, padding, style = AppTypography.tab)
 }
 
 @Composable
@@ -1828,27 +1939,29 @@ internal fun Avatar(name: String, path: String?, speaking: Boolean, size: Int, m
                 drawContext.canvas.restore()
                 drawRect(Color.Black.copy(alpha = .75f))
             }
-        } else Modifier).background(Palette.accent), contentAlignment = Alignment.Center) {
-            if (member?.statusIcon == null) Text(name.take(2).uppercase(), fontWeight = FontWeight.Bold,
+        } else Modifier).background(palette.fill), contentAlignment = Alignment.Center) {
+            if (member?.statusIcon == null) Text(name.take(2).uppercase(), color = palette.onFill, fontWeight = FontWeight.Bold,
                 fontSize = with(LocalDensity.current) { (size * .36).dp.toSp() },
                 lineHeight = with(LocalDensity.current) { (size * .36).dp.toSp() })
             LocalImage(path, Modifier.fillMaxSize())
         }
         member?.statusIcon?.let { icon ->
             Icon(when (icon) { "afk" -> UiIcons.Afk; "speaker-off" -> UiIcons.SpeakerOff; else -> UiIcons.MicOff }, null,
-                Modifier.size((if (size <= 24) 14 else if (size <= 30) 18 else 20).dp), tint = if (away) Palette.disconnect else Palette.text)
+                Modifier.size((if (size <= 24) 14 else if (size <= 30) 18 else 20).dp)
+                    .then(if (!palette.original && !away && path != null) Modifier.background(Color.Black.copy(alpha = .58f), CircleShape) else Modifier),
+                tint = if (away) palette.badge else if (path == null && palette.material) palette.onFill else Color(0xFFF2F3F5))
         }
-        if (speaking) Box(Modifier.matchParentSize().border(3.dp, Palette.green, CircleShape))
+        if (speaking) Box(Modifier.matchParentSize().border(3.dp, palette.green, CircleShape))
     }
 }
 
 @Composable
-internal fun ChannelIcon(channel: Channel, size: Int = 21) {
+internal fun ChannelIcon(channel: Channel, size: Int = 21, tint: Color = palette.text) {
     Box(
         Modifier.size(size.dp).clip(RoundedCornerShape(4.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(if (channel.password) UiIcons.Lock else UiIcons.Number, null, Modifier.fillMaxSize(), tint = Palette.text)
+        Icon(if (channel.password) UiIcons.Lock else UiIcons.Number, null, Modifier.fillMaxSize(), tint = tint)
         LocalImage(channel.iconPath, Modifier.fillMaxSize())
     }
 }
@@ -1858,8 +1971,8 @@ private fun GroupIconView(icon: GroupIcon) {
     Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
         val label = when (icon.iconId) { 100L -> "C"; 300L -> "S"; else -> null }
         if (label != null && icon.iconPath == null) {
-            Icon(UiIcons.Person, icon.name, Modifier.size(17.dp), tint = Palette.muted)
-            Text(label, Modifier.align(Alignment.BottomEnd), fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Black, color = Palette.disconnect)
+            Icon(UiIcons.Person, icon.name, Modifier.size(17.dp), tint = palette.muted)
+            Text(label, Modifier.align(Alignment.BottomEnd), fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Black, color = palette.disconnect)
         }
         LocalImage(icon.iconPath, Modifier.fillMaxSize())
     }
@@ -1887,11 +2000,11 @@ private fun LocalImage(path: String?, modifier: Modifier, description: String? =
 private fun UnreadBadge(count: Int, modifier: Modifier = Modifier) {
     if (count <= 0) return
     Box(
-        modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp).clip(CircleShape).background(Palette.disconnect)
+        modifier.defaultMinSize(minWidth = 18.dp, minHeight = 18.dp).clip(CircleShape).background(palette.badge)
             .padding(horizontal = if (count > 9) 5.dp else 0.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(if (count > 99) "99+" else count.toString(), fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold)
+        Text(if (count > 99) "99+" else count.toString(), color = if (palette.original) palette.text else Color.White, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1956,4 +2069,60 @@ private fun ReportForm(target: MemberTarget, ui: SessionUiState, close: () -> Un
             }
         }
     }
+}
+
+// Override both native minimums while allowing taller labels and room for unread badges.
+private val materialTabHeight = 58.dp
+private val materialTabTopPadding = 8.dp
+
+@Composable
+private fun AppNavigationBar(items: @Composable RowScope.() -> Unit) {
+    if (palette.material) {
+        NavigationBar(
+            modifier = Modifier.heightIn(min = materialTabHeight + materialTabTopPadding),
+            windowInsets = WindowInsets(0), containerColor = palette.bottom, content = items,
+        )
+    } else {
+        // Classic leaves about 4.5 dp less space below its glyphs than the native Material tabs.
+        Row(Modifier.padding(top = 10.dp, bottom = 4.5.dp), content = items)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ServerAppBar(ui: SessionUiState, onServerEvents: (ServerConnectionTarget) -> Unit) {
+    val target = ui.snapshot.serverConnectionTarget
+    val name = ui.snapshot.server ?: "MobileSpeak"
+    val action = stringResource(R.string.server_events_open, name)
+    TopAppBar(
+        // Match the classic header's total height without drawing its divider.
+        modifier = Modifier.padding(bottom = headerDividerThickness),
+        windowInsets = WindowInsets(0),
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.background),
+        title = {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .then(if (target != null) Modifier.clickable(interactionSource = null, indication = RowPressFeedback,
+                    role = Role.Button, onClickLabel = action) {
+                    onServerEvents(target)
+                } else Modifier), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                when {
+                    target != null -> Icon(UiIcons.ServerEvents, null, Modifier.size(28.dp), tint = palette.accent)
+                    ui.snapshot.server != null -> Avatar(name, null, false, 34, accessible = false)
+                    else -> Image(painterResource(R.mipmap.ic_launcher), null, Modifier.size(34.dp).clip(MaterialTheme.shapes.small))
+                }
+                Text(name, style = AppTypography.server,
+                    overflow = TextOverflow.Ellipsis, maxLines = 1)
+            }
+        },
+        actions = {
+            if (ui.snapshot.status != "disconnected") {
+                PressFeedback(RowPressFeedback) { source, feedback, _ ->
+                    IconButton(onClick = ClientSession::disconnect, interactionSource = source, modifier = feedback) {
+                        Image(painterResource(R.drawable.ic_off), stringResource(R.string.action_disconnect), Modifier.size(34.dp))
+                    }
+                }
+            }
+        },
+    )
 }

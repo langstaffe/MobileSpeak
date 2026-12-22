@@ -409,4 +409,23 @@
     <string name="legal_terms">Условия использования</string>
     <string name="legal_link_error">Не удалось открыть ссылку. Нажмите и удерживайте её, чтобы скопировать.</string>
     <string name="legal_load_error">Не удалось загрузить документ.</string>
+    <string name="settings_appearance">Оформление</string>
+    <string name="appearance_theme">Тема</string>
+    <string name="appearance_default">По умолчанию</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">Режим отображения</string>
+    <string name="appearance_system">Как в системе</string>
+    <string name="appearance_light">Светлый</string>
+    <string name="appearance_dark">Тёмный</string>
+    <string name="appearance_accent">Цвет акцента</string>
+    <string name="appearance_dynamic">Динамические цвета</string>
+    <string name="appearance_dynamic_info">Использовать системные цвета на основе обоев. Отключите, чтобы выбрать цвет акцента вручную.</string>
+    <string name="accent_indigo">Индиго</string>
+    <string name="accent_blue">Синий</string>
+    <string name="accent_purple">Фиолетовый</string>
+    <string name="accent_pink">Розовый</string>
+    <string name="accent_red">Красный</string>
+    <string name="accent_orange">Оранжевый</string>
+    <string name="accent_green">Зелёный</string>
+    <string name="accent_cyan">Бирюзовый</string>
 </resources>

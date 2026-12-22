@@ -369,6 +369,9 @@ internal object ClientSession {
     }
     fun setUserVolume(server: String, member: Member, percent: Int) {
         val token = member.volumeToken ?: return
+        val current = state.value.snapshot
+        if (current.status != "connected" || current.serverId != server || member.id == current.ownClient ||
+            current.clients.none { it.id == member.id && it.uid == member.uid && it.volumeToken == token }) return
         send(JSONObject().put("type", "set_user_volume").put("server", server).put("client", member.id)
             .put("uid", member.uid ?: JSONObject.NULL).put("token", token).put("percent", percent))
     }

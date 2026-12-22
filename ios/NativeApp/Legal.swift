@@ -33,6 +33,7 @@ enum LegalDocument: String, CaseIterable {
 }
 
 struct LegalReader: View {
+    @Environment(\.appPalette) private var palette
     let document: LegalDocument
     @State private var catalog: LicenseCatalog?
     @State private var lines: [String]?
@@ -88,7 +89,7 @@ struct LegalReader: View {
                     ProgressView()
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20).textSelection(.enabled)
-        }.background(Palette.background.ignoresSafeArea()).foregroundStyle(Palette.text)
+        }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
             .navigationBarHidden(false).navigationBarTitleDisplayMode(.inline).navigationTitle(document.title)
             .task(id: document) { reload() }
     }
@@ -105,7 +106,7 @@ struct LegalReader: View {
             Text(L10n.string("files_retry")).fontWeight(.semibold)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(8).frame(maxWidth: .infinity, minHeight: 48)
-                .background(Palette.accent).cornerRadius(12)
+                .foregroundStyle(palette.onFill).background(palette.fill).cornerRadius(12)
         }.buttonStyle(.plain)
     }
 }
@@ -136,6 +137,7 @@ private struct LicenseCatalog: Decodable {
 }
 
 private struct LicenseRows: View {
+    @Environment(\.appPalette) private var palette
     let catalog: LicenseCatalog
 
     var showingOthers = false
@@ -156,7 +158,7 @@ private struct LicenseRows: View {
                 NavigationLink {
                     ScrollView {
                         LicenseRows(catalog: catalog, showingOthers: true).padding(20)
-                    }.background(Palette.background.ignoresSafeArea()).foregroundStyle(Palette.text)
+                    }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
                         .navigationTitle(L10n.string("legal_other_components"))
                         .navigationBarTitleDisplayMode(.inline)
                 } label: {
@@ -172,11 +174,12 @@ private struct LicenseRows: View {
                     SettingsEntry(title: title)
                 }.buttonStyle(.plain)
             }
-        }.background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+        }.background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
     }
 }
 
 private struct LicenseDetail: View {
+    @Environment(\.appPalette) private var palette
     let row: LicenseCatalog.Component
     let catalog: LicenseCatalog
 
@@ -204,7 +207,7 @@ private struct LicenseDetail: View {
                     }
                 }
             }.padding(20).textSelection(.enabled)
-        }.background(Palette.background.ignoresSafeArea()).foregroundStyle(Palette.text)
+        }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
             .navigationTitle(title ?? row.name).navigationBarTitleDisplayMode(.inline)
     }
 }

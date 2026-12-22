@@ -208,23 +208,23 @@ internal fun ChannelMover(
             }
         } else {
             Spacer(Modifier.height(32.dp))
-            Row(Modifier.fillMaxWidth().clip(formShape).background(formGroup).heightIn(min = 72.dp)
+            Row(Modifier.fillMaxWidth().clip(formShape).background(palette.group).heightIn(min = 72.dp)
                 .clickable(interactionSource = null, indication = RowPressFeedback, enabled = enabled && dragY == null,
                     role = Role.Button) { choosing = true }
                 .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.channel_move_target), Modifier.weight(0.8f), fontSize = 17.sp)
                 Text(if (parent == 0L) stringResource(R.string.channel_as_root) else
                     stringResource(R.string.channel_as_child, live.firstOrNull { it.id == parent }?.name.orEmpty()),
-                    Modifier.weight(1.2f).padding(end = 8.dp), textAlign = TextAlign.End, color = Palette.accent, fontSize = 17.sp)
-                Icon(UiIcons.ChevronRight, null, Modifier.size(14.dp), tint = Palette.accent)
+                    Modifier.weight(1.2f).padding(end = 8.dp), textAlign = TextAlign.End, color = palette.accent, fontSize = 17.sp)
+                Icon(UiIcons.ChevronRight, null, Modifier.size(14.dp), tint = palette.accent)
             }
             Text(stringResource(R.string.channel_move_drag), Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 24.dp),
-                color = Palette.muted, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                color = palette.muted, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), state = list,
                 verticalArrangement = Arrangement.spacedBy(30.dp)) {
                 items(preview, key = { it.id }) { row ->
                     val selected = row.id == original.id
-                    val shape = RoundedCornerShape(14.dp)
+                    val shape = palette.cardShape
                     val handle = stringResource(R.string.channel_move_drag)
                     val up = stringResource(R.string.channel_move_up)
                     val down = stringResource(R.string.channel_move_down)
@@ -235,8 +235,8 @@ internal fun ChannelMover(
                     } else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null,
                         placementSpec = tween(durationMillis = 180, easing = channelMoveEasing))
                     Row(Modifier.fillMaxWidth().then(placement), verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).clip(shape).background(if (selected) Palette.selected else Palette.card)
-                            .border(1.dp, if (selected) Palette.accent else Palette.border, shape)
+                        Row(Modifier.weight(1f).clip(shape).background(if (selected) palette.selected else palette.card)
+                            .border(1.dp, if (selected) palette.accent else palette.border, shape)
                             .heightIn(min = 48.dp).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ChannelIcon(row)
@@ -271,7 +271,7 @@ internal fun ChannelMover(
                                         },
                                     )
                                 }, contentAlignment = Alignment.Center) {
-                                Icon(UiIcons.ChannelReorderHandle, null, Modifier.size(22.dp), tint = Color(0xFF49494B))
+                                Icon(UiIcons.ChannelReorderHandle, null, Modifier.size(22.dp), tint = if (palette.original) Color(0xFF49494B) else palette.muted)
                             }
                         }
                     }
@@ -297,12 +297,12 @@ internal fun ChannelMover(
 
 @Composable
 private fun ChannelParentRow(name: String, selected: Boolean, depth: Int, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(formGroup).heightIn(min = 48.dp)
+    Row(Modifier.fillMaxWidth().background(palette.group).heightIn(min = 48.dp)
         .clickable(interactionSource = null, indication = RowPressFeedback, role = Role.Button, onClick = onClick)
         .padding(horizontal = 16.dp, vertical = 8.dp).padding(start = (depth.coerceAtMost(4) * 10).dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(name, Modifier.weight(1f), fontSize = 17.sp)
-        if (selected) Icon(UiIcons.Check, null, Modifier.size(18.dp), tint = Palette.accent)
+        if (selected) Icon(UiIcons.Check, null, Modifier.size(18.dp), tint = palette.accent)
     }
 }
 
@@ -376,11 +376,11 @@ internal fun ChannelEditor(
                 AppFormField(description, { description = it }, R.string.channel_edit_description, enabled, multiline = true, labeled = true)
             } else {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(stringResource(R.string.channel_edit_description), color = Palette.muted, fontSize = 15.sp)
+                    Text(stringResource(R.string.channel_edit_description), color = palette.muted, fontSize = 15.sp)
                     if (results["description"]?.error != null) {
-                        Text(stringResource(R.string.error_channel_description_failed), color = Palette.muted, fontSize = 13.sp)
+                        Text(stringResource(R.string.error_channel_description_failed), color = palette.muted, fontSize = 13.sp)
                     } else {
-                        CircularProgressIndicator(Modifier.size(20.dp), color = Palette.accent, strokeWidth = 2.dp)
+                        CircularProgressIndicator(Modifier.size(20.dp), color = palette.accent, strokeWidth = 2.dp)
                     }
                 }
             }
@@ -429,11 +429,11 @@ private fun EditChoice(label: Int, value: String, options: List<Pair<String, Int
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
             .clickable(interactionSource = null, indication = RowPressFeedback, enabled = enabled, role = Role.Button) { expanded = true }
             .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(label), Modifier.weight(0.9f), fontSize = 17.sp, color = Palette.text)
+            Text(stringResource(label), Modifier.weight(0.9f), fontSize = 17.sp, color = palette.text)
             Text(stringResource(options.first { it.first == value }.second),
                 Modifier.weight(1.1f).padding(start = 12.dp), fontSize = 17.sp,
-                textAlign = TextAlign.End, color = Palette.accent)
-            Icon(UiIcons.ChevronsUpDown, null, Modifier.padding(start = 6.dp).size(14.dp), tint = Palette.accent)
+                textAlign = TextAlign.End, color = palette.accent)
+            Icon(UiIcons.ChevronsUpDown, null, Modifier.padding(start = 6.dp).size(14.dp), tint = palette.accent)
         }
         AppChoiceMenu(expanded && enabled, { expanded = false }) {
             options.forEach { (key, text) ->

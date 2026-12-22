@@ -28,8 +28,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val formGroup = Color(0xFF2C2C2E)
-internal val formShape = RoundedCornerShape(26.dp)
+internal val formGroup = Palette.group // Baseline used by the pixel regression test.
+internal val formShape: RoundedCornerShape @Composable get() = RoundedCornerShape(if (palette.material) 20.dp else 26.dp)
 
 // Both sheets skip the partial anchor. Material measures the hidden offset at
 // the available bottom and the expanded offset one measured sheet height above it.
@@ -97,8 +97,8 @@ internal fun AppSheet(
             drawRect(Color.Black, alpha = .55f * motion.progress)
         }.wrapContentWidth().statusBarsPadding().padding(top = 12.dp).imePadding()
             .then(motion.measure),
-        containerColor = Color(0xFF1C1C1E), contentColor = Palette.text,
-        shape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
+        containerColor = palette.sheet, contentColor = palette.text,
+        shape = if (palette.material) BottomSheetDefaults.ExpandedShape else RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
         // Keep Material's outside-tap and accessibility handling without double dimming.
         dragHandle = null, scrimColor = Color.Transparent,
         sheetGesturesEnabled = !saving && swipeToClose,
@@ -106,6 +106,7 @@ internal fun AppSheet(
     ) {
         // Material 3 registers its back callback when the dialog is created.
         // Intercept before it hides the sheet while a submission is pending.
+        DialogBarColors()
         BackHandler(enabled = saving) {}
         content(motion::dismiss)
     }
@@ -117,14 +118,13 @@ internal fun AppSheetHeader(title: String, enabled: Boolean, closeLabel: Int = R
         Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(50))
             .clickable(interactionSource = null, indication = ToolbarPressFeedback, enabled = enabled,
                 role = Role.Button, onClick = onClose)
-            .padding(vertical = 2.dp).background(Color(0xFF3A3A3E), RoundedCornerShape(50))
+            .padding(vertical = 2.dp).background(palette.close, RoundedCornerShape(50))
             .widthIn(min = 66.dp).heightIn(min = 44.dp).padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center) {
-            Text(stringResource(closeLabel), fontSize = 17.sp, lineHeight = 22.sp, textAlign = TextAlign.Center,
-                color = if (enabled) Palette.accent else Palette.muted)
+            Text(stringResource(closeLabel), style = AppTypography.form, textAlign = TextAlign.Center,
+                color = if (enabled) palette.accent else palette.muted)
         }
-        Text(title, Modifier.semantics { heading() }, fontSize = 17.sp, lineHeight = 22.sp,
-            textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
+        Text(title, Modifier.semantics { heading() }, style = AppTypography.navigationTitle, textAlign = TextAlign.Center)
     }) { children, constraints ->
         val available = constraints.copy(minWidth = 0, minHeight = 0)
         val button = children[0].measure(available)
@@ -151,20 +151,20 @@ internal fun AppForm(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
             if (firstHeader == null) Spacer(Modifier.height(32.dp))
             else Text(firstHeader, Modifier.padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 8.dp),
-                color = Palette.muted, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            Column(verticalArrangement = Arrangement.spacedBy(35.dp), content = content)
+                color = palette.muted, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(palette.groupSpacing), content = content)
         }
     }
 }
 
 @Composable
 internal fun AppFormSection(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(formShape).background(formGroup), content = content)
+    Column(Modifier.fillMaxWidth().clip(formShape).background(palette.group), content = content)
 }
 
 @Composable
 internal fun AppFormDivider() {
-    HorizontalDivider(Modifier.padding(start = 16.dp), color = Color(0xFF424246))
+    HorizontalDivider(Modifier.padding(start = 16.dp), color = palette.divider)
 }
 
 @Composable
@@ -178,16 +178,16 @@ internal fun AppFormField(
         value, onChange, Modifier.fillMaxWidth().semantics { contentDescription = name }, enabled = enabled,
         singleLine = !multiline, keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = autoCorrect),
         visualTransformation = if (keyboard == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
-        textStyle = TextStyle(color = Palette.text, fontSize = 17.sp, lineHeight = 22.sp),
-        cursorBrush = SolidColor(Palette.accent),
+        textStyle = TextStyle(color = palette.text, fontSize = 17.sp, lineHeight = 22.sp),
+        cursorBrush = SolidColor(palette.accent),
     ) { field ->
         Column(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center) {
             if (labeled) Text(name, Modifier.padding(bottom = 6.dp).clearAndSetSemantics {},
-                fontSize = 15.sp, color = Palette.muted)
+                fontSize = 15.sp, color = palette.muted)
             Box(Modifier.fillMaxWidth().heightIn(min = if (multiline) 120.dp else 22.dp)) {
                 if (value.isEmpty() && showPlaceholder) Text(name, Modifier.clearAndSetSemantics {},
-                    color = Color(0xFF646468), fontSize = 17.sp, lineHeight = 22.sp)
+                    color = palette.placeholder, fontSize = 17.sp, lineHeight = 22.sp)
                 field()
             }
         }
@@ -196,9 +196,23 @@ internal fun AppFormField(
 
 @Composable
 internal fun AppFormAction(text: String, enabled: Boolean, saving: Boolean, error: String? = null, onClick: () -> Unit) {
+    if (palette.material) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (error != null) Text(error, color = palette.disconnect, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            PressFeedback(RowPressFeedback) { source, feedback, _ ->
+                Button(onClick = onClick, enabled = enabled && !saving, interactionSource = source,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                    if (saving) CircularWavyProgressIndicator(Modifier.size(28.dp).semantics { contentDescription = text },
+                        color = LocalContentColor.current, trackColor = LocalContentColor.current.copy(alpha = .18f))
+                    else Text(text, modifier = feedback, style = AppTypography.form)
+                }
+            }
+        }
+        return
+    }
     AppFormSection {
         if (error != null) {
-            Text(error, Modifier.padding(16.dp), color = Palette.disconnect)
+            Text(error, Modifier.padding(16.dp), color = palette.disconnect)
             AppFormDivider()
         }
         Box(Modifier.fillMaxWidth().heightIn(min = 52.dp)
@@ -206,8 +220,8 @@ internal fun AppFormAction(text: String, enabled: Boolean, saving: Boolean, erro
                 role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
             contentAlignment = Alignment.CenterStart) {
             if (saving) CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = text },
-                color = Palette.accent, strokeWidth = 2.dp)
-            else Text(text, fontSize = 17.sp, lineHeight = 22.sp, color = if (enabled) Palette.accent else Color(0xFF646468))
+                color = palette.accent, strokeWidth = 2.dp)
+            else Text(text, style = AppTypography.form, color = if (enabled) palette.accent else palette.placeholder)
         }
     }
 }
@@ -216,7 +230,7 @@ internal fun AppFormAction(text: String, enabled: Boolean, saving: Boolean, erro
 internal fun AppFormText(text: String, bold: Boolean = false, muted: Boolean = false) {
     Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.CenterStart) {
-        Text(text, fontSize = 17.sp, lineHeight = 22.sp, color = if (muted) Palette.muted else Palette.text,
+        Text(text, fontSize = 17.sp, lineHeight = 22.sp, color = if (muted) palette.muted else palette.text,
             fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal)
     }
 }

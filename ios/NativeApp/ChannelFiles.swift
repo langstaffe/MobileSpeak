@@ -113,6 +113,7 @@ private struct ChannelFileAlerts: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Presenter { Presenter() }
 
     func updateUIViewController(_ controller: Presenter, context: Context) {
+        controller.tint = UIColor(context.environment.appPalette.accent)
         controller.request = content
         controller.onClose = onClose
         controller.schedule()
@@ -127,6 +128,7 @@ private struct ChannelFileAlerts: UIViewControllerRepresentable {
         var request: Content?
         var onClose: ((Content, String?) -> Void)?
         weak var alert: UIAlertController?
+        var tint: UIColor? { didSet { alert?.view.tintColor = tint } }
         private var displayed: Content?
         private var dismissing = false
 
@@ -197,6 +199,7 @@ private struct ChannelFileAlerts: UIViewControllerRepresentable {
                 })
                 controller.addAction(confirm)
             }
+            controller.view.tintColor = tint
             alert = controller
             displayed = request
             present(controller, animated: true)
@@ -215,6 +218,7 @@ private struct ChannelFileToolbarWidth: PreferenceKey {
 }
 // Live voice and network snapshots must not rebuild an open system menu.
 struct ChannelFileSortMenu: View, Equatable {
+    @Environment(\.appPalette) private var palette
     let client: Client
     let target: ChannelFileTarget?
     let sort: String
@@ -236,12 +240,13 @@ struct ChannelFileSortMenu: View, Equatable {
                 AppIcon(name: "sort", size: 18)
                 Text(L10n.string(sort == "newest" ? "files_sort_newest" : "files_sort_name")).font(.system(size: min(chromeSize, 18)))
                     .fixedSize(horizontal: !compact, vertical: true)
-            }.frame(minWidth: 44, maxWidth: compact ? .infinity : nil, minHeight: 44).foregroundStyle(Palette.accent)
+            }.frame(minWidth: 44, maxWidth: compact ? .infinity : nil, minHeight: 44).foregroundStyle(palette.accent)
         }.fixedSize(horizontal: !compact, vertical: false)
         .accessibilityIdentifier("files-sort")
     }
 }
 struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
+    @Environment(\.appPalette) private var palette
     let client: Client
     let entry: ChannelFileEntry
     let target: ChannelFileTarget?
@@ -267,7 +272,6 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
-        button.tintColor = UIColor(Palette.text)
         if let image = UIImage(named: "Icon-more") {
             let bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
             let scaled = UIGraphicsImageRenderer(size: bounds.size).image { _ in image.draw(in: bounds) }
@@ -279,24 +283,27 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        context.coordinator.update(button, menu: self)
+        button.tintColor = UIColor(palette.text)
+        context.coordinator.update(button, menu: self, palette: palette)
     }
 
     @MainActor final class Coordinator {
         private var displayed: ChannelFileRowMenu?
+        private var colors: AppPalette?
         private var menuGeneration = 0
 
-        func update(_ button: UIButton, menu: ChannelFileRowMenu) {
+        func update(_ button: UIButton, menu: ChannelFileRowMenu, palette: AppPalette = Palette) {
             let previous = displayed
             displayed = menu
             // Download completion updates the cached path without changing the menu actions.
-            guard previous?.hasSameActions(as: menu) != true else { return }
+            guard previous?.hasSameActions(as: menu) != true || colors != palette else { return }
+            colors = palette
             menuGeneration += 1
             let generation = menuGeneration
             button.accessibilityLabel = L10n.format("files_actions_for", menu.entry.name)
             func action(_ title: String, _ name: String, enabled: Bool = true, destructive: Bool = false,
                         perform: @escaping (ChannelFileRowMenu) -> Void) -> UIAction {
-                AppMenu.action(L10n.string(title), icon: name, enabled: enabled, destructive: destructive) { [weak self] in
+                AppMenu.action(L10n.string(title), icon: name, enabled: enabled, destructive: destructive, palette: palette) { [weak self] in
                     guard let self, self.menuGeneration == generation, let displayed = self.displayed else { return }
                     perform(displayed)
                 }
@@ -363,6 +370,7 @@ extension Client {
 }
 
 struct FileCacheSettings: View {
+    @Environment(\.appPalette) private var palette
     @Environment(\.sizeCategory) private var sizeCategory
     @ObservedObject var client: Client
     @State private var confirming = false
@@ -377,11 +385,11 @@ struct FileCacheSettings: View {
                         HStack(spacing: 12) { cacheLabel; cacheSize }
                     }
                 }.frame(minHeight: 48).padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.card).clipShape(RoundedRectangle(cornerRadius: 14))
+                    .background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
             }.buttonStyle(.plain).disabled(!client.fileCache.canClear || client.fileImporting || client.fileCachePending)
                 .accessibilityIdentifier("clear-file-cache")
             if let message = client.fileCacheMessage {
-                Text(message).font(.footnote).foregroundStyle(client.fileCache.error == nil ? Palette.muted : Palette.disconnect)
+                Text(message).font(.footnote).foregroundStyle(client.fileCache.error == nil ? palette.muted : palette.disconnect)
                     .accessibilityIdentifier("file-cache-result")
             }
             if client.fileCache.status == "failed" || (client.fileCache.bytes == nil && !client.fileCache.working) {
@@ -401,12 +409,12 @@ struct FileCacheSettings: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(L10n.string("files_cache_clear"))
             Text(L10n.string(client.fileImporting || client.fileCache.busy ? "files_cache_waiting" : "files_cache_subtitle"))
-                .font(.footnote).foregroundStyle(Palette.muted)
+                .font(.footnote).foregroundStyle(palette.muted)
         }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
     }
     @ViewBuilder private var cacheSize: some View {
         if client.fileCache.working || client.fileCachePending { ProgressView() }
-        else { Text(client.fileCache.bytes.map { fileSize($0) } ?? "—").font(.callout).foregroundStyle(Palette.muted).fixedSize() }
+        else { Text(client.fileCache.bytes.map { fileSize($0) } ?? "—").font(.callout).foregroundStyle(palette.muted).fixedSize() }
     }
 }
 
@@ -437,6 +445,7 @@ private struct ChannelFileAction: Identifiable {
     var id: String { url.path + (share ? ":share" : ":open") }
 }
 struct ChannelFilesDrawer: View {
+    @Environment(\.appPalette) private var palette
     @Environment(\.sizeCategory) private var sizeCategory
     @ObservedObject var client: Client
     var presentation: ChannelFilesState? = nil
@@ -463,15 +472,15 @@ struct ChannelFilesDrawer: View {
             if info != nil { info = nil } else { client.fileCommand("files_back", fields: target?.command ?? [:]) }
         } label: {
             HStack(spacing: 2) { AppIcon(name: "chevron-right", size: 18).scaleEffect(x: -1, y: 1); Text(L10n.string("action_back")) }
-                .frame(minWidth: 64, minHeight: 44).foregroundStyle(Palette.accent)
+                .frame(minWidth: 64, minHeight: 44).foregroundStyle(palette.accent)
         }.fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("files-back")
         let title = VStack(spacing: 2) {
             Text(L10n.string("files_title")).font(.system(size: min(titleSize, 22), weight: .semibold))
-            Text(files.channelName ?? "").font(.system(size: min(chromeSize, 16))).foregroundStyle(Palette.muted).lineLimit(1)
+            Text(files.channelName ?? "").font(.system(size: min(chromeSize, 16))).foregroundStyle(palette.muted).lineLimit(1)
         }.frame(maxWidth: .infinity)
         let upload = Button { uploadTarget = target; choosing = uploadTarget != nil } label: {
             HStack(spacing: 4) { AppIcon(name: "upload", size: 18); Text(L10n.string("files_upload")) }
-                .frame(minWidth: 64, minHeight: 44).foregroundStyle(Palette.accent)
+                .frame(minWidth: 64, minHeight: 44).foregroundStyle(palette.accent)
         }.fixedSize(horizontal: true, vertical: false)
             .disabled(files.status != "ready" || preparing || !client.connected).accessibilityIdentifier("files-upload")
         return VStack(spacing: 0) {
@@ -501,12 +510,12 @@ struct ChannelFilesDrawer: View {
                 Color.clear.preference(key: ChannelFileToolbarWidth.self, value: proxy.size.width)
             }).onPreferenceChange(ChannelFileToolbarWidth.self) { directoryWidth = $0 }
                 .padding(.horizontal, 14)
-            Divider().overlay(Palette.border)
+            Divider().overlay(palette.border)
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if preparing { ProgressView(L10n.string("files_staging")).padding() }
                     if let error = (presentation == nil ? client.channelFilesLocalError : presentationError) ?? files.error.map(fileError) {
-                        Text(error).font(.callout).foregroundStyle(Palette.disconnect).frame(maxWidth: .infinity, alignment: .leading).padding()
+                        Text(error).font(.callout).foregroundStyle(palette.disconnect).frame(maxWidth: .infinity, alignment: .leading).padding()
                     }
                     if let info { information(info, target: target) }
                     else {
@@ -518,13 +527,13 @@ struct ChannelFilesDrawer: View {
                         }
                         if files.status == "loading" { ProgressView(L10n.string("files_loading")).padding(24) }
                         else if files.status == "failed" {
-                            AppIcon(name: "error", size: 32).foregroundStyle(Palette.disconnect).padding(.top, 24)
+                            AppIcon(name: "error", size: 32).foregroundStyle(palette.disconnect).padding(.top, 24)
                             Text(L10n.string("files_load_failed")).padding(8)
                             Button(L10n.string("files_reload")) { client.fileCommand("files_list", fields: target?.command ?? [:]) }.frame(minHeight: 44).disabled(!canRefresh)
                                 .accessibilityIdentifier("files-refresh-retry")
                         } else if files.status == "ready" && files.entries.isEmpty {
-                            AppIcon(name: "folder", size: 40).foregroundStyle(Palette.muted).padding(.top, 24)
-                            Text(L10n.string("files_empty")).foregroundStyle(Palette.muted).padding(8)
+                            AppIcon(name: "folder", size: 40).foregroundStyle(palette.muted).padding(.top, 24)
+                            Text(L10n.string("files_empty")).foregroundStyle(palette.muted).padding(8)
                         }
                         ForEach(files.entries) { entry in row(entry, target: target, language: language) }
                     }
@@ -573,7 +582,7 @@ struct ChannelFilesDrawer: View {
     }
     private var directoryPath: some View {
         HStack(spacing: 6) {
-            AppIcon(name: "folder", size: 18).foregroundStyle(Palette.muted)
+            AppIcon(name: "folder", size: 18).foregroundStyle(palette.muted)
             Text(files.path).font(.system(size: min(chromeSize, 18))).lineLimit(1)
                 .truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -598,7 +607,7 @@ struct ChannelFilesDrawer: View {
             Text(L10n.string(title)).font(.system(size: min(chromeSize, 18)))
                 .fixedSize(horizontal: !compact, vertical: true)
         }.frame(minWidth: 44, maxWidth: compact ? .infinity : nil, minHeight: 44)
-            .padding(.horizontal, 4).foregroundStyle(Palette.accent).contentShape(Rectangle())
+            .padding(.horizontal, 4).foregroundStyle(palette.accent).contentShape(Rectangle())
     }
     private func beginMutation(_ operation: ChannelFileMutation, entry: ChannelFileEntry?, target: ChannelFileTarget?) {
         guard let target, target.directoryToken != nil, target == client.channelFileTarget,
@@ -625,12 +634,12 @@ struct ChannelFilesDrawer: View {
                 } else { info = entry }
             } label: {
                 HStack(spacing: 12) {
-                    FileIcon(name: entry.icon).foregroundStyle(Palette.muted)
+                    FileIcon(name: entry.icon).foregroundStyle(palette.muted)
                     VStack(alignment: .leading, spacing: 5) {
-                        ChannelFileName(name: entry.name).foregroundStyle(.white)
-                        Text(L10n.format("%@ · %@", fileSize(entry.size), fileDate(entry.timestamp))).font(.caption).foregroundStyle(Palette.muted)
+                        ChannelFileName(name: entry.name).foregroundStyle(palette.icon)
+                        Text(L10n.format("%@ · %@", fileSize(entry.size), fileDate(entry.timestamp))).font(.caption).foregroundStyle(palette.muted)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    if entry.directory { AppIcon(name: "chevron-right", size: 18).foregroundStyle(Palette.muted) }
+                    if entry.directory { AppIcon(name: "chevron-right", size: 18).foregroundStyle(palette.muted) }
                 }.frame(minHeight: 64).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel((entry.directory ? L10n.string("files_folder") + ": " : "") + entry.name)
             ChannelFileRowMenu(client: client, entry: entry, target: target, language: language,
@@ -640,7 +649,7 @@ struct ChannelFilesDrawer: View {
                 selection.wrappedValue = entry
             }.equatable().frame(width: 44, height: 44)
         }.padding(.horizontal, 14)
-        .overlay(alignment: .bottom) { Divider().overlay(Palette.border) }
+        .overlay(alignment: .bottom) { Divider().overlay(palette.border) }
         if let task = files.transfer(entry.name) { transferStatus(task).padding(.horizontal, 14).padding(.vertical, 5) }
         else if let local = entry.localPath { downloaded(local).padding(.horizontal, 14) }
     }
@@ -648,19 +657,19 @@ struct ChannelFilesDrawer: View {
         if task.status == "running" {
             VStack(alignment: .leading, spacing: 4) {
                 ProgressView(value: task.size > 0 ? Double(task.transferred) / Double(task.size) : 0)
-                Text(L10n.format("%@ · %@ / %@", L10n.string(task.upload ? "files_upload" : "files_download"), fileSize(task.transferred), fileSize(task.size))).font(.caption).foregroundStyle(Palette.muted)
+                Text(L10n.format("%@ · %@ / %@", L10n.string(task.upload ? "files_upload" : "files_download"), fileSize(task.transferred), fileSize(task.size))).font(.caption).foregroundStyle(palette.muted)
             }
         } else if task.status == "failed" {
             VStack(alignment: .leading) {
-                Label { Text(fileError(task.error ?? "files_failed")).font(.caption) } icon: { AppIcon(name: "error", size: 16) }.foregroundStyle(Palette.disconnect)
+                Label { Text(fileError(task.error ?? "files_failed")).font(.caption) } icon: { AppIcon(name: "error", size: 16) }.foregroundStyle(palette.disconnect)
                 Button(L10n.string("files_retry")) { client.fileCommand("files_retry", fields: ["id": task.id]) }.frame(minHeight: 44).disabled(!client.connected)
             }
         } else if !task.upload, let path = task.localPath { downloaded(path) }
-        else { Label { Text(L10n.string("files_complete")).font(.caption) } icon: { AppIcon(name: "checkmark", size: 16) }.foregroundStyle(Palette.green) }
+        else { Label { Text(L10n.string("files_complete")).font(.caption) } icon: { AppIcon(name: "checkmark", size: 16) }.foregroundStyle(palette.green) }
     }
     private func downloaded(_ path: String) -> some View {
         HStack {
-            Label { Text(L10n.string("files_downloaded")).font(.caption) } icon: { AppIcon(name: "checkmark", size: 16) }.foregroundStyle(Palette.green)
+            Label { Text(L10n.string("files_downloaded")).font(.caption) } icon: { AppIcon(name: "checkmark", size: 16) }.foregroundStyle(palette.green)
             Spacer()
             Button(L10n.string("files_open")) { fileAction = ChannelFileAction(url: URL(fileURLWithPath: path), share: false) }.frame(minWidth: 44, minHeight: 44)
             Button { fileAction = ChannelFileAction(url: URL(fileURLWithPath: path), share: true) } label: { AppIcon(name: "share", size: 20).frame(width: 44, height: 44) }.accessibilityLabel(L10n.string("files_share"))
@@ -668,7 +677,7 @@ struct ChannelFilesDrawer: View {
     }
     private func information(_ entry: ChannelFileEntry, target: ChannelFileTarget?) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            FileIcon(name: entry.icon).foregroundStyle(Palette.muted)
+            FileIcon(name: entry.icon).foregroundStyle(palette.muted)
             Text(entry.name).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             metadata("files_type", URL(fileURLWithPath: entry.name).pathExtension.isEmpty ? L10n.string("files_file") : URL(fileURLWithPath: entry.name).pathExtension.uppercased())
             metadata("files_size", fileSize(entry.size))
@@ -682,7 +691,7 @@ struct ChannelFilesDrawer: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
     }
     private func metadata(_ key: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) { Text(L10n.string(key)).font(.caption).foregroundStyle(Palette.muted); Text(value).font(.callout).textSelection(.enabled) }
+        VStack(alignment: .leading, spacing: 4) { Text(L10n.string(key)).font(.caption).foregroundStyle(palette.muted); Text(value).font(.callout).textSelection(.enabled) }
     }
 }
 private struct ChannelFileShare: UIViewControllerRepresentable {

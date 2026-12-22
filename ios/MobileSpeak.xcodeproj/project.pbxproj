@@ -16,6 +16,7 @@
 		111111111111111111111112 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 211111111111111111111112 /* Localizable.xcstrings */; };
 		111111111111111111111113 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 211111111111111111111113 /* InfoPlist.xcstrings */; };
 		13E8F9300ACA15717F4C749C /* Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37A3535BB9D060841FB2CEEC /* Client.swift */; };
+		B657D86A4A2547F8A4431101 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = B657D86A4A2547F8A4431102 /* Appearance.swift */; };
 		165C073EA77147B1676EE3C0 /* MobileSpeakApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D2572E637A1C51E30A4519 /* MobileSpeakApp.swift */; };
 		6317AE4C14ECBCC8F0DFBF3D /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C1144A663D967B4FCADADAB /* SystemConfiguration.framework */; };
 		A00000000000000000000001 /* sherpa-onnx.xcframework in Embed Audio Runtimes */ = {isa = PBXBuildFile; fileRef = A00000000000000000000003 /* sherpa-onnx.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -68,6 +69,7 @@
 		23B2A010392BFAE0468B4830 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		306CA6145F660C9BE190E8E4 /* TeamSpeakCore.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.xcframework; name = TeamSpeakCore.xcframework; path = NativeCore/TeamSpeakCore.xcframework; sourceTree = "<group>"; };
 		37A3535BB9D060841FB2CEEC /* Client.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Client.swift; sourceTree = "<group>"; };
+		B657D86A4A2547F8A4431102 /* Appearance.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
 		3D9C8FCCE4718DE6FF283742 /* MobileSpeak.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MobileSpeak.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		51A7C0F10000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		633D1384CC59F2C8E2C7E9E6 /* MobileSpeakTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MobileSpeakTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -153,6 +155,7 @@
 			isa = PBXGroup;
 			children = (
 				37A3535BB9D060841FB2CEEC /* Client.swift */,
+				B657D86A4A2547F8A4431102 /* Appearance.swift */,
 				A10000000000000000000002 /* ChannelFiles.swift */,
 				211111111111111111111111 /* Localization.swift */,
 				A7D2572E637A1C51E30A4519 /* MobileSpeakApp.swift */,
@@ -330,6 +333,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				13E8F9300ACA15717F4C749C /* Client.swift in Sources */,
+				B657D86A4A2547F8A4431101 /* Appearance.swift in Sources */,
 				A10000000000000000000001 /* ChannelFiles.swift in Sources */,
 				111111111111111111111111 /* Localization.swift in Sources */,
 				165C073EA77147B1676EE3C0 /* MobileSpeakApp.swift in Sources */,

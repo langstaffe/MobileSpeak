@@ -63,9 +63,9 @@ internal enum class LegalDocument(val title: Int, val file: String, private val 
     }
 }
 
-private val linkStyles = TextLinkStyles(
-    style = SpanStyle(color = Palette.accent, textDecoration = TextDecoration.Underline),
-    pressedStyle = SpanStyle(color = Palette.accent.copy(alpha = 0.4f)),
+private val linkStyles: TextLinkStyles @Composable get() = TextLinkStyles(
+    style = SpanStyle(color = palette.accent, textDecoration = TextDecoration.Underline),
+    pressedStyle = SpanStyle(color = palette.accent.copy(alpha = 0.4f)),
 )
 
 @Composable
@@ -79,7 +79,7 @@ internal fun LegalReader(document: LegalDocument, onBack: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var failedLink by remember(document) { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.background).safeDrawingPadding()) {
         SettingsHeader(stringResource(document.title), onBack)
         val lines = remember(document, attempt) { document.load(context) }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
@@ -124,9 +124,9 @@ internal fun LegalReader(document: LegalDocument, onBack: () -> Unit) {
 private fun RetryButton(action: () -> Unit) {
     Text(stringResource(R.string.files_retry), Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
         .clickable(interactionSource = null, indication = RowPressFeedback, role = Role.Button, onClick = action)
-        .background(Palette.accent)
+        .background(palette.fill)
         .heightIn(min = 48.dp).padding(8.dp).wrapContentHeight(), textAlign = TextAlign.Center,
-        lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+        color = palette.onFill, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
 }
 
 private data class Component(val name: String, val sections: List<List<String>>)
@@ -189,7 +189,7 @@ private fun LicenseReader(onBack: () -> Unit) {
         }
     }
     BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
+    Column(Modifier.fillMaxSize().background(palette.background).safeDrawingPadding()) {
         SettingsHeader(if (selected != null && selected == notices?.name) noticesTitle else selected ?: title, back)
         when {
             rows == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
@@ -200,7 +200,7 @@ private fun LicenseReader(onBack: () -> Unit) {
             detail != null -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 detail.sections.forEachIndexed { index, notice ->
-                    if (index > 0) item { HorizontalDivider(color = Palette.border) }
+                    if (index > 0) item { HorizontalDivider(color = palette.border) }
                     itemsIndexed(notice) { _, part ->
                         SelectionContainer { Text(part, lineHeight = 25.sp) }
                     }
@@ -214,10 +214,10 @@ private fun LicenseReader(onBack: () -> Unit) {
                     if (notices != null) add(notices)
                 }
                 itemsIndexed(entries) { index, row ->
-                    val top = if (index == 0) 14.dp else 0.dp
-                    val bottom = if (index == entries.lastIndex) 14.dp else 0.dp
-                    Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(Palette.card)) {
-                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = Palette.border)
+                    val top = if (index == 0) palette.cardRadius else 0.dp
+                    val bottom = if (index == entries.lastIndex) palette.cardRadius else 0.dp
+                    Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(palette.card)) {
+                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = palette.border)
                         if (row == null) {
                             SettingsEntry(stringResource(R.string.legal_other_components), grouped = true) {
                                 showingOthers = true

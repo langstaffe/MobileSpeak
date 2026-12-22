@@ -18,6 +18,7 @@ mod channel_files;
 mod chat;
 mod client_version;
 mod media;
+mod member_order;
 mod moderation;
 #[cfg(feature = "network-diagnostics")]
 mod network_diagnostics;
@@ -959,9 +960,13 @@ fn snapshot(
             })
         })
         .collect();
-    let clients: Vec<_> = state
-        .clients
-        .values()
+    // Channel previews and details filter this same list without reordering it.
+    let mut members: Vec<_> = state.clients.values().collect();
+    members.sort_unstable_by(|a, b| {
+        member_order::compare_names(&a.name, &b.name).then_with(|| a.id.0.cmp(&b.id.0))
+    });
+    let clients: Vec<_> = members
+        .into_iter()
         .map(|client| {
             let uid = client.uid.as_ref().map(|uid| format!("{}", uid.as_ref()));
             let avatar_path = storage.and_then(|root| {

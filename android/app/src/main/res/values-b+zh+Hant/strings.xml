@@ -406,4 +406,23 @@
     <string name="legal_terms">使用者條款</string>
     <string name="legal_link_error">無法開啟連結，請長按複製。</string>
     <string name="legal_load_error">無法載入文件。</string>
+    <string name="settings_appearance">外觀</string>
+    <string name="appearance_theme">主題</string>
+    <string name="appearance_default">預設</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">顯示模式</string>
+    <string name="appearance_system">跟隨系統</string>
+    <string name="appearance_light">淺色</string>
+    <string name="appearance_dark">深色</string>
+    <string name="appearance_accent">主題色</string>
+    <string name="appearance_dynamic">動態取色</string>
+    <string name="appearance_dynamic_info">使用系統根據桌布產生的配色。關閉後可手動選擇主題色。</string>
+    <string name="accent_indigo">靛藍</string>
+    <string name="accent_blue">藍色</string>
+    <string name="accent_purple">紫色</string>
+    <string name="accent_pink">粉紅色</string>
+    <string name="accent_red">紅色</string>
+    <string name="accent_orange">橙色</string>
+    <string name="accent_green">綠色</string>
+    <string name="accent_cyan">青色</string>
 </resources>

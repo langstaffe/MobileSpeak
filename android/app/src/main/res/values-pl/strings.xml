@@ -409,4 +409,23 @@
     <string name="legal_terms">Warunki korzystania</string>
     <string name="legal_link_error">Nie można otworzyć linku. Naciśnij i przytrzymaj, aby go skopiować.</string>
     <string name="legal_load_error">Nie udało się wczytać dokumentu.</string>
+    <string name="settings_appearance">Wygląd</string>
+    <string name="appearance_theme">Motyw</string>
+    <string name="appearance_default">Domyślny</string>
+    <string name="appearance_material">Material 3 Expressive</string>
+    <string name="appearance_mode">Tryb wyświetlania</string>
+    <string name="appearance_system">Jak w systemie</string>
+    <string name="appearance_light">Jasny</string>
+    <string name="appearance_dark">Ciemny</string>
+    <string name="appearance_accent">Kolor akcentu</string>
+    <string name="appearance_dynamic">Kolory dynamiczne</string>
+    <string name="appearance_dynamic_info">Użyj kolorów systemowych dobranych do tapety. Wyłącz tę opcję, aby wybrać kolor akcentu.</string>
+    <string name="accent_indigo">Indygo</string>
+    <string name="accent_blue">Niebieski</string>
+    <string name="accent_purple">Fioletowy</string>
+    <string name="accent_pink">Różowy</string>
+    <string name="accent_red">Czerwony</string>
+    <string name="accent_orange">Pomarańczowy</string>
+    <string name="accent_green">Zielony</string>
+    <string name="accent_cyan">Cyjan</string>
 </resources>
