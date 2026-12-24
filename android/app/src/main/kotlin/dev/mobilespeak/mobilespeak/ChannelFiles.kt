@@ -471,7 +471,6 @@ private fun DrawerTool(
                                     ChannelFileName(entry.name)
                                     Text("${context.localizedFileSize(entry.size)} · ${context.localizedFileDate(entry.timestamp)}", color = palette.muted, style = AppTypography.caption)
                                 }
-                                if (entry.directory) Icon(UiIcons.ChevronRight, null, Modifier.size(18.dp), tint = palette.muted)
                             }
                             Box {
                                 PressFeedback(null) { source, _, _ ->

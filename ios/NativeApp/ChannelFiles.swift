@@ -637,7 +637,6 @@ struct ChannelFilesDrawer: View {
                         ChannelFileName(name: entry.name).foregroundStyle(palette.icon)
                         Text(L10n.format("%@ · %@", fileSize(entry.size), fileDate(entry.timestamp))).font(.caption).foregroundStyle(palette.muted)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    if entry.directory { AppIcon(name: "chevron-right", size: 18).foregroundStyle(palette.muted) }
                 }.frame(minHeight: 64).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel((entry.directory ? L10n.string("files_folder") + ": " : "") + entry.name)
             ChannelFileRowMenu(client: client, entry: entry, target: target, language: language,
