@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from ios_framework_metadata import verify_sherpa_framework
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / 'ios/NativeCore/TeamSpeakCore.xcframework'
@@ -23,6 +24,7 @@ def fingerprint(root=ROOT):
                     # Keep the tool inputs aligned with build_ios_core.sh and its helpers.
                     'tool/ios_core_fingerprint.py', 'tool/build_ios_core.sh',
                     'tool/prepare_audio_runtime.py', 'tool/build_sherpa_fft.py',
+                    'tool/ios_framework_metadata.py',
                     'tool/sherpa-onnx-fft.patch', 'ios/AudioRuntimePrivacy/PrivacyInfo.xcprivacy',
                     'native/build.rs', 'rust-toolchain*', 'native/rust-toolchain*'):
         files.update(p for p in root.glob(pattern) if p.is_file() and p.name != '.DS_Store' and '__pycache__' not in p.parts and p.suffix != '.pyc')
@@ -100,6 +102,8 @@ def main():
                 os.replace(link, OUTPUT)
         verify()
         audio_privacy()
+        for variant in ("ios-arm64", "ios-arm64_x86_64-simulator"):
+            verify_sherpa_framework(ROOT/"native/vendor", variant)
     print('iOS core fingerprint verified (device + simulator)')
 
 if __name__ == '__main__':

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from ios_framework_metadata import IOS_DEPLOYMENT_TARGET, verify_sherpa_framework
 root=Path(__file__).resolve().parent.parent
 vendor=root/'native/vendor'
 manifest=json.loads((root/'native/models/manifest.json').read_text())
@@ -35,7 +36,10 @@ if platform=='android' and os.environ.get('TS_ANDROID_ABI'):
 for variant in variants:
     build=vendor/('build-fft-'+variant)
     marker=build/('.'+source_info['patch_sha256'])
-    if marker.exists():continue
+    if marker.exists():
+        if platform == "ios":
+            verify_sherpa_framework(vendor, variant, repair=True)
+        continue
     args=['-DCMAKE_BUILD_TYPE=Release','-DBUILD_SHARED_LIBS=ON','-DSHERPA_ONNX_ENABLE_TTS=OFF','-DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF','-DSHERPA_ONNX_ENABLE_BINARY=OFF','-DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF','-DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF','-DSHERPA_ONNX_BUILD_C_API_EXAMPLES=OFF']
     env=dict(os.environ)
     headers=vendor/'build-sherpa-macos/_deps/onnxruntime-src/include'
@@ -49,7 +53,7 @@ for variant in variants:
         slice_=vendor/'ios-shared/onnxruntime.xcframework'/variant
         env['SHERPA_ONNXRUNTIME_LIB_DIR']=str(slice_)
         env['SHERPA_ONNXRUNTIME_INCLUDE_DIR']=str(slice_/'onnxruntime.framework/Headers')
-        args += ['-DCMAKE_TOOLCHAIN_FILE='+str(source/'toolchains/ios.toolchain.cmake'),'-DPLATFORM='+('OS64' if variant=='ios-arm64' else 'SIMULATORARM64'),'-DENABLE_BITCODE=0','-DENABLE_ARC=1','-DENABLE_VISIBILITY=1','-DDEPLOYMENT_TARGET=15.0']
+        args += ['-DCMAKE_TOOLCHAIN_FILE='+str(source/'toolchains/ios.toolchain.cmake'),'-DPLATFORM='+('OS64' if variant=='ios-arm64' else 'SIMULATORARM64'),'-DENABLE_BITCODE=0','-DENABLE_ARC=1','-DENABLE_VISIBILITY=1','-DDEPLOYMENT_TARGET='+IOS_DEPLOYMENT_TARGET]
         dest=vendor/'ios-shared/sherpa-onnx.xcframework'/variant/'SherpaOnnxC.framework/SherpaOnnxC'
     else:
         args+=['-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0']
@@ -69,4 +73,7 @@ for variant in variants:
             for row in value['AvailableLibraries']:
                 if row['LibraryIdentifier']==variant:row['SupportedArchitectures']=['arm64']
             info.write_bytes(plistlib.dumps(value))
-    shutil.copy2(lib,dest);marker.touch()
+    shutil.copy2(lib,dest)
+    if platform == "ios":
+        verify_sherpa_framework(vendor, variant, repair=True)
+    marker.touch()
