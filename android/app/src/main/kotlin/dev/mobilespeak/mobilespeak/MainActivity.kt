@@ -2,7 +2,6 @@ package dev.mobilespeak.mobilespeak
 
 import android.Manifest
 import androidx.compose.ui.draw.rotate
-import androidx.compose.animation.AnimatedVisibility
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -21,6 +20,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.core.Spring
@@ -104,6 +104,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionOnScreen
@@ -1919,6 +1920,10 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         // Extend the composer surface behind the gesture handle, keeping its content above it.
         Column(Modifier.fillMaxWidth().background(palette.bottom).navigationBarsPadding()) {
             val compact = !showsSenderName && !palette.material && !blockedPeer
+            val actionsProgress by animateFloatAsState(
+                if (expanded && !showsSenderName && !blockedPeer) 1f else 0f,
+                tween(250, easing = CubicBezierEasing(.42f, 0f, .58f, 1f)), label = "chat actions"
+            )
             val composer = Modifier.fillMaxWidth().padding(start = if (compact) 0.dp else 10.dp,
                 end = if (compact) 8.dp else 10.dp).padding(vertical = if (compact) 5.dp else 10.dp)
             if (blockedPeer) {
@@ -1928,11 +1933,10 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                 val material = palette.material
                 val sendSize = if (material || compact) 48.dp else 38.dp
                 if (!showsSenderName) {
-                    val angle by animateFloatAsState(if (expanded) 45f else 0f, tween(250), label = "chat actions")
                     Box(Modifier.size(48.dp).clickable(interactionSource = null, indication = ToolbarPressFeedback,
                         role = Role.Button) { focus.clearFocus(); expanded = !expanded }, contentAlignment = Alignment.Center) {
                         Icon(UiIcons.Plus, stringResource(if (expanded) R.string.action_close else R.string.chat_actions),
-                            Modifier.size(24.dp).rotate(angle), tint = palette.text)
+                            Modifier.size(24.dp).rotate(45f * actionsProgress), tint = palette.text)
                     }
                 }
                 BasicTextField(input, { value ->
@@ -1966,13 +1970,15 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                     }
                 }
             }
-            AnimatedVisibility(expanded && !showsSenderName && !blockedPeer,
-                enter = androidx.compose.animation.expandVertically(tween(250)),
-                exit = androidx.compose.animation.shrinkVertically(tween(250))) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
+            if (actionsProgress > 0f && !showsSenderName && !blockedPeer) {
+                // Lay out the full row against the composer, clipping only at the bottom.
+                Row(Modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
+                    val row = measurable.measure(constraints)
+                    layout(row.width, (row.height * actionsProgress).roundToInt()) { row.placeRelative(0, 0) }
+                }.padding(vertical = 20.dp)) {
                     val enabled = livePeer?.volumeToken != null && available
                     Column(Modifier.fillMaxWidth(.25f).alpha(if (enabled) 1f else .45f)
-                        .clickable(enabled = enabled, interactionSource = null, indication = ToolbarPressFeedback,
+                        .clickable(enabled = expanded && enabled, interactionSource = null, indication = ToolbarPressFeedback,
                             role = Role.Button) {
                             val connection = ui.snapshot.serverConnectionTarget
                             if (connection != null && livePeer != null) poke = MemberTarget(connection, livePeer)
