@@ -1760,7 +1760,8 @@ struct HomeView: View {
 
     @ViewBuilder private var homeFooter: some View {
         if #available(iOS 26, *), palette.glass {
-            GlassTabs(selection: $tab, channels: client.channelUnreadTotal, members: client.privateUnreadTotal)
+            GlassTabs(selection: $tab, locale: language.locale,
+                      channels: client.channelUnreadTotal, members: client.privateUnreadTotal)
                 .frame(height: 64).padding(.top, 18)
         } else {
             // On short screens the PTT permission prompt can wrap and squeeze the drawer below 44 pt.

@@ -199,6 +199,8 @@ extension View {
 @available(iOS 26, *)
 struct GlassTabs: UIViewRepresentable {
     @Binding var selection: Int
+    // L10n reads UserDefaults, so expose locale changes to SwiftUI even when selection and badges stay unchanged.
+    let locale: Locale
     let channels: Int
     let members: Int
     @Environment(\.appPalette) private var palette
