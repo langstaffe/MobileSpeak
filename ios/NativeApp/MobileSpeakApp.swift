@@ -3550,13 +3550,17 @@ private struct ChatActionsButtonStyle: ButtonStyle {
     }
 }
 
-// Sample the rotation and the visible panel height together, including when a
-// second tap reverses the animation. The button itself only moves with the row.
+// Only the drawer needs per-frame layout. Keep the composer outside its animation.
 private struct ChatActionsMotion<Content: View>: View, Animatable {
     var animatableData: CGFloat
     let content: (CGFloat) -> Content
 
     var body: some View { content(animatableData) }
+}
+
+private struct ChatControlsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 private struct ChatActionsHeightKey: PreferenceKey {
@@ -3662,17 +3666,13 @@ struct ChatView: View {
         if let uid = member?.uid { return client.state.clients.contains { $0.uid == uid } }
         return false
     }
-    private var chatControls: some View {
-        ChatActionsMotion(animatableData: expanded ? 1 : 0) { progress in
-            chatControls(progress: progress)
-        }
-        .animation(reduceMotion ? nil : .timingCurve(0.42, 0, 0.58, 1, duration: 0.25), value: expanded)
+    private var actionsAnimation: Animation? {
+        reduceMotion ? nil : .timingCurve(0.42, 0, 0.58, 1, duration: 0.25)
     }
 
-    private func chatControls(progress: CGFloat) -> some View {
+    private var chatControls: some View {
         let editorToken = draftToken
         let showsActions = member != nil && !client.isBlocked(member?.uid)
-        let frosted = palette.glass && !reduceTransparency
         let sendEnabled = available && editorToken != nil &&
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 0) {
@@ -3692,8 +3692,10 @@ struct ChatView: View {
                             } label: {
                                 // The shared 24 pt asset has 4 pt of padding on each side.
                                 AppIcon(name: "plus", size: palette.glass ? 16 : 24)
+                                    .rotationEffect(.degrees(expanded ? 45 : 0))
+                                    .animation(actionsAnimation, value: expanded)
                                     .frame(width: 44, height: 44)
-                                    .rotationEffect(.degrees(45 * progress), anchor: .center)
+                                    .compositingGroup()
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(ChatActionsButtonStyle())
@@ -3735,39 +3737,48 @@ struct ChatView: View {
             .padding(.vertical, palette.glass ? 6 : 0)
             .background(palette.glass ? .clear : palette.bottom)
             if showsActions {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4)) {
-                    Button {
-                        guard let peer = currentMember, let connection = client.state.serverConnectionTarget else { return }
-                        client.promptPoke(MemberTarget(connection: connection, member: peer)) { expanded = false }
-                    } label: {
-                        VStack(spacing: 7) {
-                            Group {
-                                if client.pokeCompletion != nil { ProgressView() }
-                                else { AppIcon(name: "poke", size: 28) }
-                            }.frame(width: 56, height: 56)
-                                .background(palette.glass ? .clear : palette.card, in: RoundedRectangle(cornerRadius: 16))
-                                .appGlass(palette, radius: 16, interactive: true)
-                            Text(L10n.string("poke")).font(.caption.weight(.medium))
-                        }.foregroundStyle(palette.text)
-                    }.disabled(currentMember?.volumeToken == nil || client.pokeCompletion != nil)
+                ChatActionsMotion(animatableData: expanded ? 1 : 0) { progress in
+                    actionsPanel(progress: progress)
                 }
-                .padding(.vertical, 20)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: ChatActionsHeightKey.self, value: proxy.size.height)
-                })
-                .onPreferenceChange(ChatActionsHeightKey.self) { actionsHeight = $0 }
-                // Keep the first row attached to the composer and clip only at the bottom.
-                .frame(height: actionsHeight * progress, alignment: .top)
-                .clipped()
-                .contentShape(Rectangle())
-                .background(progress > 0 && !frosted ? palette.bottom : .clear)
-                .allowsHitTesting(expanded)
-                .accessibilityHidden(!expanded)
+                .animation(actionsAnimation, value: expanded)
+                .zIndex(-1) // The blur extends behind the composer.
             }
         }
+    }
+
+    private func actionsPanel(progress: CGFloat) -> some View {
+        let frosted = palette.glass && !reduceTransparency
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4)) {
+            Button {
+                guard let peer = currentMember, let connection = client.state.serverConnectionTarget else { return }
+                client.promptPoke(MemberTarget(connection: connection, member: peer)) { expanded = false }
+            } label: {
+                VStack(spacing: 7) {
+                    Group {
+                        if client.pokeCompletion != nil { ProgressView() }
+                        else { AppIcon(name: "poke", size: 28) }
+                    }.frame(width: 56, height: 56)
+                        .background(palette.glass ? .clear : palette.card, in: RoundedRectangle(cornerRadius: 16))
+                        .appGlass(palette, radius: 16, interactive: true)
+                    Text(L10n.string("poke")).font(.caption.weight(.medium))
+                }.foregroundStyle(palette.text)
+            }.disabled(currentMember?.volumeToken == nil || client.pokeCompletion != nil)
+        }
+        .padding(.vertical, 20)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { proxy in
+            Color.clear.preference(key: ChatActionsHeightKey.self, value: proxy.size.height)
+        })
+        .onPreferenceChange(ChatActionsHeightKey.self) { actionsHeight = $0 }
+        // Keep the first row attached to the composer and clip only at the bottom.
+        .frame(height: actionsHeight * progress, alignment: .top)
+        .clipped()
+        .contentShape(Rectangle())
+        .background(progress > 0 && !frosted ? palette.bottom : .clear)
+        .allowsHitTesting(expanded)
+        .accessibilityHidden(!expanded)
         .background(alignment: .bottom) {
-            if showsActions && frosted && progress > 0 {
+            if frosted && progress > 0 {
                 // Start behind the last line of the composer, below the controls in z-order.
                 actionsBackdrop
                     .frame(height: actionsHeight * progress + 50)
@@ -3798,7 +3809,8 @@ struct ChatView: View {
     }
 
     @State private var historyScroll = ChatHistoryScroll()
-    @State private var glassControlsHeight: CGFloat = 0
+    @State private var controlsHeight: CGFloat = 0
+    @State private var bounceHeight: CGFloat?
 
     private func peerTitle(_ member: Member) -> some View {
         let peer = currentMember ?? member
@@ -3842,10 +3854,14 @@ struct ChatView: View {
     }
 
     private var chatContent: some View {
-        VStack(spacing: 0) {
-            history
-            if !palette.glass { chatControls }
-        }
+        history
+            .overlay(alignment: .bottom) {
+                chatControls
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(key: ChatControlsHeightKey.self, value: proxy.size.height)
+                    })
+                    .onPreferenceChange(ChatControlsHeightKey.self) { controlsHeight = $0 }
+            }
     }
 
     var body: some View {
@@ -3883,6 +3899,7 @@ struct ChatView: View {
         }
         .onDisappear {
             if client.openPrivateUID == member?.uid { client.openPrivateUID = nil }
+            bounceHeight = nil
             historyScroll.observation = nil
             let wasVisible = draftToken != nil
             if let token = self.draftToken { client.chatDrafts.close(token) }
@@ -3911,7 +3928,8 @@ struct ChatView: View {
         return ScrollViewReader { proxy in
             GeometryReader { viewport in
                 let topInset = palette.glass && member != nil ? Self.headerHeight : 0
-                let height = max(0, viewport.size.height - topInset - (palette.glass ? glassControlsHeight : 0))
+                let visibleHeight = max(0, viewport.size.height - topInset - controlsHeight)
+                let height = bounceHeight ?? visibleHeight
                 let history = ScrollView {
                     LazyVStack(spacing: 12) {
                         ForEach(rows) { message in
@@ -3925,7 +3943,7 @@ struct ChatView: View {
                             .onTapGesture { expanded = false; historyScroll.scroll?.window?.endEditing(false) }
                             .accessibilityHidden(true)
                     }
-                    .background(ChatHistoryProbe(history: historyScroll, onDownwardDrag: {
+                    .background(ChatHistoryProbe(history: historyScroll, bounceHeight: $bounceHeight, onDownwardDrag: {
                         if expanded { expanded = false }
                     }) { atEnd in
                         guard member != nil, draftToken != nil, let openedTarget else { return }
@@ -3949,30 +3967,26 @@ struct ChatView: View {
                 .onAppear { if let id = latest?.id { proxy.scrollTo(id, anchor: .bottom) } }
                 .onChange(of: height) { [previous = height] current in
                     // Test the old viewport, before a taller editor or keyboard obscures the tail.
-                    guard current < previous, !historyScroll.busy,
+                    guard current < previous, bounceHeight == nil, !historyScroll.busy,
                           historyScroll.isAtBottom(visibleHeight: previous),
                           let id = latest?.id else { return }
                     proxy.scrollTo(id, anchor: .bottom)
                 }
 
-                if #available(iOS 26, *), palette.glass {
-                    // Keep the scrolling material behind the controls. The overlay follows
-                    // the keyboard safe area even during an interactive dismissal.
+                // Keep the scroll view at full height during interactive dismissal.
+                // Changing even the bottom inset during top overscroll can interrupt
+                // UIKit's spring. Apply the latest viewport once it returns to range.
+                GeometryReader { full in
+                    let bottomInset = max(0, full.size.height - topInset - height)
                     history
                         .safeAreaInset(edge: .top, spacing: 0) {
                             Color.clear.frame(height: topInset).allowsHitTesting(false)
                         }
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            Color.clear.frame(height: glassControlsHeight).allowsHitTesting(false)
+                            Color.clear.frame(height: bottomInset).allowsHitTesting(false)
                         }
-                        .overlay(alignment: .bottom) {
-                            chatControls.onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                glassControlsHeight = $0
-                            }
-                        }
-                } else {
-                    history
                 }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
         }
     }
@@ -4077,16 +4091,19 @@ private final class ChatHistoryScroll {
 // Resolve only the enclosing history, never the text view or a navigation scroll view.
 private struct ChatHistoryProbe: UIViewRepresentable {
     let history: ChatHistoryScroll
+    @Binding var bounceHeight: CGFloat?
     let onDownwardDrag: () -> Void
     let visibility: (Bool) -> Void
     func makeUIView(context: Context) -> Probe { Probe() }
     func updateUIView(_ view: Probe, context: Context) {
+        view.bounceHeight = $bounceHeight
         view.onDownwardDrag = onDownwardDrag
         view.visibility = visibility
         view.history = history
     }
 
     final class Probe: UIView {
+        var bounceHeight: Binding<CGFloat?>?
         var onDownwardDrag: (() -> Void)?
         private weak var pan: UIPanGestureRecognizer? {
             didSet {
@@ -4119,7 +4136,15 @@ private struct ChatHistoryProbe: UIViewRepresentable {
                         DispatchQueue.main.async {
                             guard let self, let history = self.history, let view = history.scroll else { return }
                             let insets = view.adjustedContentInset
-                            let end = history.isAtBottom(visibleHeight: view.bounds.height - insets.top - insets.bottom)
+                            let height = max(0, view.bounds.height - insets.top - insets.bottom)
+                            if let bounce = self.bounceHeight {
+                                if view.contentOffset.y < -insets.top && history.busy {
+                                    if bounce.wrappedValue == nil { bounce.wrappedValue = height }
+                                } else if bounce.wrappedValue != nil {
+                                    bounce.wrappedValue = nil
+                                }
+                            }
+                            let end = history.isAtBottom(visibleHeight: height)
                             if end != history.atEnd {
                                 history.atEnd = end
                                 self.visibility?(end)
