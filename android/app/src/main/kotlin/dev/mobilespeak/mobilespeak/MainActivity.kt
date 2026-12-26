@@ -1879,37 +1879,51 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().then(if (active) keyboard.historyModifier() else Modifier)) {
             val bubbleWidth = (maxWidth - 28.dp - 38.dp - 46.dp).coerceAtLeast(40.dp)
-            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(messages, key = { it.id }) { message ->
-                    if (message.poke) {
-                        PokeHistory(message)
-                        return@items
+            val dates = rememberChatDates()
+            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(14.dp)) {
+                itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                    val previous = messages.getOrNull(index - 1)
+                    val newDay = previous == null || dates.day(previous.timestamp) != dates.day(message.timestamp)
+                    val continuation = dates.follows(message, previous)
+                    val last = !dates.follows(messages.getOrNull(index + 1), message)
+                    val gap = when {
+                        index == 0 -> 2.dp
+                        newDay -> 16.dp
+                        continuation -> 4.dp
+                        else -> 12.dp
                     }
-                    val sender = ui.snapshot.onlineMember(message.senderUid)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.own) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
-                        if (!message.own) {
-                            Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender, accessible = !showsSenderName)
-                            Spacer(Modifier.width(8.dp))
+                    Column(Modifier.fillMaxWidth().padding(top = gap)) messageItem@{
+                        if (newDay) {
+                            Text(dates.heading(context, message.timestamp), Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp),
+                                style = AppTypography.footnote.copy(fontWeight = FontWeight.Medium), color = palette.muted)
                         }
-                        Column(Modifier.widthIn(max = bubbleWidth).then(keyboard.message), horizontalAlignment = if (message.own) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (showsSenderName && !message.own) {
-                                val description = sender?.accessibilityLabel(context) ?: message.senderName
-                                Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted)
-                            }
-                            SelectionContainer {
-                                Text(message.text, Modifier.clip(palette.cardShape).background(if (message.own) palette.fill else palette.card)
-                                    .padding(horizontal = 12.dp, vertical = 9.dp), color = if (message.own) palette.onFill else palette.text, fontSize = 17.sp, lineHeight = 20.sp)
-                            }
-                            if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = palette.muted)
-                            if (message.own && message.status == "failed") Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val error = message.error
-                                Icon(UiIcons.Error, stringResource(R.string.chat_send_failed), Modifier.size(12.dp), tint = palette.disconnect)
-                                Text(error?.let { context.localizedCoreError(it, "") } ?: stringResource(R.string.chat_send_failed), fontSize = 11.sp, lineHeight = 13.sp, color = palette.disconnect)
-                            }
+                        if (message.poke) {
+                            PokeHistory(message)
+                            return@messageItem
                         }
-                        if (message.own) {
-                            Spacer(Modifier.width(8.dp))
-                            Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender)
+                        val sender = ui.snapshot.onlineMember(message.senderUid)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.own) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
+                            if (!message.own) {
+                                if (!last) Spacer(Modifier.size(30.dp)) else Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender, accessible = !showsSenderName)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Column(Modifier.widthIn(max = bubbleWidth).then(keyboard.message), horizontalAlignment = if (message.own) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (showsSenderName && !message.own && !continuation) {
+                                    val description = sender?.accessibilityLabel(context) ?: message.senderName
+                                    Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted)
+                                }
+                                TimedMessage(message, dates)
+                                if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = palette.muted)
+                                if (message.own && message.status == "failed") Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val error = message.error
+                                    Icon(UiIcons.Error, stringResource(R.string.chat_send_failed), Modifier.size(12.dp), tint = palette.disconnect)
+                                    Text(error?.let { context.localizedCoreError(it, "") } ?: stringResource(R.string.chat_send_failed), fontSize = 11.sp, lineHeight = 13.sp, color = palette.disconnect)
+                                }
+                            }
+                            if (message.own) {
+                                Spacer(Modifier.width(8.dp))
+                                if (!last) Spacer(Modifier.size(30.dp)) else Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender)
+                            }
                         }
                     }
                 }

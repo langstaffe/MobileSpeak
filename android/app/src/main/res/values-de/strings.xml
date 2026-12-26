@@ -88,6 +88,8 @@
     <string name="voice_drawer_collapse">Verbindungsbereich einklappen</string>
     <string name="voice_drawer_expanded">Ausgeklappt</string>
     <string name="voice_drawer_collapsed">Eingeklappt</string>
+    <string name="chat_today">Heute</string>
+    <string name="chat_yesterday">Gestern</string>
     <string name="chat_send_failed">Senden fehlgeschlagen</string>
     <string name="server_events_title">Serverereignisse</string>
     <string name="server_events_open">Serverereignisse für %1$s öffnen</string>

@@ -108,6 +108,10 @@ struct AppPalette: Equatable {
     var accent: Color { original ? fill : tone(preset.tones.dark, preset.tones.light) }
     var fill: Color { Color(hex: preset.tones.fill) }
     var onFill: Color { original ? text : .white }
+    func messageTime(own: Bool) -> Color {
+        if own { return .white }
+        return original ? Color(hex: 0xAEB5BF) : muted
+    }
     var selected: Color { original ? Color(hex: 0x3A3D42) : accent.opacity(dark ? 0.17 : 0.11) }
     var onSelected: Color { original ? text : accent }
     var link: Color { accent }

@@ -87,6 +87,8 @@
     <string name="voice_drawer_collapse">收起连接状态抽屉</string>
     <string name="voice_drawer_expanded">已展开</string>
     <string name="voice_drawer_collapsed">已收起</string>
+    <string name="chat_today">今天</string>
+    <string name="chat_yesterday">昨天</string>
     <string name="chat_send_failed">发送失败</string>
     <string name="server_events_title">服务器事件</string>
     <string name="server_events_open">打开%1$s的服务器事件</string>

@@ -88,6 +88,8 @@
     <string name="voice_drawer_collapse">Collapse connection drawer</string>
     <string name="voice_drawer_expanded">Expanded</string>
     <string name="voice_drawer_collapsed">Collapsed</string>
+    <string name="chat_today">Today</string>
+    <string name="chat_yesterday">Yesterday</string>
     <string name="chat_send_failed">Failed to send</string>
     <string name="server_events_title">Server events</string>
     <string name="server_events_open">Open server events for %1$s</string>

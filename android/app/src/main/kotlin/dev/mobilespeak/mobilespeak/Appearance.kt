@@ -116,6 +116,11 @@ internal class AppPalette(val dark: Boolean, val preset: Accent, private val sch
     val selectionMark = if (original) preset.dark else accent
     val fill = scheme?.primary ?: preset.fill
     val onFill = scheme?.onPrimary ?: if (original) text else Color.White
+    fun messageTime(own: Boolean) = when {
+        own -> if (original) Color.White else onFill
+        original -> Color(0xFFAEB5BF)
+        else -> muted
+    }
     val selected = scheme?.primaryContainer ?: if (original) Color(0xFF3A3D42) else
         accent.copy(alpha = if (dark) .17f else .11f).compositeOver(background)
     val onSelected = scheme?.onPrimaryContainer ?: if (original) text else accent

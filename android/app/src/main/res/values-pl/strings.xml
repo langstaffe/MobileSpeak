@@ -90,6 +90,8 @@
     <string name="voice_drawer_collapse">Zwiń panel połączenia</string>
     <string name="voice_drawer_expanded">Rozwinięty</string>
     <string name="voice_drawer_collapsed">Zwinięty</string>
+    <string name="chat_today">Dzisiaj</string>
+    <string name="chat_yesterday">Wczoraj</string>
     <string name="chat_send_failed">Nie udało się wysłać</string>
     <string name="server_events_title">Zdarzenia serwera</string>
     <string name="server_events_open">Otwórz zdarzenia serwera %1$s</string>

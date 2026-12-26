@@ -3641,7 +3641,120 @@ private struct ChatPopGestures: UIViewControllerRepresentable {
     }
 }
 
+private extension ChatMessage {
+    var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
+
+    func follows(_ previous: ChatMessage?, calendar: Calendar) -> Bool {
+        guard let previous, kind != "poke", previous.kind != "poke",
+              previous.own == own, previous.senderName == senderName,
+              previous.senderUid == senderUid, own || !senderUid.isEmpty,
+              previous.status != .failed, status != .failed,
+              timestamp >= previous.timestamp, timestamp - previous.timestamp < 300_000 else { return false }
+        return calendar.isDate(date, inSameDayAs: previous.date)
+    }
+}
+
+private struct ChatDates {
+    let now: Date
+    let locale: Locale
+    let calendar = Calendar.current
+
+    func heading(_ date: Date) -> String {
+        let today = calendar.startOfDay(for: now)
+        switch calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day {
+        case 0: return L10n.string("chat_today")
+        case 1: return L10n.string("chat_yesterday")
+        default:
+            let format = Date.FormatStyle().month(.wide).day().locale(locale)
+            return date.formatted(calendar.isDate(date, equalTo: now, toGranularity: .year) ? format : format.year())
+        }
+    }
+}
+
+// Measure the selectable text itself. The clock stays outside its selection range.
+private struct TimedMessage: UIViewRepresentable {
+    let message: ChatMessage
+    let width: CGFloat
+    @Environment(\.appPalette) private var palette
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17.0
+    @ScaledMetric(relativeTo: .caption) private var timeSize = 12.0
+
+    func makeUIView(context: Context) -> Bubble { Bubble() }
+
+    func updateUIView(_ view: Bubble, context: Context) {
+        let date = message.date
+        view.body.textColor = UIColor(message.own ? palette.onFill : palette.text)
+        view.clock.textColor = UIColor(palette.messageTime(own: message.own))
+        view.clock.accessibilityLabel = date.formatted(Date.FormatStyle(date: .long, time: .shortened).locale(context.environment.locale))
+        view.configure(text: message.text, time: date.formatted(.dateTime.hour(.twoDigits(amPM: .abbreviated)).minute(.twoDigits)),
+                       width: width, bodySize: bodySize, timeSize: timeSize)
+    }
+
+    final class Bubble: UIView {
+        // Use the same line fragment API on iOS 15 and newer without switching text engines mid-layout.
+        let body: UITextView = {
+            if #available(iOS 16, *) { return UITextView(usingTextLayoutManager: false) }
+            return UITextView()
+        }()
+        let clock = UILabel()
+        private var measured = CGSize.zero
+        private var limit: CGFloat = 0
+        override var intrinsicContentSize: CGSize { measured }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            body.isEditable = false
+            body.isScrollEnabled = false
+            body.backgroundColor = .clear
+            body.textContainerInset = .zero
+            body.textContainer.lineFragmentPadding = 0
+            clock.numberOfLines = 0
+            addSubview(body)
+            addSubview(clock)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        func configure(text: String, time: String, width: CGFloat, bodySize: CGFloat, timeSize: CGFloat) {
+            guard limit != width || body.text != text || clock.text != time ||
+                    body.font?.pointSize != bodySize || clock.font.pointSize != timeSize else { return }
+            limit = width
+            if body.text != text { body.text = text }
+            let font = UIFont.systemFont(ofSize: bodySize)
+            body.font = font
+            clock.font = .systemFont(ofSize: timeSize)
+            clock.text = time
+            let available = max(1, width - 24)
+            let bounds = CGSize(width: available, height: .greatestFiniteMagnitude)
+            let stamp = clock.sizeThatFits(bounds)
+            body.frame = CGRect(origin: .zero, size: CGSize(width: available, height: body.sizeThatFits(bounds).height))
+            let layout = body.layoutManager
+            layout.ensureLayout(for: body.textContainer)
+            let used = layout.usedRect(for: body.textContainer)
+            var range = NSRange()
+            let last = layout.numberOfGlyphs > 0
+                ? layout.lineFragmentUsedRect(forGlyphAt: layout.numberOfGlyphs - 1, effectiveRange: &range) : .zero
+            let end = text.last?.isNewline == true ? 0 : ceil(last.maxX)
+            let needed = end + 8 + stamp.width - 2
+            let inline = needed <= available && stamp.height <= ceil(font.lineHeight)
+            let contentWidth = max(ceil(used.maxX), inline ? needed : stamp.width)
+            let height = body.bounds.height + 18 + (inline ? 0 : stamp.height)
+            measured = CGSize(width: min(width, contentWidth + 24), height: height)
+            // Limit the selection hit area to the text, excluding the trailing clock.
+            body.frame.origin = CGPoint(x: 12, y: 9)
+            if range.location == 0 {
+                body.frame.size.width = min(available, max(1, ceil(used.maxX)))
+            }
+            clock.frame = CGRect(x: measured.width - stamp.width - 10, y: height - stamp.height - 7,
+                                 width: stamp.width, height: stamp.height)
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
+
 struct ChatView: View {
+    @State private var now = Date()
+    @Environment(\.locale) private var locale
     @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     let title: String
@@ -3924,18 +4037,37 @@ struct ChatView: View {
 
     private var history: some View {
         let rows = messages
+        let dates = ChatDates(now: now, locale: locale)
         let latest = rows.last
         return ScrollViewReader { proxy in
             GeometryReader { viewport in
                 let topInset = palette.glass && member != nil ? Self.headerHeight : 0
                 let visibleHeight = max(0, viewport.size.height - topInset - controlsHeight)
                 let height = bounceHeight ?? visibleHeight
+                // Page margins, avatar and gap, then the opposite gutter.
+                let bubbleWidth = max(40, viewport.size.width - 28 - 38 - 46)
                 let history = ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(rows) { message in
-                            messageRow(message).id(message.id)
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, message in
+                            let previous = index > 0 ? rows[index - 1] : nil
+                            let next = index + 1 < rows.count ? rows[index + 1] : nil
+                            let continuation = message.follows(previous, calendar: dates.calendar)
+                            let last = next?.follows(message, calendar: dates.calendar) != true
+                            let newDay = previous.map { !dates.calendar.isDate($0.date, inSameDayAs: message.date) } ?? true
+                            VStack(spacing: 0) {
+                                if newDay {
+                                    Text(dates.heading(message.date))
+                                        .font(.footnote.weight(.medium)).foregroundStyle(palette.muted)
+                                        .padding(.bottom, 12)
+                                }
+                                messageRow(message, first: !continuation, last: last, width: bubbleWidth)
+                            }
+                            .padding(.top, index == 0 ? 2 : newDay ? 16 : continuation ? 4 : 12)
+                            .id(message.id)
                         }
                     }
+                    .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in now = Date() }
+                    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in now = Date() }
                     .padding(14)
                     .frame(minHeight: height, alignment: .top)
                     .background {
@@ -4016,7 +4148,7 @@ struct ChatView: View {
             }
         }
     }
-    @ViewBuilder private func messageRow(_ message: ChatMessage) -> some View {
+    @ViewBuilder private func messageRow(_ message: ChatMessage, first: Bool, last: Bool, width: CGFloat) -> some View {
         if message.kind == "poke" {
             VStack(spacing: 4) {
                 HStack(spacing: 5) {
@@ -4029,22 +4161,21 @@ struct ChatView: View {
         } else {
             let sender = client.state.onlineMember(uid: message.senderUid)
             HStack(alignment: .bottom, spacing: 8) {
-                if message.own { Spacer(minLength: 46) }
+                if message.own { Spacer(minLength: 38) }
                 else {
                     Avatar(name: message.senderName, path: sender?.avatarPath ?? message.avatarPath, speaking: sender?.speaking ?? false, size: 30, member: sender)
-                        .accessibilityHidden(showsSenderName)
+                        .opacity(last ? 1 : 0)
+                        .accessibilityHidden(showsSenderName || !last)
                 }
                 VStack(alignment: message.own ? .trailing : .leading, spacing: 4) {
-                    if showsSenderName && !message.own {
+                    if showsSenderName && !message.own && first {
                         Text(message.senderName).font(.caption).foregroundStyle(palette.muted).accessibilityLabel(sender?.accessibilityLabel ?? message.senderName)
                     }
-                    Text(message.text)
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                        .foregroundStyle(message.own ? palette.onFill : palette.text)
+                    TimedMessage(message: message, width: width)
+                        .fixedSize()
                         .background(message.own ? palette.fill : palette.card)
                         .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
-                        .textSelection(.enabled)
-                    if message.own {
+                    if message.own && (message.status == .pending || message.status == .failed) {
                         HStack(spacing: 4) {
                             if message.status == .pending { ProgressView().scaleEffect(0.65) }
                             if message.status == .failed {
@@ -4055,8 +4186,11 @@ struct ChatView: View {
                         }.font(.caption2)
                     }
                 }
-                if message.own { Avatar(name: message.senderName, path: sender?.avatarPath ?? message.avatarPath, speaking: sender?.speaking ?? false, size: 30, member: sender) }
-                else { Spacer(minLength: 46) }
+                if message.own {
+                    Avatar(name: message.senderName, path: sender?.avatarPath ?? message.avatarPath, speaking: sender?.speaking ?? false, size: 30, member: sender)
+                        .opacity(last ? 1 : 0).accessibilityHidden(!last)
+                }
+                else { Spacer(minLength: 38) }
             }
         }
     }

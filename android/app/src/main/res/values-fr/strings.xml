@@ -89,6 +89,8 @@
     <string name="voice_drawer_collapse">Réduire le panneau de connexion</string>
     <string name="voice_drawer_expanded">Développé</string>
     <string name="voice_drawer_collapsed">Réduit</string>
+    <string name="chat_today">Aujourd’hui</string>
+    <string name="chat_yesterday">Hier</string>
     <string name="chat_send_failed">Échec de l’envoi</string>
     <string name="server_events_title">Événements du serveur</string>
     <string name="server_events_open">Ouvrir les événements du serveur %1$s</string>

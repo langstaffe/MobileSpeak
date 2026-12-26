@@ -90,6 +90,8 @@
     <string name="voice_drawer_collapse">Свернуть панель подключения</string>
     <string name="voice_drawer_expanded">Развёрнуто</string>
     <string name="voice_drawer_collapsed">Свёрнуто</string>
+    <string name="chat_today">Сегодня</string>
+    <string name="chat_yesterday">Вчера</string>
     <string name="chat_send_failed">Не удалось отправить</string>
     <string name="server_events_title">События сервера</string>
     <string name="server_events_open">Открыть события сервера %1$s</string>

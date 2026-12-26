@@ -89,6 +89,8 @@
     <string name="voice_drawer_collapse">Recolher painel de conexão</string>
     <string name="voice_drawer_expanded">Expandido</string>
     <string name="voice_drawer_collapsed">Recolhido</string>
+    <string name="chat_today">Hoje</string>
+    <string name="chat_yesterday">Ontem</string>
     <string name="chat_send_failed">Falha ao enviar</string>
     <string name="server_events_title">Eventos do servidor</string>
     <string name="server_events_open">Abrir eventos do servidor %1$s</string>

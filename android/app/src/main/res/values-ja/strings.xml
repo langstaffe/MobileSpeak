@@ -87,6 +87,8 @@
     <string name="voice_drawer_collapse">接続パネルを閉じる</string>
     <string name="voice_drawer_expanded">開いています</string>
     <string name="voice_drawer_collapsed">閉じています</string>
+    <string name="chat_today">今日</string>
+    <string name="chat_yesterday">昨日</string>
     <string name="chat_send_failed">送信失敗</string>
     <string name="server_events_title">サーバーイベント</string>
     <string name="server_events_open">%1$sのサーバーイベントを開く</string>

@@ -87,6 +87,8 @@
     <string name="voice_drawer_collapse">연결 패널 접기</string>
     <string name="voice_drawer_expanded">펼쳐짐</string>
     <string name="voice_drawer_collapsed">접힘</string>
+    <string name="chat_today">오늘</string>
+    <string name="chat_yesterday">어제</string>
     <string name="chat_send_failed">전송 실패</string>
     <string name="server_events_title">서버 이벤트</string>
     <string name="server_events_open">%1$s의 서버 이벤트 열기</string>
