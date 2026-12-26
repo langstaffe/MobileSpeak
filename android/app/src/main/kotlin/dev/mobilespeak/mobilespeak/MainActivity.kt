@@ -89,6 +89,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
@@ -1645,6 +1646,16 @@ private fun VoiceBar(ui: SessionUiState, requestPermissions: () -> Unit) {
     val channel = ownClient?.channel
     val muted = ui.microphoneMuted || ui.deafened
     val material = palette.material
+    // Compensate for padding in the 24-unit classic and 960-unit Material viewports.
+    // Only scale the artwork, leaving button bounds and the Material circle unchanged.
+    val micScale = when {
+        material -> if (muted) 1.12f else 1.24f
+        else -> if (muted) 1.23f else 1.33f
+    }
+    val speakerScale = when {
+        material -> if (ui.deafened) 1.10f else 1.33f
+        else -> if (ui.deafened) 1.18f else 1.25f
+    }
     val quality = if (connected) ui.snapshot.networkQuality?.iconGrade.networkColor(palette) else palette.muted
     val status = when {
         connected -> stringResource(R.string.status_connected_to_channel, ui.snapshot.channels.firstOrNull { it.id == channel }?.name.orEmpty())
@@ -1654,8 +1665,8 @@ private fun VoiceBar(ui: SessionUiState, requestPermissions: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(end = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.weight(1f).height(48.dp).padding(start = if (material) 16.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (material) 12.dp else 8.dp)) {
-            val wave = if (material) Modifier.size(36.dp).background(quality.copy(alpha = .12f), CircleShape).padding(8.dp)
-                else Modifier.size(18.dp)
+            val wave = if (material) Modifier.size(36.dp).background(quality.copy(alpha = .12f), CircleShape).padding(9.dp).scale(1.20f)
+                else Modifier.size(18.dp).scale(1.21f)
             Icon(UiIcons.Wave, null, wave, tint = quality)
             Text(status, Modifier.weight(1f), color = palette.text,
                 style = AppTypography.connection, maxLines = 1,
@@ -1668,7 +1679,7 @@ private fun VoiceBar(ui: SessionUiState, requestPermissions: () -> Unit) {
                 if (ui.microphoneMuted && !ClientSession.microphonePermission) requestPermissions()
                 else ClientSession.setAudio(inputMuted = !ui.microphoneMuted)
             }, enabled = !ui.deafened, interactionSource = source, modifier = Modifier.size(if (palette.material) 48.dp else 44.dp, 48.dp).then(feedback)) {
-                Icon(if (muted) UiIcons.MicOff else UiIcons.Mic, stringResource(if (muted) R.string.voice_enable_microphone else R.string.voice_mute), Modifier.size(20.dp).alpha(if (ui.deafened) 0.5f else 1f), tint = if (muted) palette.muted else if (connected && ownClient?.speaking == true) palette.green else palette.text)
+                Icon(if (muted) UiIcons.MicOff else UiIcons.Mic, stringResource(if (muted) R.string.voice_enable_microphone else R.string.voice_mute), Modifier.size(22.dp).scale(micScale).alpha(if (ui.deafened) 0.5f else 1f), tint = if (muted) palette.muted else if (connected && ownClient?.speaking == true) palette.green else palette.text)
             }
         }
         PressFeedback(AudioPressFeedback(palette.text)) { source, feedback, _ ->
@@ -1676,7 +1687,7 @@ private fun VoiceBar(ui: SessionUiState, requestPermissions: () -> Unit) {
                 haptic.performHapticFeedback(toggleHapticType(ui.deafened))
                 ClientSession.setAudio(deafened = !ui.deafened)
             }, interactionSource = source, modifier = Modifier.size(if (palette.material) 48.dp else 44.dp, 48.dp).then(feedback)) {
-                Icon(if (ui.deafened) UiIcons.SpeakerOff else UiIcons.Speaker, stringResource(if (ui.deafened) R.string.voice_enable_listening else R.string.voice_disable_listening), Modifier.size(22.dp), tint = if (ui.deafened) palette.muted else palette.text)
+                Icon(if (ui.deafened) UiIcons.SpeakerOff else UiIcons.Speaker, stringResource(if (ui.deafened) R.string.voice_enable_listening else R.string.voice_disable_listening), Modifier.size(22.dp).scale(speakerScale), tint = if (ui.deafened) palette.muted else palette.text)
             }
         }
     }

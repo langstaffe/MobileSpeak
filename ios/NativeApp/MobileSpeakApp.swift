@@ -2560,11 +2560,18 @@ struct HomeView: View {
         let overflow = offset - clamped
         return limit > 0 ? clamped + overflow / (0.35 * (1 - min(0.999, abs(overflow) / limit))) : clamped
     }
+    // Balance the visible bounds of the classic artwork against each SF Symbol.
+    // Keep the asset padding everywhere else, including PTT and member badges.
+    private func voiceBarIcon(_ name: String, size: CGFloat, classicScale: CGFloat) -> some View {
+        AppIcon(name: name, scaledSize: size)
+            .scaleEffect(palette.glass ? 1 : classicScale)
+    }
+
     private var voiceBar: some View {
         let speaking = client.connected && client.state.clients.first { $0.id == client.state.ownClient }?.speaking == true
         return HStack(spacing: 8) {
             HStack(spacing: 8) {
-                AppIcon(name: "waveform", scaledSize: 18).foregroundStyle(client.connected ? palette.network(client.state.networkQuality?.iconGrade) : palette.muted)
+                voiceBarIcon("waveform", size: 18, classicScale: 1.21).foregroundStyle(client.connected ? palette.network(client.state.networkQuality?.iconGrade) : palette.muted)
                 Text(client.connected ? L10n.format("status_connected_to_channel", client.state.channels.first { $0.id == client.currentChannel }?.name ?? "") : client.busy ? L10n.string("status_connecting") : L10n.string("status_disconnected")).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
             }.padding(.leading, 12).frame(maxWidth: .infinity).frame(height: 48)
@@ -2573,14 +2580,16 @@ struct HomeView: View {
                 UISelectionFeedbackGenerator().selectionChanged()
                 Task { await client.setAudio(input: !client.microphoneMuted) }
             } label: {
-                AppIcon(name: client.muted ? "mic-off" : "mic-on", scaledSize: 20).foregroundStyle(client.muted ? palette.muted : speaking ? palette.green : palette.text).frame(width: 44, height: 48).contentShape(Rectangle())
+                voiceBarIcon(client.muted ? "mic-off" : "mic-on", size: 22, classicScale: client.muted ? 1.23 : 1.33)
+                    .foregroundStyle(client.muted ? palette.muted : speaking ? palette.green : palette.text).frame(width: 44, height: 48).contentShape(Rectangle())
             }.accessibilityLabel(L10n.string(client.microphoneMuted ? "voice_enable_microphone" : "voice_mute")).disabled(client.audioBusy || client.deafened)
             Button {
                 guard !drawerBlocksClick else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
                 Task { await client.setAudio(output: !client.deafened) }
             } label: {
-                AppIcon(name: client.deafened ? "speaker-off" : "speaker-on", scaledSize: 22).foregroundStyle(client.deafened ? palette.muted : palette.text).frame(width: 44, height: 48).contentShape(Rectangle())
+                voiceBarIcon(client.deafened ? "speaker-off" : "speaker-on", size: 22, classicScale: client.deafened ? 1.18 : 1.25)
+                    .foregroundStyle(client.deafened ? palette.muted : palette.text).frame(width: 44, height: 48).contentShape(Rectangle())
             }.accessibilityLabel(L10n.string(client.deafened ? "voice_enable_listening" : "voice_disable_listening")).disabled(client.audioBusy)
         }.padding(.trailing, palette.glass ? 12 : 8)
             .background(palette.glass ? .clear : palette.bottom)
