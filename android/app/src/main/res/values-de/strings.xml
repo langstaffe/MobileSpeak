@@ -426,4 +426,12 @@
     <string name="accent_orange">Orange</string>
     <string name="accent_green">Grün</string>
     <string name="accent_cyan">Cyan</string>
+    <string name="poke">Anstupsen</string>
+    <string name="poke_note">Nachricht (optional)</string>
+    <string name="poke_received">%1$s hat dich angestupst</string>
+    <string name="poke_sent">Du hast %1$s angestupst</string>
+    <string name="poke_cooldown">Warte 3 Sekunden zwischen zwei Stupsern.</string>
+    <string name="poke_denied">Du darfst dieses Mitglied nicht anstupsen.</string>
+    <string name="chat_actions">Chataktionen</string>
+    <string name="chat_message_too_long">Die Nachricht ist zu lang.</string>
 </resources>

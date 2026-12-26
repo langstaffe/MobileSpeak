@@ -265,6 +265,7 @@ struct NetworkQuality: Decodable, Equatable {
 
 enum ChatStatus: String, Decodable, Equatable { case received, pending, sent, failed }
 struct ChatMessage: Decodable, Identifiable, Equatable {
+    var kind: String? = nil
     let id: String
     let conversation: String
     let targetId: String
@@ -310,6 +311,20 @@ struct UnreadSnapshot: Decodable, Equatable {
     var channelCount = 0
     var channelCounts: [String: Int]?
     var privateCounts: [String: Int] = [:]
+
+    // Keep offline counts intact. Only conversations reachable from Members
+    // contribute to the tab, once per identity even with multiple clients.
+    func privateUnreadTotal(in snapshot: Snapshot) -> Int {
+        guard !privateCounts.isEmpty, snapshot.status == "connected",
+              let serverId, serverId == snapshot.serverId else { return 0 }
+        var seen = Set<String>()
+        return snapshot.clients.reduce(into: 0) { total, member in
+            guard member.id != snapshot.ownClient, let uid = member.uid,
+                  let count = privateCounts[uid], member.conversation != nil,
+                  seen.insert(uid).inserted else { return }
+            total += count
+        }
+    }
 
     var countsByChannel: [String: Int] {
         if let channelCounts { return channelCounts }
@@ -409,6 +424,10 @@ private func coreChanged(_ context: Int) {
     @Published var state = Snapshot() {
         didSet { chatDrafts.observe(state) }
     }
+    @Published var pokeQueue: [PokeNotice] = []
+    @Published var pokeRoute: PokeNotice?
+    @Published var pokeCompletion: (id: String, finish: (String) -> Void)?
+    var openPrivateUID: String?
     var chatDrafts = ChatDrafts()
     @Published var channelFiles = ChannelFilesState()
     @Published private(set) var channelCommandResults: [String: ChannelCommandResult] = [:]
@@ -613,8 +632,7 @@ private func coreChanged(_ context: Int) {
         return unread.privateCounts[uid] ?? 0
     }
     var privateUnreadTotal: Int {
-        guard connected, unread.serverId == state.serverId else { return 0 }
-        return unread.privateCounts.values.reduce(0, +)
+        unread.privateUnreadTotal(in: state)
     }
     var orderedChannels: [(channel: Channel, depth: Int)] {
         var result: [(Channel, Int)] = []
@@ -820,6 +838,11 @@ private func coreChanged(_ context: Int) {
                     do { try saveIdentity(JSONSerialization.data(withJSONObject: identity)) }
                     catch { self.error = localized(error, for: .error) }
                     connectionLogger.info("Connection startup phase=identity_save elapsed_ms=\(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))")
+                } else if event["type"] as? String == "poke_received" {
+                    receivePoke(event)
+                } else if event["type"] as? String == "poke_result",
+                          let request = event["request"] as? String, pokeCompletion?.id == request {
+                    finishPoke(status: event["status"] as? String ?? "send")
                 } else if event["type"] as? String == "report_result",
                           let request = event["request"] as? String, request == reportRequest,
                           let status = event["status"] as? String {

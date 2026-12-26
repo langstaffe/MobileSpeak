@@ -24,7 +24,7 @@ pub(crate) struct Block {
 pub struct Target {
     connection_id: String,
     pub server: String,
-    client: u16,
+    pub(crate) client: u16,
     token: String,
 }
 
@@ -40,7 +40,7 @@ impl Target {
     pub fn current(&self, id: Option<&str>, server: Option<&str>) -> bool {
         Some(self.connection_id.as_str()) == id && Some(self.server.as_str()) == server
     }
-    fn resolve<'a>(&self, con: &'a Connection, receive: &Session) -> Option<&'a Client> {
+    pub(crate) fn resolve<'a>(&self, con: &'a Connection, receive: &Session) -> Option<&'a Client> {
         let state = con.get_state().ok()?;
         let id = ClientId(self.client);
         if id == state.own_client

@@ -428,4 +428,12 @@
     <string name="accent_orange">Оранжевый</string>
     <string name="accent_green">Зелёный</string>
     <string name="accent_cyan">Бирюзовый</string>
+    <string name="poke">Толкнуть</string>
+    <string name="poke_note">Сообщение (необязательно)</string>
+    <string name="poke_received">Вас толкнули (%1$s)</string>
+    <string name="poke_sent">Вы отправили толчок (%1$s)</string>
+    <string name="poke_cooldown">Подождите 3 секунды между толчками.</string>
+    <string name="poke_denied">У вас нет прав толкать этого участника.</string>
+    <string name="chat_actions">Действия чата</string>
+    <string name="chat_message_too_long">Сообщение слишком длинное.</string>
 </resources>

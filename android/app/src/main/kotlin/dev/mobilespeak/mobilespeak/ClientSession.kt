@@ -358,6 +358,12 @@ internal object ClientSession {
         if (!target.matches(state.value.snapshot)) return
         send(JSONObject().put("type", "block_member").put("target", target.payload()).put("uid", target.member.uid))
     }
+    fun poke(target: MemberTarget, request: String, note: String): Boolean {
+        val uid = target.member.uid ?: return false
+        if (!target.matches(state.value.snapshot) || state.value.isBlocked(uid)) return false
+        return send(JSONObject().put("type", "send_poke").put("target", target.payload())
+            .put("uid", uid).put("request", request).put("message", note))
+    }
     fun report(target: MemberTarget, request: String, reason: String): Boolean {
         if (!target.matches(state.value.snapshot) || target.member.databaseId == null) return false
         // Register before enqueueing: the core can reply on its executor immediately.
@@ -573,6 +579,8 @@ internal object ClientSession {
             val event = events.getJSONObject(index)
             if (event.has("connectionId") && !connectionGate.accepts(event.stringOrNull("connectionId"))) continue
             when (event.getString("type")) {
+                "poke_received" -> Pokes.receive(context, event, mutableAppActive.value)
+                "poke_result" -> Pokes.result.value = event.getString("request") to event.getString("status")
                 "report_result" -> {
                     val request = event.getString("request")
                     mutableState.update { ui ->

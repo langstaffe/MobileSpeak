@@ -427,4 +427,12 @@
     <string name="accent_orange">Naranja</string>
     <string name="accent_green">Verde</string>
     <string name="accent_cyan">Cian</string>
+    <string name="poke">Dar un toque</string>
+    <string name="poke_note">Mensaje (opcional)</string>
+    <string name="poke_received">%1$s te ha dado un toque</string>
+    <string name="poke_sent">Has dado un toque a %1$s</string>
+    <string name="poke_cooldown">Espera 3 segundos entre toques.</string>
+    <string name="poke_denied">No tienes permiso para dar un toque a este miembro.</string>
+    <string name="chat_actions">Acciones del chat</string>
+    <string name="chat_message_too_long">El mensaje es demasiado largo.</string>
 </resources>

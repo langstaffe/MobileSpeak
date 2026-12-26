@@ -425,4 +425,12 @@
     <string name="accent_orange">橙色</string>
     <string name="accent_green">綠色</string>
     <string name="accent_cyan">青色</string>
+    <string name="poke">戳一戳</string>
+    <string name="poke_note">附加訊息（選填）</string>
+    <string name="poke_received">%1$s 戳了戳你</string>
+    <string name="poke_sent">你戳了戳 %1$s</string>
+    <string name="poke_cooldown">請間隔 3 秒再戳。</string>
+    <string name="poke_denied">你沒有權限戳一戳此成員。</string>
+    <string name="chat_actions">聊天擴充</string>
+    <string name="chat_message_too_long">訊息過長。</string>
 </resources>

@@ -147,6 +147,8 @@ data class ChatMessage(
     val status: String,
     val error: String?,
     val senderUid: String = "",
+    val poke: Boolean = false,
+    val targetName: String = "",
 )
 
 data class ServerEventRecord(
@@ -191,6 +193,18 @@ data class Unread(
         return countsByChannel[channel.conversation] ?: 0
     }
 
+    // Offline conversations stay unread but have no entry in Members.
+    fun privateUnreadTotal(snapshot: Snapshot): Int {
+        if (privateCounts.isEmpty() || snapshot.status != "connected" || serverId == null || serverId != snapshot.serverId) return 0
+        val seen = mutableSetOf<String>()
+        return snapshot.clients.sumOf { member ->
+            val uid = member.uid
+            val count = privateCounts[uid]
+            if (member.id != snapshot.ownClient && uid != null && count != null &&
+                member.conversation != null && seen.add(uid)) count else 0
+        }
+    }
+
     fun channelUnreadTotal(snapshot: Snapshot): Long =
         if (serverId != null && (snapshot.status == "reconnecting" ||
                 (snapshot.status == "connected" && serverId == snapshot.serverId))) countsByChannel.values.sum() else 0
@@ -205,6 +219,7 @@ internal fun JSONObject.unread() = Unread(
 internal fun JSONObject.chatMessage() = ChatMessage(
     getString("id"), getString("conversation"), getString("senderName"), stringOrNull("avatarPath"),
     getBoolean("own"), getString("text"), getLong("timestamp"), getString("status"), stringOrNull("error"), getString("senderUid"),
+    optString("kind") == "poke", optString("targetName"),
 )
 
 data class Bookmark(

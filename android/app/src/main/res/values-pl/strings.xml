@@ -428,4 +428,12 @@
     <string name="accent_orange">Pomarańczowy</string>
     <string name="accent_green">Zielony</string>
     <string name="accent_cyan">Cyjan</string>
+    <string name="poke">Zaczep</string>
+    <string name="poke_note">Wiadomość (opcjonalnie)</string>
+    <string name="poke_received">Zaczepka od %1$s</string>
+    <string name="poke_sent">Wysłano zaczepkę do %1$s</string>
+    <string name="poke_cooldown">Odczekaj 3 sekundy między zaczepkami.</string>
+    <string name="poke_denied">Nie masz uprawnień do zaczepienia tej osoby.</string>
+    <string name="chat_actions">Opcje czatu</string>
+    <string name="chat_message_too_long">Wiadomość jest zbyt długa.</string>
 </resources>

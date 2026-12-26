@@ -426,4 +426,12 @@
     <string name="accent_orange">Orange</string>
     <string name="accent_green">Green</string>
     <string name="accent_cyan">Cyan</string>
+    <string name="poke">Poke</string>
+    <string name="poke_note">Message (optional)</string>
+    <string name="poke_received">%1$s poked you</string>
+    <string name="poke_sent">You poked %1$s</string>
+    <string name="poke_cooldown">Wait 3 seconds between pokes.</string>
+    <string name="poke_denied">You don’t have permission to poke this member.</string>
+    <string name="chat_actions">Chat actions</string>
+    <string name="chat_message_too_long">The message is too long.</string>
 </resources>

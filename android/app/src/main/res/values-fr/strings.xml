@@ -427,4 +427,12 @@
     <string name="accent_orange">Orange</string>
     <string name="accent_green">Vert</string>
     <string name="accent_cyan">Cyan</string>
+    <string name="poke">Faire signe</string>
+    <string name="poke_note">Message (facultatif)</string>
+    <string name="poke_received">%1$s vous fait signe</string>
+    <string name="poke_sent">Vous avez fait signe à %1$s</string>
+    <string name="poke_cooldown">Patientez 3 secondes entre deux signes.</string>
+    <string name="poke_denied">Vous ne pouvez pas faire signe à ce membre.</string>
+    <string name="chat_actions">Actions du chat</string>
+    <string name="chat_message_too_long">Le message est trop long.</string>
 </resources>

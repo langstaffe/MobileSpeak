@@ -1,6 +1,8 @@
 package dev.mobilespeak.mobilespeak
 
 import android.Manifest
+import androidx.compose.ui.draw.rotate
+import androidx.compose.animation.AnimatedVisibility
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -158,6 +160,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        Pokes.fromIntent(intent)
         if (intent.getBooleanExtra("show_about", false)) openAbout = true
     }
 
@@ -176,6 +179,7 @@ class MainActivity : AppCompatActivity() {
         openAbout = savedInstanceState == null && intent.getBooleanExtra("show_about", false)
         AppUpdates.initialize(applicationContext)
         ClientSession.initialize(applicationContext)
+        Pokes.fromIntent(intent)
         ClientSession.refreshLanguage()
         AppUpdates.refreshLanguage()
         ClientSession.setMicrophonePermission(
@@ -470,7 +474,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                             AppNavigationBar {
                                 NavigationItem(stringResource(R.string.tab_channels), UiIcons.Number, tab == 0,
                                     minOf(ui.unread.channelUnreadTotal(ui.snapshot), 100L).toInt()) { tab = 0 }
-                                NavigationItem(stringResource(R.string.tab_members), UiIcons.People, tab == 1, ui.unread.privateCounts.values.sum()) { tab = 1 }
+                                NavigationItem(stringResource(R.string.tab_members), UiIcons.People, tab == 1, ui.unread.privateUnreadTotal(ui.snapshot)) { tab = 1 }
                                 NavigationItem(stringResource(R.string.tab_settings), UiIcons.Gear, tab == 2, 0) { tab = 2 }
                             }
                         }
@@ -521,6 +525,28 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }
             }
         }
+    }
+
+    LaunchedEffect(homeView) {
+        Pokes.haptics.collect { homeView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY) }
+    }
+    if (selectedChannel == null) PokeBanner(ui, chat?.conversation)
+    val pokeRoute by Pokes.route.collectAsStateWithLifecycle()
+    val pokeContext = LocalContext.current
+    LaunchedEffect(pokeRoute, navigation.isRunning) {
+        val notice = pokeRoute ?: return@LaunchedEffect
+        if (navigation.isRunning) return@LaunchedEffect
+        Pokes.route.compareAndSet(notice, null)
+        val peer = ui.snapshot.onlineMember(notice.uid)
+        if (notice.connection == ui.snapshot.serverConnectionTarget && peer != null && !ui.isBlocked(notice.uid)) {
+            selectedChannel = null
+            serverEvents = null
+            settingsPage = null
+            if (chat?.conversation != peer.conversation) {
+                closeChat()
+                openPrivateChat(peer, notice.connection)
+            }
+        } else android.widget.Toast.makeText(pokeContext, R.string.error_user_connection_changed, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     UpdatePrompt(suitable = !settingsModal && chat == null && !navigation.isRunning && editingBookmark == null && !showNewBookmark && deletingBookmark == null && selectedChannel == null && (tab != 2 || settingsPage == "about"), manualSuitable = settingsPage == "about")
@@ -941,6 +967,7 @@ internal fun ChannelDialog(
     val members = ui.snapshot.clients.filter { it.channel == channel.id }
     val hasMembersOrChildren = members.isNotEmpty() || ui.snapshot.channels.any { it.parent == current.id }
     val target = ui.snapshot.serverConnectionTarget
+    var poke by remember(target, channel.id) { mutableStateOf<MemberTarget?>(null) }
     var report by remember(target, channel.id) { mutableStateOf<MemberTarget?>(null) }
     val motion = homeSheet ?: rememberSheetMotion()
     // Home owns the backdrop during the handoff to private chat.
@@ -988,6 +1015,7 @@ internal fun ChannelDialog(
             shouldDismissOnClickOutside = canDismiss,
         )) {
         DialogBarColors(lightNavigationBar)
+        if (homeSheet != null) PokeSheetBanner(ui)
         BackHandler(enabled = !canDismiss) {}
         BoxWithConstraints(Modifier.fillMaxWidth()
             .onGloballyPositioned { sheetTopLeft = it.positionOnScreen().round() }
@@ -1081,7 +1109,7 @@ internal fun ChannelDialog(
                                         }
                                     }
                                 } else null
-                            MemberRow(member, ui, onChat = openChat, onReport = if (deleteRequest == null) ({ report = it }) else null)
+                            MemberRow(member, ui, onChat = openChat, onPoke = { poke = it }, onReport = if (deleteRequest == null) ({ report = it }) else null)
                         }
                     }
                 }
@@ -1136,6 +1164,7 @@ internal fun ChannelDialog(
             confirmButton = { TextButton(onClick = { deleteError = null }) { Text(stringResource(R.string.action_close)) } })
     }
     report?.let { ReportForm(it, ui) { report = null } }
+    poke?.let { PokeDialog(it, ui) { poke = null } }
     if (passwordPrompt) AlertDialog(onDismissRequest = { passwordPrompt = false }, title = { Text(stringResource(R.string.channel_password)) }, text = {
         OutlinedTextField(password, { password = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.password)) })
     }, confirmButton = { TextButton(onClick = { ClientSession.join(current, password); passwordPrompt = false; motion.dismiss() }) { Text(stringResource(R.string.action_join)) } },
@@ -1144,8 +1173,10 @@ internal fun ChannelDialog(
 
 @Composable
 internal fun MemberScreen(ui: SessionUiState, onChat: (Member) -> Unit) {
+    var poke by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<MemberTarget?>(null) }
     var report by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<MemberTarget?>(null) }
     report?.let { ReportForm(it, ui) { report = null } }
+    poke?.let { PokeDialog(it, ui) { poke = null } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pageTitleInset, bottom = 16.dp + palette.drawerOverlap), verticalArrangement = Arrangement.spacedBy(if (palette.material) ListItemDefaults.SegmentedGap else 16.dp)) {
         item { PageTitle(stringResource(R.string.tab_members), Modifier.padding(horizontal = pageTitleInset)) }
         itemsIndexed(ui.snapshot.clients, key = { _, member -> member.id }) { index, member ->
@@ -1156,7 +1187,7 @@ internal fun MemberScreen(ui: SessionUiState, onChat: (Member) -> Unit) {
                         .background(palette.card).padding(horizontal = 12.dp, vertical = 5.dp)
                     else Modifier),
                 unread = if (isSelf) 0 else ui.unread.privateCounts[member.uid] ?: 0,
-                isSelf = isSelf, onReport = { report = it },
+                isSelf = isSelf, onPoke = { poke = it }, onReport = { report = it },
                 onChat = if (isSelf) null else ({ onChat(member) }))
         }
     }
@@ -1171,7 +1202,7 @@ internal fun BlockedAvatar(size: Int, accessible: Boolean = false) {
 }
 
 @Composable
-private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = Modifier, unread: Int = 0, isSelf: Boolean = false, onReport: ((MemberTarget) -> Unit)?, onChat: (() -> Unit)? = null) {
+private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = Modifier, unread: Int = 0, isSelf: Boolean = false, onPoke: (MemberTarget) -> Unit, onReport: ((MemberTarget) -> Unit)?, onChat: (() -> Unit)? = null) {
     val badges = member.badges.filter { it.iconPath != null }.take(4)
     val group = member.channelGroupIcon?.takeIf { it.iconPath != null || it.iconId in listOf(100L, 300L) }
     val groups = member.serverGroupIcons.filter { it.iconPath != null || it.iconId in listOf(100L, 300L) }.take((5 - badges.size - if (group == null) 0 else 1).coerceAtLeast(0))
@@ -1193,6 +1224,11 @@ private fun MemberRow(member: Member, ui: SessionUiState, modifier: Modifier = M
             AppMenu(true, { menu = false }) {
                 // Balance the light outline icons against the denser labels without changing menu width.
                 val rowPadding = PaddingValues(start = 24.dp, end = 32.dp)
+                AppMenuItem(R.string.poke, UiIcons.Poke, iconColor = palette.text,
+                    contentPadding = rowPadding, enabled = !blocked && member.conversation != null && member.volumeToken != null) {
+                    menu = false
+                    onPoke(target)
+                }
                 AppMenuItem(
                     if (blocked) R.string.member_unblock else R.string.member_block,
                     if (blocked) UiIcons.MemberUnblock else UiIcons.MemberBlock,
@@ -1789,13 +1825,25 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         }
     }
     val valid = active && available && input.trim().isNotEmpty() && input.toByteArray().size <= 8192
-    val visibleServer = if (active && (available || target.channel == null)) ui.snapshot.serverId else null
-    val visibleConnection = ui.snapshot.connectionId.takeIf { target.channel != null }
+    val atEnd = target.channel != null || !listState.canScrollForward
+    val visibleServer = if (active && atEnd && (available || target.channel == null)) ui.snapshot.serverId else null
+    val visibleConnection = ui.snapshot.connectionId
     DisposableEffect(target, visibleServer, visibleConnection) {
         if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, true, visibleConnection)
         onDispose { if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, false, visibleConnection) }
     }
     val keyboard = rememberChatKeyboard(active, listState)
+    var expanded by rememberSaveable(target.conversation) { mutableStateOf(false) }
+    val blockedPeer = !showsSenderName && ui.isBlocked(target.conversation.removePrefix("client:"))
+    LaunchedEffect(blockedPeer) { if (blockedPeer) expanded = false }
+    var poke by remember(target.conversation, ui.snapshot.serverConnectionTarget) { mutableStateOf<MemberTarget?>(null) }
+    val focus = LocalFocusManager.current
+    SideEffect { keyboard.onBlank = { expanded = false } }
+    BackHandler(enabled = active && expanded && poke == null) { expanded = false }
+    poke?.let { PokeDialog(it, ui) { sent ->
+        poke = null
+        if (sent) expanded = false
+    } }
     val latest = messages.lastOrNull()
     val wasAtEnd = !listState.canScrollForward
     var previousId by remember(target.conversation) { mutableStateOf<String?>(null) }
@@ -1832,6 +1880,10 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
             val bubbleWidth = (maxWidth - 28.dp - 38.dp - 46.dp).coerceAtLeast(40.dp)
             LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(messages, key = { it.id }) { message ->
+                    if (message.poke) {
+                        PokeHistory(message)
+                        return@items
+                    }
                     val sender = ui.snapshot.onlineMember(message.senderUid)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.own) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
                         if (!message.own) {
@@ -1865,40 +1917,73 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         HorizontalDivider(color = palette.border, thickness = .5.dp)
         PushToTalkBar(ui, requestPermissions, active = active, showTarget = !palette.material)
         // Extend the composer surface behind the gesture handle, keeping its content above it.
-        val composer = Modifier.fillMaxWidth().background(palette.bottom).navigationBarsPadding().padding(10.dp)
-        if (target.conversation.startsWith("client:") && ui.isBlocked(target.conversation.removePrefix("client:"))) {
-            Text(stringResource(R.string.error_member_blocked), composer.heightIn(min = 38.dp).wrapContentHeight(), color = palette.muted,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        } else Row(composer, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val material = palette.material
-            val sendSize = if (material) 48.dp else 38.dp
-            BasicTextField(input, { value ->
-                if (draft == null || ClientSession.editChatDraft(draft.token, value)) input = value
-            }, Modifier.weight(1f).onFocusChanged { keyboard.focused = it.isFocused }.heightIn(min = if (material) sendSize else 34.dp).clip(palette.inputShape).background(palette.input)
-                .then(if (input.toByteArray().size > 8192) Modifier.border(1.dp, palette.disconnect, palette.inputShape) else Modifier)
-                .then(if (material) Modifier else Modifier.padding(horizontal = 7.dp, vertical = 6.dp)),
-                textStyle = androidx.compose.ui.text.TextStyle(color = palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(palette.accent),
-                maxLines = 6,
-                decorationBox = { field -> Box(
-                    modifier = if (material) Modifier.padding(horizontal = 14.dp, vertical = 6.dp) else Modifier,
-                    contentAlignment = if (material) Alignment.CenterStart else Alignment.TopStart,
-                ) {
-                    if (input.isEmpty()) Text(stringResource(R.string.chat_input_placeholder),
-                        modifier = Modifier.matchParentSize().wrapContentHeight(unbounded = true),
-                        color = palette.placeholder, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1)
-                    field()
-                } })
-            PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                IconButton(interactionSource = source, enabled = valid, onClick = {
-                    if (draft != null && ClientSession.sendChatDraft(draft)) input = ""
-                }, modifier = Modifier.size(sendSize)
-                    .then(if (material && valid) Modifier.background(palette.fill, CircleShape) else Modifier).then(feedback)) {
-                    // The right-pointing Rounded glyph carries more visual weight on its left.
-                    Icon(
-                        UiIcons.Send, stringResource(R.string.action_send),
-                        Modifier.size(22.dp).then(if (material) Modifier.absoluteOffset(x = 1.5.dp) else Modifier),
-                        tint = if (valid) { if (material) palette.onFill else palette.text } else palette.muted,
-                    )
+        Column(Modifier.fillMaxWidth().background(palette.bottom).navigationBarsPadding()) {
+            val compact = !showsSenderName && !palette.material && !blockedPeer
+            val composer = Modifier.fillMaxWidth().padding(start = if (compact) 0.dp else 10.dp,
+                end = if (compact) 8.dp else 10.dp).padding(vertical = if (compact) 5.dp else 10.dp)
+            if (blockedPeer) {
+                Text(stringResource(R.string.error_member_blocked), composer.heightIn(min = 38.dp).wrapContentHeight(), color = palette.muted,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            } else Row(composer, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 10.dp)) {
+                val material = palette.material
+                val sendSize = if (material || compact) 48.dp else 38.dp
+                if (!showsSenderName) {
+                    val angle by animateFloatAsState(if (expanded) 45f else 0f, tween(250), label = "chat actions")
+                    Box(Modifier.size(48.dp).clickable(interactionSource = null, indication = ToolbarPressFeedback,
+                        role = Role.Button) { focus.clearFocus(); expanded = !expanded }, contentAlignment = Alignment.Center) {
+                        Icon(UiIcons.Plus, stringResource(if (expanded) R.string.action_close else R.string.chat_actions),
+                            Modifier.size(24.dp).rotate(angle), tint = palette.text)
+                    }
+                }
+                BasicTextField(input, { value ->
+                    if (draft == null || ClientSession.editChatDraft(draft.token, value)) input = value
+                }, Modifier.weight(1f).padding(vertical = if (compact) 7.dp else 0.dp).onFocusChanged { keyboard.focused = it.isFocused; if (it.isFocused) expanded = false }.heightIn(min = if (material) sendSize else 34.dp).clip(palette.inputShape).background(palette.input)
+                    .then(if (input.toByteArray().size > 8192) Modifier.border(1.dp, palette.disconnect, palette.inputShape) else Modifier)
+                    .then(if (material) Modifier else Modifier.padding(horizontal = 7.dp, vertical = 6.dp)),
+                    textStyle = androidx.compose.ui.text.TextStyle(color = palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(palette.accent),
+                    maxLines = 6,
+                    decorationBox = { field -> Box(
+                        modifier = if (material) Modifier.padding(horizontal = 14.dp, vertical = 6.dp) else Modifier,
+                        contentAlignment = if (material) Alignment.CenterStart else Alignment.TopStart,
+                    ) {
+                        if (input.isEmpty()) Text(stringResource(R.string.chat_input_placeholder),
+                            modifier = Modifier.matchParentSize().wrapContentHeight(unbounded = true),
+                            color = palette.placeholder, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1)
+                        field()
+                    } })
+                if (compact) Spacer(Modifier.width(10.dp))
+                PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
+                    IconButton(interactionSource = source, enabled = valid, onClick = {
+                        if (draft != null && ClientSession.sendChatDraft(draft)) input = ""
+                    }, modifier = Modifier.size(sendSize)
+                        .then(if (material && valid) Modifier.background(palette.fill, CircleShape) else Modifier).then(feedback)) {
+                        // The right-pointing Rounded glyph carries more visual weight on its left.
+                        Icon(
+                            UiIcons.Send, stringResource(R.string.action_send),
+                            Modifier.size(22.dp).then(if (material) Modifier.absoluteOffset(x = 1.5.dp) else Modifier),
+                            tint = if (valid) { if (material) palette.onFill else palette.text } else palette.muted,
+                        )
+                    }
+                }
+            }
+            AnimatedVisibility(expanded && !showsSenderName && !blockedPeer,
+                enter = androidx.compose.animation.expandVertically(tween(250)),
+                exit = androidx.compose.animation.shrinkVertically(tween(250))) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
+                    val enabled = livePeer?.volumeToken != null && available
+                    Column(Modifier.fillMaxWidth(.25f).alpha(if (enabled) 1f else .45f)
+                        .clickable(enabled = enabled, interactionSource = null, indication = ToolbarPressFeedback,
+                            role = Role.Button) {
+                            val connection = ui.snapshot.serverConnectionTarget
+                            if (connection != null && livePeer != null) poke = MemberTarget(connection, livePeer)
+                        }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Box(Modifier.size(56.dp).background(palette.card, RoundedCornerShape(if (palette.material) 22.dp else 16.dp)),
+                            contentAlignment = Alignment.Center) {
+                            Icon(UiIcons.Poke, null, Modifier.size(28.dp), tint = palette.text)
+                        }
+                        Text(stringResource(R.string.poke), color = palette.text, fontSize = 12.sp, lineHeight = 14.sp,
+                            fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                 }
             }
         }

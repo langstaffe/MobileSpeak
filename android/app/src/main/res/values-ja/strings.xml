@@ -425,4 +425,12 @@
     <string name="accent_orange">オレンジ</string>
     <string name="accent_green">グリーン</string>
     <string name="accent_cyan">シアン</string>
+    <string name="poke">つつく</string>
+    <string name="poke_note">メッセージ（任意）</string>
+    <string name="poke_received">%1$s さんがあなたをつつきました</string>
+    <string name="poke_sent">%1$s さんをつつきました</string>
+    <string name="poke_cooldown">次につつくまで3秒お待ちください。</string>
+    <string name="poke_denied">このメンバーをつつく権限がありません。</string>
+    <string name="chat_actions">チャット操作</string>
+    <string name="chat_message_too_long">メッセージが長すぎます。</string>
 </resources>

@@ -427,4 +427,12 @@
     <string name="accent_orange">Laranja</string>
     <string name="accent_green">Verde</string>
     <string name="accent_cyan">Ciano</string>
+    <string name="poke">Cutucar</string>
+    <string name="poke_note">Mensagem (opcional)</string>
+    <string name="poke_received">%1$s cutucou você</string>
+    <string name="poke_sent">Você cutucou %1$s</string>
+    <string name="poke_cooldown">Aguarde 3 segundos entre cutucadas.</string>
+    <string name="poke_denied">Você não tem permissão para cutucar este membro.</string>
+    <string name="chat_actions">Ações do chat</string>
+    <string name="chat_message_too_long">A mensagem é muito longa.</string>
 </resources>

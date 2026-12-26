@@ -128,6 +128,7 @@ pub enum Command {
     },
     BlockMember { target: moderation::Target, uid: String },
     UnblockMember { server: String, uid: String },
+    SendPoke { target: moderation::Target, uid: String, request: String, message: String },
     ReportMember { target: moderation::Target, database_id: u64, request: String, message: String },
     SetUserVolume {
         server: String,
@@ -301,6 +302,8 @@ impl Command {
             Self::PushToTalk { token, .. } if token.is_empty() || token.len() > 64 => Err("Invalid speech token"),
             Self::BlockMember { target, uid } if !target.valid() || !receive_audio::valid_identity(uid) => Err("Invalid block target"),
             Self::UnblockMember { server, uid } if !receive_audio::valid_identity(server) || !receive_audio::valid_identity(uid) => Err("Invalid block entry"),
+            Self::SendPoke { target, uid, request, message } if !target.valid() || !receive_audio::valid_identity(uid)
+                || !valid_request_id(request) || message.len() > 8192 || message.contains('\0') => Err("Invalid poke"),
             Self::ReportMember { target, database_id, request, message } if !target.valid() || *database_id == 0
                 || !valid_message(request, message) || message.contains('\0') => Err("Invalid report"),
             Self::SetUserVolume {
@@ -418,10 +421,12 @@ impl Command {
         }
     }
 }
+fn valid_request_id(request_id: &str) -> bool {
+    !request_id.is_empty() && request_id.len() <= 128 && request_id.is_ascii()
+}
+
 fn valid_message(request_id: &str, message: &str) -> bool {
-    !request_id.is_empty()
-        && request_id.len() <= 128
-        && request_id.is_ascii()
+    valid_request_id(request_id)
         && !message.trim().is_empty()
         && message.len() <= 8192
 }
@@ -432,6 +437,7 @@ enum ChatKind {
     Server,
     Channel,
     Private,
+    Poke,
 }
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -570,7 +576,7 @@ impl UnreadState {
         match message.kind {
             ChatKind::Server => false,
             ChatKind::Channel => self.channel.as_deref() == Some(message.conversation.as_str()),
-            ChatKind::Private => message.conversation == format!("client:{}", message.target_id),
+            ChatKind::Private | ChatKind::Poke => message.conversation == format!("client:{}", message.target_id),
         }
     }
     fn record(&mut self, message: &ChatMessage) {
@@ -581,7 +587,7 @@ impl UnreadState {
                 let count = self.channel_counts.entry(message.conversation.clone()).or_default();
                 *count = count.saturating_add(1);
             }
-            ChatKind::Private => {
+            ChatKind::Private | ChatKind::Poke => {
                 let count = self
                     .private_counts
                     .entry(message.target_id.clone())
@@ -707,7 +713,7 @@ impl Output {
         if self.events.len() >= 64 {
             // A dropped terminal result can leave a modal locked indefinitely.
             let result = |event: &Value| matches!(event["type"].as_str(),
-                Some("report_result" | "channel_command_result"));
+                Some("poke_result" | "report_result" | "channel_command_result"));
             if let Some(index) = self.events.iter().position(|e| !result(e)) {
                 self.events.remove(index);
             } else if result(&event) {
@@ -1181,7 +1187,12 @@ fn schedule_badges(con: &Connection, storage: Option<&Path>, downloads: &mut med
     }
 }
 
+fn poke_result(out: &Arc<Mutex<Output>>, request: &str, status: &str) {
+    out.lock().unwrap().event(json!({"type":"poke_result","request":request,"status":status}));
+}
+
 enum PendingOperation {
+    Poke(Box<ChatMessage>, Instant),
     Report(String, Instant),
     Chat { id: String },
     Channel(channel_edit::Pending),
@@ -1204,6 +1215,10 @@ fn interrupt_pending_requests(
     out: &Arc<Mutex<Output>>,
 ) {
     operations.retain(|_, op| match op {
+        PendingOperation::Poke(chat, _) => {
+            poke_result(out, &chat.id, "unconfirmed");
+            false
+        }
         PendingOperation::Report(request, _) => {
             moderation::result(out, request, "unconfirmed", None);
             false
@@ -1402,7 +1417,7 @@ fn kick_detail(message: &tsclientlib::InMessage, own: tsclientlib::ClientId) -> 
 
 fn received_message(event: Event, state: &tsclientlib::data::Connection, channel_keys: &mut ChannelKeys) -> Option<ChatMessage> {
     let Event::Message { target, invoker, message } = event else { return None };
-    if invoker.id == state.own_client || matches!(target, MessageTarget::Poke(_) | MessageTarget::Server) {
+    if invoker.id == state.own_client || matches!(target, MessageTarget::Server) {
         return None;
     }
     let sender = state.clients.get(&invoker.id);
@@ -1416,6 +1431,9 @@ fn received_message(event: Event, state: &tsclientlib::data::Connection, channel
             let key = channel_keys.key(channel).to_owned();
             (ChatKind::Channel, key.clone(), channel.name.clone(), format!("channel:{key}"))
         }
+        MessageTarget::Poke(_) if receive_audio::valid_identity(&sender_uid) => (
+            ChatKind::Poke, sender_uid.clone(), invoker.name.clone(), format!("client:{sender_uid}"),
+        ),
         MessageTarget::Client(_) if !sender_uid.is_empty() => (
             ChatKind::Private, sender_uid.clone(), invoker.name.clone(), format!("client:{sender_uid}"),
         ),
@@ -1595,6 +1613,8 @@ async fn session(
     let mut network = network_quality::History::new(Instant::now());
     #[cfg(feature = "network-diagnostics")]
     let mut network_trace: Option<network_diagnostics::Diagnostics> = None;
+    let mut sent_pokes = HashMap::<String, Instant>::new();
+    let mut last_poke = None::<Instant>;
     let mut operations = HashMap::<MessageHandle, PendingOperation>::new();
     let mut nickname_application = profile::Application::default();
     let mut avatar = avatar::AvatarSync::default();
@@ -1818,7 +1838,17 @@ async fn session(
                             // channel ID, so resolve it against our membership at this event.
                             if let Some(message) = received_message(event, state, &mut channel_keys) {
                                 if current_server.as_deref().is_some_and(|s| receive_prefs.blocked(s, &message.sender_uid)) { continue; }
-                                if !output_muted && unread.should_notify(&message) { playback.play_sound(sounds::Sound::Message); }
+                                if matches!(message.kind, ChatKind::Poke) {
+                                    let away = state.clients.get(&state.own_client).is_some_and(|c| c.away_message.is_some());
+                                    let feedback = !away && last_poke.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+                                    if feedback {
+                                        last_poke = Some(Instant::now());
+                                        if !output_muted { playback.play_sound(sounds::Sound::Poke); }
+                                    }
+                                    out.lock().unwrap().event(json!({"type":"poke_received","server":current_server,
+                                        "uid":message.sender_uid,"name":message.sender_name,"text":message.text,
+                                        "feedback":feedback,"notify":unread.should_notify(&message)}));
+                                } else if !output_muted && unread.should_notify(&message) { playback.play_sound(sounds::Sound::Message); }
                                 unread.record(&message);
                                 received.push(message);
                             }
@@ -1883,6 +1913,21 @@ async fn session(
                     }
                 },
                 Some(Ok(StreamItem::MessageResult(handle, result))) => match operations.remove(&handle) {
+                    Some(PendingOperation::Poke(mut chat, _)) => match result {
+                        Ok(()) => {
+                            chat.status = ChatStatus::Sent;
+                            poke_result(out, &chat.id, "sent");
+                            chats.add(vec![*chat]);
+                        }
+                        Err(error) => {
+                            let denied = error.missing_permission.is_some() || matches!(error.error,
+                                tsclientlib::TsError::Permissions | tsclientlib::TsError::PermissionsClientInsufficient);
+                            let status = if denied { "permission" }
+                                else if matches!(error.error, tsclientlib::TsError::ParameterInvalidSize) { "length" }
+                                else { "rejected" };
+                            poke_result(out, &chat.id, status);
+                        }
+                    },
                     Some(PendingOperation::Report(request, _)) => match result {
                         Ok(()) => moderation::result(out, &request, "sent", None),
                         Err(error) => {
@@ -2220,6 +2265,33 @@ async fn session(
                     playback.clear(); playback.request();
                     snapshot(&con, out, &audio, voice.speaking(), storage.as_deref(), &receive, &mut channel_keys);
                 },
+                Some(Command::SendPoke { target, uid, request, message }) => {
+                    if !subscribed || !target.current(connection_id.as_deref(), current_server.as_deref())
+                        || target.resolve(&con, &receive).is_none() || receive_prefs.blocked(&target.server, &uid) {
+                        poke_result(out, &request, "changed");
+                        continue;
+                    }
+                    sent_pokes.retain(|_, start| start.elapsed() < Duration::from_secs(3));
+                    if sent_pokes.contains_key(&uid) {
+                        poke_result(out, &request, "cooldown");
+                        continue;
+                    }
+                    let id = tsclientlib::ClientId(target.client);
+                    let Ok(mut chat) = outgoing_message(&con, &mut channel_keys, request.clone(),
+                        MessageTarget::Client(id), None, Some(&uid), message.trim().to_owned()) else {
+                        poke_result(out, &request, "changed");
+                        continue;
+                    };
+                    chat.kind = ChatKind::Poke;
+                    match con.get_state().map(|s| s.send_message(MessageTarget::Poke(id), &chat.text))
+                        .and_then(|cmd| cmd.send_with_result(&mut con)) {
+                        Ok(handle) => {
+                            sent_pokes.insert(uid, Instant::now());
+                            operations.insert(handle, PendingOperation::Poke(Box::new(chat), Instant::now()));
+                        }
+                        Err(_) => poke_result(out, &request, "send"),
+                    }
+                },
                 Some(Command::ReportMember { target, database_id, request, message }) => {
                     if !target.current(connection_id.as_deref(), current_server.as_deref()) { continue; }
                     if !subscribed { moderation::result(out, &request, "changed", None); continue; }
@@ -2328,6 +2400,10 @@ async fn session(
             },
             _ = clock.tick() => {
                 operations.retain(|_, operation| match operation {
+                    PendingOperation::Poke(chat, start) if start.elapsed() >= Duration::from_secs(30) => {
+                        poke_result(out, &chat.id, "unconfirmed");
+                        false
+                    }
                     PendingOperation::Report(request, start) if start.elapsed() >= Duration::from_secs(30) => {
                         moderation::result(out, request, "timeout", None);
                         false
@@ -2451,6 +2527,7 @@ impl Bridge {
                             receive_prefs.unblock(&server, &uid, &worker_output);
                             receive_prefs.flush(storage.as_deref(), &persist_tx, &worker_output, true);
                         },
+                        Command::SendPoke { request, .. } => poke_result(&worker_output, &request, "changed"),
                         Command::SetUserVolume { .. } => report_code(&worker_output, "receive_audio_context_changed", None),
                         Command::SetNoiseSuppression { mode, request_id } => {processing.request_id=request_id;processing.requested.noise=mode;processing.request(&processor,&worker_output);},
                         Command::Configure { storage: value } => {
@@ -3145,7 +3222,7 @@ mod tests {
                 conversation: format!("{}:{target}", match kind {
                     ChatKind::Server => "server",
                     ChatKind::Channel => "channel",
-                    ChatKind::Private => "client",
+                    ChatKind::Private | ChatKind::Poke => "client",
                 }),
                 kind,
                 target_id: target.into(),
@@ -3289,6 +3366,42 @@ mod tests {
         assert!(events.into_iter().all(|event| received_message(event, state, &mut keys).is_none()));
         rows
     }
+    #[test]
+    fn poke_validates_identity_and_accepts_optional_plain_text() {
+        let valid = |uid: &str, text: &str| {
+            let command: Command = serde_json::from_value(json!({"type":"send_poke", "request":"test-1",
+                "target":{"server":"server", "connectionId":"connection", "client":7,"token":"instance"},
+                "uid":uid, "message":text})).unwrap();
+            command.validate().is_ok()
+        };
+        assert!(valid("uid", ""));
+        assert!(valid("uid", "hi | [b]hello[/b]"));
+        assert!(!valid(" ", "hello"));
+        assert!(!valid("uid", "a\0b"));
+        assert!(!valid("uid", &"字".repeat(2731)));
+    }
+
+    #[test]
+    fn poke_is_a_private_history_item_even_without_a_note() {
+        use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
+        let mut state = chat_test_state();
+        let packet = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::CommandLow);
+        let parsed = tsclientlib::InMessage::new(&packet.header(),
+            b"notifyclientpoke invokerid=7 invokername=Guest invokeruid=YWJj msg=").unwrap();
+        let (events, _) = state.handle_command(&parsed).unwrap();
+        let chat = events.into_iter().find_map(|e| received_message(e, &state, &mut ChannelKeys::default())).unwrap();
+        assert!(matches!(chat.kind, ChatKind::Poke));
+        assert!(chat.text.is_empty());
+        assert_eq!(chat.conversation, format!("client:{}", chat.sender_uid));
+        let mut unread = UnreadState::default();
+        unread.sync(Some("server".into()), None);
+        unread.set_app_active(true);
+        unread.record(&chat);
+        assert_eq!(unread.private_counts.get(&chat.sender_uid), Some(&1));
+        unread.set_visible("server", &chat.conversation, "test", true);
+        assert!(!unread.should_notify(&chat));
+    }
+
     #[test]
     fn server_broadcast_uses_the_protocol_invoker_and_stays_out_of_chat() {
         let mut state = chat_test_state();

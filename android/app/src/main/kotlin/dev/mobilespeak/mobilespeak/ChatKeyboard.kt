@@ -83,6 +83,7 @@ internal fun rememberChatKeyboard(active: Boolean, list: LazyListState): ChatKey
 internal class ChatKeyboard(private val view: View, private val window: WindowInsetsControllerCompat?) {
     private var coordinates: LayoutCoordinates? = null
     private var onMessage = false
+    var onBlank: () -> Unit = {}
     var focused = false
     var touching = false
         private set
@@ -168,8 +169,9 @@ internal class ChatKeyboard(private val view: View, private val window: WindowIn
                             val paused = change.uptimeMillis - change.previousUptimeMillis >= ViewConfiguration.getTapTimeout()
                             val speed = if (paused) 0f else velocity.calculateVelocity().y.coerceIn(-limit, limit)
                             drag?.release(if (abs(speed) >= config.scaledMinimumFlingVelocity) speed.toInt() else 0)
-                        } else if (!moved && !onMessage && focused) {
-                            window.hide(Type.ime())
+                        } else if (!moved && !onMessage) {
+                            onBlank()
+                            if (focused) window.hide(Type.ime())
                         }
                         break
                     }

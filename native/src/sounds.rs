@@ -29,6 +29,7 @@ pub enum Sound {
     SelfDisconnect,
     Alert,
     Message,
+    Poke,
 }
 
 impl Sound {
@@ -39,6 +40,7 @@ impl Sound {
             Self::MemberLeave => include_bytes!("../assets/sounds/member_leave.wav"),
             Self::SelfDisconnect => include_bytes!("../assets/sounds/self_disconnect.wav"),
             Self::Alert => include_bytes!("../assets/sounds/alert.wav"),
+            Self::Poke => include_bytes!("../assets/sounds/poke.wav"),
             Self::Message => include_bytes!("../assets/sounds/message.wav"),
         }
     }
@@ -51,6 +53,7 @@ impl Sound {
             4 => Some(Self::SelfDisconnect),
             5 => Some(Self::Alert),
             6 => Some(Self::Message),
+            7 => Some(Self::Poke),
             _ => None,
         }
     }
@@ -290,6 +293,7 @@ mod tests {
             (Sound::SelfDisconnect, 18240),
             (Sound::Alert, 19200),
             (Sound::Message, 8880),
+            (Sound::Poke, 12912),
         ] {
             let wav = sound.wav();
             assert_eq!(&wav[..4], b"RIFF");
@@ -318,6 +322,7 @@ mod tests {
             Sound::MemberEnter,
             Sound::Alert,
             Sound::Message,
+            Sound::Poke,
         ] {
             slot.play(sound);
             assert_eq!(Sound::from_word(slot.word.load(Acquire)), Some(sound));
@@ -329,7 +334,7 @@ mod tests {
                 }
             }
         }
-        for _ in 200..Sound::Message.frames() {
+        for _ in 200..Sound::Poke.frames() {
             slot.sample();
         }
         assert_eq!(slot.word.load(Acquire) & KIND, 0);

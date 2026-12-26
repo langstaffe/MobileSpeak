@@ -27,6 +27,8 @@ internal object UiIcons {
         @Composable get() = ImageVector.vectorResource(R.drawable.ic_afk)
     val Number: ImageVector
         @Composable get() = themed(R.drawable.ic_channels, R.drawable.msr_tag)
+    val Poke: ImageVector
+        @Composable get() = themed(R.drawable.ic_poke, R.drawable.msr_touch_app)
     val Plus: ImageVector
         @Composable get() = themed(R.drawable.ic_plus, R.drawable.msr_add)
     val Check: ImageVector
