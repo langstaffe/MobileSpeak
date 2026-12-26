@@ -3925,7 +3925,9 @@ struct ChatView: View {
                             .onTapGesture { expanded = false; historyScroll.scroll?.window?.endEditing(false) }
                             .accessibilityHidden(true)
                     }
-                    .background(ChatHistoryProbe(history: historyScroll) { atEnd in
+                    .background(ChatHistoryProbe(history: historyScroll, onDownwardDrag: {
+                        if expanded { expanded = false }
+                    }) { atEnd in
                         guard member != nil, draftToken != nil, let openedTarget else { return }
                         client.setChatVisible(server: openedTarget.serverId, conversation: conversation, token: chatToken,
                                               visible: atEnd, connectionId: openedTarget.connectionId)
@@ -4075,11 +4077,30 @@ private final class ChatHistoryScroll {
 // Resolve only the enclosing history, never the text view or a navigation scroll view.
 private struct ChatHistoryProbe: UIViewRepresentable {
     let history: ChatHistoryScroll
+    let onDownwardDrag: () -> Void
     let visibility: (Bool) -> Void
     func makeUIView(context: Context) -> Probe { Probe() }
-    func updateUIView(_ view: Probe, context: Context) { view.visibility = visibility; view.history = history }
+    func updateUIView(_ view: Probe, context: Context) {
+        view.onDownwardDrag = onDownwardDrag
+        view.visibility = visibility
+        view.history = history
+    }
 
     final class Probe: UIView {
+        var onDownwardDrag: (() -> Void)?
+        private weak var pan: UIPanGestureRecognizer? {
+            didSet {
+                oldValue?.removeTarget(self, action: #selector(handlePan(_:)))
+                pan?.addTarget(self, action: #selector(handlePan(_:)))
+            }
+        }
+        @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+            // Observe the scroll view's own drag once, before any viewport changes.
+            guard gesture.state == .began, gesture.numberOfTouches == 1 else { return }
+            let velocity = gesture.velocity(in: window)
+            if velocity.y > abs(velocity.x) { onDownwardDrag?() }
+        }
+
         var visibility: ((Bool) -> Void)?
         weak var history: ChatHistoryScroll? { didSet { attach() } }
         override func didMoveToWindow() {
@@ -4087,10 +4108,11 @@ private struct ChatHistoryProbe: UIViewRepresentable {
             attach()
         }
         private func attach() {
-            guard window != nil else { return }
+            guard window != nil else { pan = nil; return }
             var parent = superview
             while let view = parent {
                 if let scroll = view as? UIScrollView {
+                    if pan !== scroll.panGestureRecognizer { pan = scroll.panGestureRecognizer }
                     if history?.scroll === scroll, history?.observation != nil { return }
                     history?.scroll = scroll
                     history?.observation = scroll.observe(\.contentOffset) { [weak self] _, _ in

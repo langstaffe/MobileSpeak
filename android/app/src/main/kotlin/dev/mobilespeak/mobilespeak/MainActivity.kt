@@ -1839,7 +1839,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
     LaunchedEffect(blockedPeer) { if (blockedPeer) expanded = false }
     var poke by remember(target.conversation, ui.snapshot.serverConnectionTarget) { mutableStateOf<MemberTarget?>(null) }
     val focus = LocalFocusManager.current
-    SideEffect { keyboard.onBlank = { expanded = false } }
+    SideEffect { keyboard.dismissChatActions = { expanded = false } }
     BackHandler(enabled = active && expanded && poke == null) { expanded = false }
     poke?.let { PokeDialog(it, ui) { sent ->
         poke = null
