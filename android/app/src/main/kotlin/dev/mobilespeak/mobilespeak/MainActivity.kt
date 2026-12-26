@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -1783,9 +1784,18 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
         if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, true, visibleConnection)
         onDispose { if (visibleServer != null) ClientSession.setChatVisible(visibleServer, target.conversation, token, false, visibleConnection) }
     }
-    val keyboardHeight = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(messages.size, keyboardHeight) {
-        if (messages.isNotEmpty()) listState.scrollToItem(messages.lastIndex)
+    val keyboard = rememberChatKeyboard(active, listState)
+    val latest = messages.lastOrNull()
+    val wasAtEnd = !listState.canScrollForward
+    var previousId by remember(target.conversation) { mutableStateOf<String?>(null) }
+    LaunchedEffect(latest) {
+        // Pending and failed versions of a send share an ID but can have different heights.
+        val newSend = latest?.own == true && previousId != latest.id
+        previousId = latest?.id
+        if (latest != null && (wasAtEnd || newSend) && !keyboard.touching &&
+            !keyboard.controlling && !listState.isScrollInProgress) {
+            listState.scrollToItem(messages.lastIndex)
+        }
     }
     val peer = livePeer ?: target.member
     Column(Modifier.fillMaxSize().background(palette.background)
@@ -1807,7 +1817,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                 Text(title, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().then(if (active) keyboard.historyModifier() else Modifier)) {
             val bubbleWidth = (maxWidth - 28.dp - 38.dp - 46.dp).coerceAtLeast(40.dp)
             LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(messages, key = { it.id }) { message ->
@@ -1817,7 +1827,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                             Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender, accessible = !showsSenderName)
                             Spacer(Modifier.width(8.dp))
                         }
-                        Column(Modifier.widthIn(max = bubbleWidth), horizontalAlignment = if (message.own) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.widthIn(max = bubbleWidth).then(keyboard.message), horizontalAlignment = if (message.own) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (showsSenderName && !message.own) {
                                 val description = sender?.accessibilityLabel(context) ?: message.senderName
                                 Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted)
@@ -1853,7 +1863,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
             val sendSize = if (material) 48.dp else 38.dp
             BasicTextField(input, { value ->
                 if (draft == null || ClientSession.editChatDraft(draft.token, value)) input = value
-            }, Modifier.weight(1f).heightIn(min = if (material) sendSize else 34.dp).clip(palette.inputShape).background(palette.input)
+            }, Modifier.weight(1f).onFocusChanged { keyboard.focused = it.isFocused }.heightIn(min = if (material) sendSize else 34.dp).clip(palette.inputShape).background(palette.input)
                 .then(if (input.toByteArray().size > 8192) Modifier.border(1.dp, palette.disconnect, palette.inputShape) else Modifier)
                 .then(if (material) Modifier else Modifier.padding(horizontal = 7.dp, vertical = 6.dp)),
                 textStyle = androidx.compose.ui.text.TextStyle(color = palette.text, fontSize = 17.sp, lineHeight = 20.sp), cursorBrush = SolidColor(palette.accent),

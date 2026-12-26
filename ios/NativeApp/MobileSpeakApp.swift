@@ -3563,45 +3563,13 @@ struct ChatView: View {
         }
     }
 
-    private struct ChatViewport: Equatable {
-        let height: CGFloat
-        let atBottom: Bool
-    }
+    @State private var historyScroll = ChatHistoryScroll()
+    @State private var glassControlsHeight: CGFloat = 0
 
     var body: some View {
-        ScrollViewReader { proxy in
-            let padding: CGFloat = 14
-            let history = ScrollView {
-                LazyVStack(spacing: 12) {
-                    ForEach(messages) { message in
-                        messageRow(message).id(message.id)
-                    }
-                }.padding(padding)
-            }
-            .onChange(of: messages) { value in
-                if let id = value.last?.id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
-            }
-            .onAppear { if let id = messages.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
-
-            if #available(iOS 26, *), palette.glass {
-                history
-                    .onScrollGeometryChange(for: ChatViewport.self) { geometry in
-                        let bottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
-                        return ChatViewport(height: geometry.containerSize.height,
-                                            atBottom: bottom >= geometry.contentSize.height - padding - 1)
-                    } action: { old, new in
-                        // Follow a growing composer or keyboard only when already reading the latest message.
-                        if old.atBottom, new.height < old.height, let id = messages.last?.id {
-                            proxy.scrollTo(id, anchor: .bottom)
-                        }
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { chatControls }
-            } else {
-                VStack(spacing: 0) {
-                    history
-                    chatControls
-                }
-            }
+        VStack(spacing: 0) {
+            history
+            if !palette.glass { chatControls }
         }
         .background(palette.background.ignoresSafeArea())
         .foregroundStyle(palette.text)
@@ -3645,6 +3613,68 @@ struct ChatView: View {
         .onChange(of: available) { available in
             if channel != nil && !available { dismiss() }
             if available && member != nil && draftToken == nil { activateChat() }
+        }
+    }
+
+    private var history: some View {
+        let rows = messages
+        let latest = rows.last
+        return ScrollViewReader { proxy in
+            GeometryReader { viewport in
+                let height = max(0, viewport.size.height - (palette.glass ? glassControlsHeight : 0))
+                let history = ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(rows) { message in
+                            messageRow(message).id(message.id)
+                        }
+                    }
+                    .padding(14)
+                    .frame(minHeight: height, alignment: .top)
+                    .background {
+                        Color.clear.contentShape(Rectangle())
+                            .onTapGesture { historyScroll.scroll?.window?.endEditing(false) }
+                            .accessibilityHidden(true)
+                    }
+                    .background(ChatHistoryProbe(history: historyScroll).allowsHitTesting(false))
+                }
+                .chatKeyboardDismissal()
+                .onChange(of: latest) { [previousID = latest?.id] message in
+                    guard let message, !historyScroll.busy else { return }
+                    // A delivery update can grow the existing row. Only a new send
+                    // should take the reader away from history.
+                    let inserted = previousID != message.id
+                    guard (inserted && message.own) || historyScroll.isAtBottom(visibleHeight: height) else { return }
+                    if inserted {
+                        withAnimation { proxy.scrollTo(message.id, anchor: .bottom) }
+                    } else {
+                        proxy.scrollTo(message.id, anchor: .bottom)
+                    }
+                }
+                .onAppear { if let id = latest?.id { proxy.scrollTo(id, anchor: .bottom) } }
+                .onChange(of: height) { [previous = height] current in
+                    // Test the old viewport, before a taller editor or keyboard obscures the tail.
+                    guard current < previous, !historyScroll.busy,
+                          historyScroll.isAtBottom(visibleHeight: previous),
+                          let id = latest?.id else { return }
+                    proxy.scrollTo(id, anchor: .bottom)
+                }
+
+                if #available(iOS 26, *), palette.glass {
+                    // Keep the scrolling material behind the controls. The overlay follows
+                    // the keyboard safe area even during an interactive dismissal.
+                    history
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            Color.clear.frame(height: glassControlsHeight).allowsHitTesting(false)
+                        }
+                        .overlay(alignment: .bottom) {
+                            chatControls.onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                glassControlsHeight = $0
+                            }
+                        }
+                } else {
+                    history
+                }
+            }
         }
     }
     private func activateChat() {
@@ -3704,6 +3734,58 @@ struct ChatView: View {
             }
             if message.own { Avatar(name: message.senderName, path: sender?.avatarPath ?? message.avatarPath, speaking: sender?.speaking ?? false, size: 30, member: sender) }
             else { Spacer(minLength: 46) }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder func chatKeyboardDismissal() -> some View {
+        if #available(iOS 16, *) {
+            self.scrollDismissesKeyboard(.interactively)
+        } else {
+            self
+        }
+    }
+}
+
+private final class ChatHistoryScroll {
+    weak var scroll: UIScrollView?
+    var busy: Bool {
+        guard let scroll else { return false }
+        return scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+    }
+    func isAtBottom(visibleHeight: CGFloat) -> Bool {
+        guard let scroll else { return true }
+        // scrollTo(.bottom) aligns the last row, leaving its 14 pt outer padding below it.
+        let visibleBottom = scroll.contentOffset.y + scroll.adjustedContentInset.top + visibleHeight
+        return visibleBottom >= scroll.contentSize.height - 14 - 1
+    }
+}
+
+// Resolve only the enclosing history, never the text view or a navigation scroll view.
+private struct ChatHistoryProbe: UIViewRepresentable {
+    let history: ChatHistoryScroll
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) { view.history = history }
+
+    final class Probe: UIView {
+        weak var history: ChatHistoryScroll? { didSet { attach() } }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attach()
+        }
+        private func attach() {
+            guard window != nil else { return }
+            var parent = superview
+            while let view = parent {
+                if let scroll = view as? UIScrollView {
+                    history?.scroll = scroll
+                    scroll.alwaysBounceVertical = true
+                    if #unavailable(iOS 16) { scroll.keyboardDismissMode = .interactive }
+                    return
+                }
+                parent = view.superview
+            }
         }
     }
 }
