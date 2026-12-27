@@ -1680,6 +1680,80 @@ final class DrawerNavigationController: UINavigationController, UINavigationCont
     }
 }
 
+// Drive layout on every frame so the glass safe-area inset and the classic stack
+// both move the page, without applying an animation transaction to the page itself.
+private struct BannerHeight: AnimatableModifier {
+    var animatableData: CGFloat
+
+    func body(content: Content) -> some View {
+        content.frame(height: animatableData < 0 ? nil : animatableData, alignment: .top).clipped()
+    }
+}
+
+private struct HomeErrorBanner: View {
+    @Environment(\.appPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let message: String?
+    let onClose: () -> Void
+    @State private var height: CGFloat?
+
+    init(message: String?, onClose: @escaping () -> Void) {
+        self.message = message
+        self.onClose = onClose
+        // An error already present at mount uses its intrinsic height immediately.
+        _height = State(initialValue: message == nil ? 0 : nil)
+    }
+
+    private var animation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.25) }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            // Keep a full-width host for the outgoing view during its fade.
+            Color.clear.frame(height: 0)
+            if let message {
+                bannerContent(message)
+                    .animation(animation, value: message)
+                    .transition(.opacity)
+            }
+        }
+        .animation(animation, value: message != nil)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { height = proxy.size.height }
+                .onChange(of: proxy.size.height) { measured in
+                    withAnimation(animation) { height = measured }
+                }
+        })
+        .modifier(BannerHeight(animatableData: height ?? -1))
+        .allowsHitTesting(message != nil)
+        .accessibilityHidden(message == nil)
+    }
+
+    @ViewBuilder private func bannerContent(_ error: String) -> some View {
+        let banner = HStack(spacing: 8) {
+            if palette.glass {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(palette.disconnect).accessibilityHidden(true)
+            }
+            ZStack(alignment: .leading) {
+                Text(error).font(.footnote).id(error).transition(.opacity)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, palette.glass ? 10 : 0)
+            Button(action: onClose) {
+                Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel(L10n.string("accessibility_close_error"))
+        }.padding(.leading, 16)
+        if palette.glass {
+            banner.appGlass(palette, radius: 22)
+                .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 6)
+        } else {
+            banner.background(palette.errorBackground)
+        }
+    }
+}
+
 struct HomeView: View {
     @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
@@ -1752,25 +1826,7 @@ struct HomeView: View {
             .appGlass(palette).padding(.horizontal, palette.glass ? 12 : 0)
             .padding(.vertical, palette.glass ? 6 : 0)
         if !palette.glass { Divider() }
-        if let error = client.error {
-            let banner = HStack(spacing: 8) {
-                if palette.glass {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(palette.disconnect).accessibilityHidden(true)
-                }
-                Text(error).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, palette.glass ? 10 : 0)
-                Button { client.error = nil } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
-                }.accessibilityLabel(L10n.string("accessibility_close_error"))
-            }.padding(.leading, 16)
-            if palette.glass {
-                banner.appGlass(palette, radius: 22)
-                    .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 6)
-            } else {
-                banner.background(palette.errorBackground)
-            }
-        }
+        HomeErrorBanner(message: client.error) { client.error = nil }
     }
 
     @ViewBuilder private var homeFooter: some View {

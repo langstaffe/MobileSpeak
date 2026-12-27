@@ -14,6 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInHorizontally
@@ -482,7 +488,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     },
                 ) { padding ->
                     Column(Modifier.padding(padding).fillMaxSize()) {
-                        ui.error?.let { HomeErrorBanner(it, ClientSession::clearError) }
+                        HomeErrorBanner(ui.error, ClientSession::clearError)
                         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                             // Let scrolling content show through the rounded corners. Reserve the
                             // same space at the end of the scroll range, independent of expansion.
@@ -605,31 +611,59 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
 
 private val headerDividerThickness = .5.dp
 
+private fun <T> bannerTween() = tween<T>(250, easing = CubicBezierEasing(0f, 0f, .58f, 1f))
+
 @Composable
-private fun HomeErrorBanner(message: String, onClose: () -> Unit) {
+private fun HomeErrorBanner(message: String?, onClose: () -> Unit) {
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(bannerTween()) + expandVertically(bannerTween(), expandFrom = Alignment.Top),
+        exit = fadeOut(bannerTween()) + shrinkVertically(bannerTween(), shrinkTowards = Alignment.Top),
+    ) {
+        // Retain the last text only while exiting. A new error can reverse the transition.
+        var previous by remember { mutableStateOf(message) }
+        if (message != null) SideEffect { previous = message }
+        val text = message ?: previous ?: return@AnimatedVisibility
+        HomeErrorRow(text, message != null, onClose)
+    }
+}
+
+@Composable
+private fun HomeErrorRow(message: String, active: Boolean, onClose: () -> Unit) {
     val material = palette.material
     val container = if (material) Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
         .background(palette.errorBackground, MaterialTheme.shapes.large)
     else Modifier.background(palette.errorBackground)
     Row(
-        Modifier.fillMaxWidth().then(container).padding(start = 16.dp),
+        Modifier.fillMaxWidth().then(if (active) Modifier else Modifier.clearAndSetSemantics { })
+            .then(container).padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (material) {
             Icon(UiIcons.Error, null, Modifier.size(22.dp), tint = palette.onErrorBackground)
             Spacer(Modifier.width(10.dp))
         }
-        Text(message, Modifier.weight(1f).padding(vertical = if (material) 12.dp else 0.dp)
-            .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-            color = palette.onErrorBackground, style = AppTypography.footnote)
+        AnimatedContent(
+            targetState = message,
+            modifier = Modifier.weight(1f).padding(vertical = if (material) 12.dp else 0.dp)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+            transitionSpec = {
+                (fadeIn(bannerTween()) togetherWith fadeOut(bannerTween()))
+                    .using(SizeTransform { _, _ -> bannerTween() })
+            },
+            label = "Error message",
+        ) { text ->
+            Text(text, if (text == message) Modifier else Modifier.clearAndSetSemantics { },
+                color = palette.onErrorBackground, style = AppTypography.footnote)
+        }
         PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
             if (material) {
-                IconButton(onClick = onClose, interactionSource = source, modifier = feedback.size(48.dp)) {
+                IconButton(onClick = { if (active) onClose() }, interactionSource = source, modifier = feedback.size(48.dp)) {
                     Icon(UiIcons.Close, stringResource(R.string.action_close), Modifier.size(24.dp),
                         tint = palette.onErrorBackground)
                 }
             } else {
-                TextButton(interactionSource = source, modifier = feedback, onClick = onClose,
+                TextButton(interactionSource = source, modifier = feedback, onClick = { if (active) onClose() },
                     colors = ButtonDefaults.textButtonColors(contentColor = if (palette.original) palette.accent else palette.onErrorBackground),
                 ) { Text(stringResource(R.string.action_close)) }
             }
