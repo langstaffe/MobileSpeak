@@ -3,12 +3,19 @@
   <h1>MobileSpeak</h1>
 </div>
 
+<h2 align="center">Installation</h2>
+
+<p align="center">
+  <img src="docs/images/testflight.png" alt="" width="18" align="texttop"> <strong>iOS</strong> · <a href="https://testflight.apple.com/join/pjQBq6Yx">Join the beta on TestFlight</a><br>
+  <img src="docs/images/android.svg" alt="" width="18" align="texttop"> <strong>Android</strong> · <a href="https://github.com/langstaffe/MobileSpeak/releases">Download the APK from GitHub Releases</a>
+</p>
+
 <h2 align="center">Screenshots</h2>
 
 <div align="center">
-  <img src="docs/images/screenshot-1.png" alt="MobileSpeak main screen" width="32%">
-  <img src="docs/images/screenshot-2.png" alt="MobileSpeak channels screen" width="32%">
-  <img src="docs/images/screenshot-3.png" alt="MobileSpeak settings screen" width="32%">
+  <img src="docs/images/screenshot-1.png" alt="Connect to a TeamSpeak server" width="32%">
+  <img src="docs/images/screenshot-2.png" alt="Channel list with the current channel highlighted" width="32%">
+  <img src="docs/images/screenshot-3.png" alt="Profile and voice settings" width="32%">
 </div>
 
 <h2 align="center">Supported Languages</h2>

@@ -136,6 +136,8 @@ credentials/
 !/docs/images/
 /docs/images/*
 !/docs/images/mobilespeak-readme-icon.png
+!/docs/images/testflight.png
+!/docs/images/android.svg
 !/docs/images/screenshot-1.png
 !/docs/images/screenshot-2.png
 !/docs/images/screenshot-3.png
