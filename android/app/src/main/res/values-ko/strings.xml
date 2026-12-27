@@ -87,6 +87,13 @@
     <string name="voice_drawer_collapse">연결 패널 접기</string>
     <string name="voice_drawer_expanded">펼쳐짐</string>
     <string name="voice_drawer_collapsed">접힘</string>
+    <string name="chat_copy_code">코드 복사</string>
+    <string name="chat_copy_raw">원문 복사</string>
+    <string name="chat_reveal">스포일러 표시</string>
+    <string name="chat_expand">펼치기</string>
+    <string name="chat_collapse">접기</string>
+    <string name="chat_load_image">이미지 불러오기</string>
+    <string name="chat_copied">복사됨</string>
     <string name="chat_today">오늘</string>
     <string name="chat_yesterday">어제</string>
     <string name="chat_send_failed">전송 실패</string>

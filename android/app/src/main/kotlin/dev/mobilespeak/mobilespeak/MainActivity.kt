@@ -1912,7 +1912,7 @@ internal fun ChatScreen(target: ChatTarget, ui: SessionUiState, active: Boolean,
                                     val description = sender?.accessibilityLabel(context) ?: message.senderName
                                     Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted)
                                 }
-                                TimedMessage(message, dates)
+                                ChatMessageBody(message, dates)
                                 if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = palette.muted)
                                 if (message.own && message.status == "failed") Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     val error = message.error

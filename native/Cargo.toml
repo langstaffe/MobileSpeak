@@ -16,6 +16,8 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 network-diagnostics = ["dep:tsproto"]
 
 [dependencies]
+comrak = { version = "=1.4.0", default-features = false, features = ["shortcodes"] }
+regex = "1"
 earshot = "=1.2.2"
 rubato = { version = "=0.16.2", default-features = false }
 libloading = "=0.9.0"

@@ -4,6 +4,7 @@
 void *ts_create(void);
 void ts_destroy(void *handle);
 int32_t ts_command(void *handle, const char *text);
+char *ts_chat_format(const uint8_t *bytes, size_t len);
 char *ts_poll(void *handle);
 void ts_free(char *text);
 int32_t ts_capture(void *handle, const int16_t *samples, size_t count);

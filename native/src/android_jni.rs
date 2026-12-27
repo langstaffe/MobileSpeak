@@ -184,3 +184,17 @@ pub extern "system" fn Java_dev_mobilespeak_mobilespeak_NativeCore_capture<'a>(
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_mobilespeak_mobilespeak_NativeCore_chatFormat<'a>(
+    mut env: EnvUnowned<'a>,
+    _object: JObject<'a>,
+    bytes: JByteArray<'a>,
+) -> jbyteArray {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let input = env.convert_byte_array(&bytes)?;
+        let text = std::str::from_utf8(&input).map_err(|_| invalid())?;
+        Ok(env.byte_array_from_slice(&super::chat_format::project(text))?.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

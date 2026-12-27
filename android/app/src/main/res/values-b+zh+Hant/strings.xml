@@ -87,6 +87,13 @@
     <string name="voice_drawer_collapse">收起連線狀態抽屜</string>
     <string name="voice_drawer_expanded">已展開</string>
     <string name="voice_drawer_collapsed">已收起</string>
+    <string name="chat_copy_code">複製程式碼</string>
+    <string name="chat_copy_raw">複製原文</string>
+    <string name="chat_reveal">顯示劇透</string>
+    <string name="chat_expand">展開</string>
+    <string name="chat_collapse">收合</string>
+    <string name="chat_load_image">載入圖片</string>
+    <string name="chat_copied">已複製</string>
     <string name="chat_today">今天</string>
     <string name="chat_yesterday">昨天</string>
     <string name="chat_send_failed">傳送失敗</string>

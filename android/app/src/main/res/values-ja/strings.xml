@@ -87,6 +87,13 @@
     <string name="voice_drawer_collapse">接続パネルを閉じる</string>
     <string name="voice_drawer_expanded">開いています</string>
     <string name="voice_drawer_collapsed">閉じています</string>
+    <string name="chat_copy_code">コードをコピー</string>
+    <string name="chat_copy_raw">原文をコピー</string>
+    <string name="chat_reveal">ネタバレを表示</string>
+    <string name="chat_expand">展開</string>
+    <string name="chat_collapse">折りたたむ</string>
+    <string name="chat_load_image">画像を読み込む</string>
+    <string name="chat_copied">コピーしました</string>
     <string name="chat_today">今日</string>
     <string name="chat_yesterday">昨日</string>
     <string name="chat_send_failed">送信失敗</string>

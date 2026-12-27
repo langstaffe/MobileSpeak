@@ -11,6 +11,7 @@ internal object NativeCore {
     external fun destroy(handle: Long)
     external fun setNotifier(handle: Long, callback: Runnable)
     external fun command(handle: Long, json: ByteArray): Int
+    external fun chatFormat(bytes: ByteArray): ByteArray
     external fun poll(handle: Long): ByteArray
     external fun capture(handle: Long, samples: ShortArray): Int
 }

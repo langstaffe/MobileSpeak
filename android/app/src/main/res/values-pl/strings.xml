@@ -90,6 +90,13 @@
     <string name="voice_drawer_collapse">Zwiń panel połączenia</string>
     <string name="voice_drawer_expanded">Rozwinięty</string>
     <string name="voice_drawer_collapsed">Zwinięty</string>
+    <string name="chat_copy_code">Kopiuj kod</string>
+    <string name="chat_copy_raw">Kopiuj oryginał</string>
+    <string name="chat_reveal">Pokaż spoiler</string>
+    <string name="chat_expand">Rozwiń</string>
+    <string name="chat_collapse">Zwiń</string>
+    <string name="chat_load_image">Wczytaj obraz</string>
+    <string name="chat_copied">Skopiowano</string>
     <string name="chat_today">Dzisiaj</string>
     <string name="chat_yesterday">Wczoraj</string>
     <string name="chat_send_failed">Nie udało się wysłać</string>

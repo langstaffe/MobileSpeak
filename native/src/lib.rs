@@ -16,6 +16,7 @@ mod badges;
 mod channel_edit;
 mod channel_files;
 mod chat;
+mod chat_format;
 mod client_version;
 mod media;
 mod member_order;

@@ -88,6 +88,13 @@
     <string name="voice_drawer_collapse">Verbindungsbereich einklappen</string>
     <string name="voice_drawer_expanded">Ausgeklappt</string>
     <string name="voice_drawer_collapsed">Eingeklappt</string>
+    <string name="chat_copy_code">Code kopieren</string>
+    <string name="chat_copy_raw">Original kopieren</string>
+    <string name="chat_reveal">Spoiler anzeigen</string>
+    <string name="chat_expand">Aufklappen</string>
+    <string name="chat_collapse">Zuklappen</string>
+    <string name="chat_load_image">Bild laden</string>
+    <string name="chat_copied">Kopiert</string>
     <string name="chat_today">Heute</string>
     <string name="chat_yesterday">Gestern</string>
     <string name="chat_send_failed">Senden fehlgeschlagen</string>

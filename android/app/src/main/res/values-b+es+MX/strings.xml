@@ -89,6 +89,13 @@
     <string name="voice_drawer_collapse">Contraer el panel de conexión</string>
     <string name="voice_drawer_expanded">Expandido</string>
     <string name="voice_drawer_collapsed">Contraído</string>
+    <string name="chat_copy_code">Copiar código</string>
+    <string name="chat_copy_raw">Copiar original</string>
+    <string name="chat_reveal">Mostrar spoiler</string>
+    <string name="chat_expand">Expandir</string>
+    <string name="chat_collapse">Contraer</string>
+    <string name="chat_load_image">Cargar imagen</string>
+    <string name="chat_copied">Copiado</string>
     <string name="chat_today">Hoy</string>
     <string name="chat_yesterday">Ayer</string>
     <string name="chat_send_failed">Error al enviar</string>

@@ -89,6 +89,13 @@
     <string name="voice_drawer_collapse">Réduire le panneau de connexion</string>
     <string name="voice_drawer_expanded">Développé</string>
     <string name="voice_drawer_collapsed">Réduit</string>
+    <string name="chat_copy_code">Copier le code</string>
+    <string name="chat_copy_raw">Copier l’original</string>
+    <string name="chat_reveal">Afficher le spoiler</string>
+    <string name="chat_expand">Développer</string>
+    <string name="chat_collapse">Réduire</string>
+    <string name="chat_load_image">Charger l’image</string>
+    <string name="chat_copied">Copié</string>
     <string name="chat_today">Aujourd’hui</string>
     <string name="chat_yesterday">Hier</string>
     <string name="chat_send_failed">Échec de l’envoi</string>

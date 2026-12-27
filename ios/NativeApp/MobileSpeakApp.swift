@@ -4171,8 +4171,9 @@ struct ChatView: View {
                     if showsSenderName && !message.own && first {
                         Text(message.senderName).font(.caption).foregroundStyle(palette.muted).accessibilityLabel(sender?.accessibilityLabel ?? message.senderName)
                     }
-                    TimedMessage(message: message, width: width)
-                        .fixedSize()
+                    ChatMessageBody(message: message, width: width) {
+                        TimedMessage(message: message, width: width).fixedSize()
+                    }
                         .background(message.own ? palette.fill : palette.card)
                         .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                     if message.own && (message.status == .pending || message.status == .failed) {

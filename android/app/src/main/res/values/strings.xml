@@ -88,6 +88,13 @@
     <string name="voice_drawer_collapse">Collapse connection drawer</string>
     <string name="voice_drawer_expanded">Expanded</string>
     <string name="voice_drawer_collapsed">Collapsed</string>
+    <string name="chat_copy_code">Copy code</string>
+    <string name="chat_copy_raw">Copy original</string>
+    <string name="chat_reveal">Reveal spoiler</string>
+    <string name="chat_expand">Expand</string>
+    <string name="chat_collapse">Collapse</string>
+    <string name="chat_load_image">Load image</string>
+    <string name="chat_copied">Copied</string>
     <string name="chat_today">Today</string>
     <string name="chat_yesterday">Yesterday</string>
     <string name="chat_send_failed">Failed to send</string>

@@ -90,6 +90,13 @@
     <string name="voice_drawer_collapse">Свернуть панель подключения</string>
     <string name="voice_drawer_expanded">Развёрнуто</string>
     <string name="voice_drawer_collapsed">Свёрнуто</string>
+    <string name="chat_copy_code">Копировать код</string>
+    <string name="chat_copy_raw">Копировать оригинал</string>
+    <string name="chat_reveal">Показать спойлер</string>
+    <string name="chat_expand">Развернуть</string>
+    <string name="chat_collapse">Свернуть</string>
+    <string name="chat_load_image">Загрузить изображение</string>
+    <string name="chat_copied">Скопировано</string>
     <string name="chat_today">Сегодня</string>
     <string name="chat_yesterday">Вчера</string>
     <string name="chat_send_failed">Не удалось отправить</string>
