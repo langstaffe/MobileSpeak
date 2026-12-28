@@ -14,9 +14,14 @@ struct WindowLayout: Equatable {
         guard channelHome, supportsTwo, fontScale < 1.5 else { return .single }
         return members && supportsThree ? .triple : .double
     }
-    var sidebarWidth: CGFloat {
+    private var standardSidebarWidth: CGFloat {
         let minimum = 300 + 160 * max(0, fontScale - 1)
         return min(390, max(minimum, (300 + (content.width - 744) * 0.14).rounded()))
+    }
+    var sidebarWidth: CGFloat {
+        guard supportsTwo, size.height > size.width else { return standardSidebarWidth }
+        let minimum = 300 + 160 * max(0, fontScale - 1)
+        return max(minimum, (content.width - 1) * 0.45)
     }
     // Keep 360 + 160e for the conversation even at the lower edge of
     // the hysteresis band. Both sidebars have an upper bound on wide screens.
@@ -26,7 +31,7 @@ struct WindowLayout: Equatable {
     }
     var tripleSidebarWidth: CGFloat {
         let main = 360 + 160 * max(0, fontScale - 1)
-        return min(sidebarWidth, max(0, content.width - main - membersWidth - 2))
+        return min(standardSidebarWidth, max(0, content.width - main - membersWidth - 2))
     }
     var compact: Bool { capacity == .single }
     var supportsTwo: Bool { capacity != .single }

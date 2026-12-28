@@ -254,6 +254,7 @@ struct GlassTabs: UIViewRepresentable {
 }
 
 struct AppearancePage: View {
+    @Environment(\.settingsContext) private var settingsContext
     @EnvironmentObject private var settings: AppearanceSettings
     @Environment(\.appPalette) private var palette
     @Environment(\.sizeCategory) private var category
@@ -318,7 +319,7 @@ struct AppearancePage: View {
                 }
             }.settingsContent(maxWidth: 405)
         }.foregroundStyle(palette.text).background(palette.background.ignoresSafeArea())
-            .navigationBarHidden(false).navigationBarTitleDisplayMode(.inline)
+            .navigationBarHidden(settingsContext?.tablet == true).navigationBarTitleDisplayMode(.inline)
             .navigationTitle(L10n.string("settings_appearance"))
     }
 

@@ -416,10 +416,18 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     val window = LocalWindowLayout.current
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("mobilespeak.settings", 0) }
-    var hidden by remember { mutableStateOf(prefs.getBoolean("channelSidebarHidden", false)) }
+    var preferredHidden by remember { mutableStateOf(prefs.getBoolean("channelSidebarHidden", false)) }
     val owner = if (ui.snapshot.retrying(routes.connection)) routes.connection else ui.snapshot.serverConnectionTarget
     var membersHidden by remember { mutableStateOf(prefs.getBoolean("channelMembersSidebarHidden", true)) }
-    val pair = window?.panes(owner != null || tab == 2)
+    val tablet = window?.largeWindow == true
+    val pair = window?.panes(tablet || owner != null || tab == 2)
+    val welcomePane = tablet && pair != null && owner == null && !connected && serverEvents == null && tab != 2
+    val hidden = preferredHidden && !welcomePane
+    val connecting = ui.snapshot.status in setOf("connecting", "reconnecting")
+    var connectingId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(connecting) {
+        if (!connecting) connectingId = null
+    }
     val split = pair != null
     val focused = split && hidden
     val currentChannelConversation = ui.snapshot.currentChannelConversation
@@ -460,7 +468,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     fun chooseSidebar(hide: Boolean) {
         if (hidden == hide) return
         ClientSession.cancelPushToTalk()
-        hidden = hide
+        preferredHidden = hide
         if (hide) drawerExpanded = false
         if (!toolActive) {
             if (tab == 2) settings.detail = true else routes.chatSelected = true
@@ -646,13 +654,13 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }
                 val tabPageKey = when {
                     tab == 2 -> "settings"
-                    ui.snapshot.status in setOf("connecting", "reconnecting") -> "busy:${ui.snapshot.status}"
+                    connecting && !welcomePane -> "busy:${ui.snapshot.status}"
                     ui.snapshot.status != "connected" -> "bookmarks"
                     tab == 0 -> "channels:$connectionKey"
                     else -> "members:$connectionKey"
                 }
-                val reveal by animateFloatAsState(if (hidden) 0f else 1f, tween(240), label = "Channel sidebar")
-                val welcome = window?.supportsTwo == true && owner == null && tab != 2
+                val reveal by animateFloatAsState(if (hidden) 0f else 1f, tween(if (tablet) 280 else 240), label = "Channel sidebar")
+                val welcome = !split && window?.supportsTwo == true && owner == null && tab != 2
                 val safeSides = WindowInsets.safeDrawing.union(WindowInsets.systemBarsIgnoringVisibility).only(WindowInsetsSides.Horizontal)
                 Row(Modifier.fillMaxSize().then(if (split || welcome) Modifier.windowInsetsPadding(safeSides) else Modifier),
                     horizontalArrangement = Arrangement.Center) {
@@ -715,19 +723,22 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                             tab == 2 -> SettingsScreen(ui, requestPermissions, onPage = { routes.leaveTools(); settings.select(it) },
                                                 onModal = { settingsModal = it }, current = settings.page.takeIf { settingsPane },
                                                 onBrowse = { settings.detail = false })
-                                            ui.snapshot.status in setOf("connecting", "reconnecting") -> BusyScreen(ui.snapshot.status)
+                                            connecting && !welcomePane -> BusyScreen(ui.snapshot.status)
                                             ui.snapshot.status != "connected" -> BookmarkScreen(
                                                 ui,
                                                 onAdd = { showNewBookmark = true },
                                                 onEdit = { editingBookmark = it },
                                                 onDelete = { deletingBookmark = it },
+                                                listOnly = welcomePane, busy = connecting,
+                                                pendingId = connectingId,
                                                 onConnect = {
+                                                    if (welcomePane) connectingId = it.id
                                                     ClientSession.connect(it)
                                                     requestPermissions()
                                                 },
                                             )
                                             tab == 0 -> ChannelScreen(
-                                                ui,
+                                                ui, embedded = tablet && split,
                                                 onSelect = {
                                                     if (!navigation.isRunning) {
                                                         routes.chatSelected = false
@@ -776,7 +787,19 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 }
                                 if (hidden) HomeErrorBanner(ui.error, ClientSession::clearError)
                             }
-                            if (toolActive && page.key == "home") {
+                            if (welcomePane) {
+                                Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.Center) {
+                                    if (connecting) {
+                                        val name = ui.bookmarks.firstOrNull { it.id == connectingId }?.title
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp)) {
+                                            ConnectionProgress(ui.snapshot.status)
+                                            if (name != null) Text(name, Modifier.padding(top = 8.dp), style = AppTypography.headline)
+                                            TextButton(onClick = ClientSession::disconnect) { Text(stringResource(R.string.action_cancel)) }
+                                        }
+                                    } else WelcomeContent(if (ui.bookmarks.isEmpty()) ({ showNewBookmark = true }) else null)
+                                }
+                            } else if (toolActive && page.key == "home") {
                                 Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding(),
                                     horizontalAlignment = Alignment.CenterHorizontally) {
                                     header()
@@ -1075,9 +1098,39 @@ private fun BusyScreen(status: String) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (palette.material) CircularWavyProgressIndicator() else CircularProgressIndicator()
-        Spacer(Modifier.height(18.dp))
-        Text(stringResource(if (status == "reconnecting") R.string.status_reconnecting else R.string.status_connecting_server))
+        ConnectionProgress(status)
+    }
+}
+
+@Composable
+private fun ConnectionProgress(status: String) {
+    if (palette.material) CircularWavyProgressIndicator() else CircularProgressIndicator()
+    Spacer(Modifier.height(18.dp))
+    Text(stringResource(if (status == "reconnecting") R.string.status_reconnecting else R.string.status_connecting_server))
+}
+
+@Composable
+private fun WelcomeContent(onAdd: (() -> Unit)?) {
+    Column(Modifier.fillMaxSize().padding(bottom = palette.drawerOverlap)
+        .verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(UiIcons.Headphones, null, Modifier.size(52.dp), tint = palette.muted)
+        Spacer(Modifier.height(16.dp))
+        Text(stringResource(R.string.empty_title), style = AppTypography.pageTitle, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        Text(stringResource(R.string.empty_message), color = palette.muted, textAlign = TextAlign.Center, style = AppTypography.subheadline)
+        if (onAdd != null) PressFeedback(RowPressFeedback) { source, feedback, pressed ->
+            val background by animateColorAsState(if (pressed) lerp(palette.fill, Color.White, 0.2f) else palette.fill,
+                tween(if (pressed) 0 else 350, easing = ObservedPressRecovery), label = "Connect press background")
+            Button(onClick = onAdd, interactionSource = source, modifier = Modifier.padding(top = 8.dp), shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = palette.onFill)) {
+                Row(feedback, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(UiIcons.Plus, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_connect_server), style = AppTypography.body)
+                }
+            }
+        }
     }
 }
 
@@ -1088,37 +1141,19 @@ internal fun BookmarkScreen(
     onEdit: (Bookmark) -> Unit,
     onDelete: (Bookmark) -> Unit,
     onConnect: (Bookmark) -> Unit,
+    listOnly: Boolean = false, busy: Boolean = false, pendingId: String? = null,
 ) {
-    if (ui.bookmarks.isEmpty()) {
-        Column(Modifier.fillMaxSize().padding(bottom = palette.drawerOverlap)
-            .verticalScroll(rememberScrollState()).padding(24.dp),
-            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(UiIcons.Headphones, null, Modifier.size(52.dp), tint = palette.muted)
-            Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.empty_title), style = AppTypography.pageTitle, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.empty_message), color = palette.muted, textAlign = TextAlign.Center, style = AppTypography.subheadline)
-            PressFeedback(RowPressFeedback) { source, feedback, pressed ->
-                val background by animateColorAsState(if (pressed) lerp(palette.fill, Color.White, 0.2f) else palette.fill,
-                    tween(if (pressed) 0 else 350, easing = ObservedPressRecovery), label = "Connect press background")
-                Button(onClick = onAdd, interactionSource = source, modifier = Modifier.padding(top = 8.dp), shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = background, contentColor = palette.onFill)) {
-                    Row(feedback, verticalAlignment = Alignment.CenterVertically) {
-                        Icon(UiIcons.Plus, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_connect_server), style = AppTypography.body)
-                    }
-                }
-            }
-        }
+    if (ui.bookmarks.isEmpty() && !listOnly) {
+        WelcomeContent(onAdd)
         return
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = pageTitleInset, bottom = 16.dp + palette.drawerOverlap), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { PageTitle(stringResource(R.string.bookmarks_title), Modifier.padding(horizontal = pageTitleInset)) }
         items(ui.bookmarks, key = { it.id }) { bookmark ->
             var menu by remember { mutableStateOf(false) }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(palette.cardShape).background(palette.card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).heightIn(min = 64.dp).clickable(interactionSource = null, indication = RowPressFeedback) { onConnect(bookmark) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(palette.cardShape)
+                .background(if (busy && bookmark.id == pendingId) palette.selected else palette.card).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).heightIn(min = 64.dp).clickable(enabled = !busy, interactionSource = null, indication = RowPressFeedback) { onConnect(bookmark) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Avatar(bookmark.title, null, false, 34, accessible = false)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(bookmark.title, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1127,7 +1162,7 @@ internal fun BookmarkScreen(
                 }
                 Box {
                     PressFeedback(null) { source, _, _ ->
-                        IconButton(interactionSource = source, onClick = { menu = true }, modifier = Modifier.size(44.dp)) { Icon(UiIcons.More, stringResource(R.string.bookmark_manage, bookmark.title), tint = palette.text) }
+                        IconButton(enabled = !busy, interactionSource = source, onClick = { menu = true }, modifier = Modifier.size(44.dp)) { Icon(UiIcons.More, stringResource(R.string.bookmark_manage, bookmark.title), tint = palette.text) }
                     }
                     AppMenu(menu, { menu = false }) {
                         AppMenuItem(R.string.action_edit, UiIcons.Pencil) { menu = false; onEdit(bookmark) }
@@ -1137,7 +1172,7 @@ internal fun BookmarkScreen(
             }
         }
         item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp).clickable(interactionSource = null, indication = ToolbarPressFeedback, onClick = onAdd).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp).clickable(interactionSource = null, indication = ToolbarPressFeedback, enabled = !busy, onClick = onAdd).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(UiIcons.Plus, null, Modifier.size(18.dp))
                 Text(stringResource(R.string.bookmark_add_server), fontSize = 17.sp, lineHeight = 20.sp)
             }
@@ -1190,7 +1225,7 @@ private fun PageTitle(title: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun ChannelScreen(
     ui: SessionUiState, onSelect: (Channel) -> Unit, onChat: (Channel) -> Unit,
-    onBrowse: () -> Unit = {}, onForm: (Boolean) -> Unit = {},
+    onBrowse: () -> Unit = {}, onForm: (Boolean) -> Unit = {}, embedded: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val ownChannel = ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }?.channel
@@ -1281,7 +1316,7 @@ internal fun ChannelScreen(
             } else {
                 val unread = ui.unread.channelUnread(ui.snapshot, channel, selected)
                 val unreadLabel = if (unread > 0) stringResource(R.string.chat_unread, unread) else null
-                val showsChat = selected || unread > 0
+                val showsChat = !embedded && (selected || unread > 0)
                 val outline = if (material) Modifier else Modifier.border(if (selected) 2.dp else 1.dp,
                     if (selected) palette.accent else palette.border, shape)
                 Box(card.then(outline).padding(horizontal = 10.dp, vertical = if (material) 8.dp else 10.dp).padding(start = 4.dp)) {
@@ -1289,9 +1324,9 @@ internal fun ChannelScreen(
                         haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                         onSelect(channel)
                     }.semantics {
-                        if (!selected && unreadLabel != null) stateDescription = unreadLabel
+                        if ((embedded || !selected) && unreadLabel != null) stateDescription = unreadLabel
                     }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(end = if (showsChat) 56.dp else 0.dp).heightIn(min = 48.dp),
+                        Row(Modifier.fillMaxWidth().padding(end = if (showsChat) 56.dp else if (embedded && unread > 0) 36.dp else 0.dp).heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                             if (material) {
                                 Box(Modifier.size(38.dp).background(
@@ -1307,7 +1342,10 @@ internal fun ChannelScreen(
                         }
                         ChannelMemberPreview(members, Modifier.padding(start = if (material) 49.dp else 30.dp), blockedIDs)
                     }
-                    if (showsChat) {
+                    if (embedded && unread > 0) {
+                        UnreadBadge(minOf(unread, 100L).toInt(), Modifier.align(Alignment.TopEnd)
+                            .padding(top = 12.dp).clearAndSetSemantics {})
+                    } else if (showsChat) {
                         val chatAction = if (selected) Modifier.clickable(interactionSource = null, indication = ToolbarPressFeedback) {
                             onChat(channel)
                         }.semantics {
@@ -1406,18 +1444,18 @@ internal fun ChannelDialog(
     motion.DismissEffect(!canDismiss, onDismiss)
     val sheetCornerRadius = if (palette.material) 28.dp else 40.dp
     val sheetBackground = palette.background
-    // A gesture handle has no tappable inset. Keep the Expressive card above the
-    // entire navigation area and let the dimmed home surface show beneath it.
+    // Large windows keep the navigation inset inside the card and a small gap outside it.
     val navigationInsets = if (palette.material || Build.VERSION.SDK_INT < 29) {
         WindowInsets.navigationBarsIgnoringVisibility
     } else WindowInsets.tappableElementIgnoringVisibility
     // A larger gap exposes the bottom strokes of the Expressive tab labels.
-    val bottomGap = if (palette.material) 4.dp else 8.dp
-    // Only the classic gesture handle sits over the card. Buttons sit over the dimmed home.
-    val lightNavigationBar = !palette.material && !palette.dark && navigationInsets.getBottom(LocalDensity.current) == 0
+    val docked = LocalWindowLayout.current?.largeWindow == true
+    val bottomGap = if (palette.material && !docked) 4.dp else 8.dp
+    val lightNavigationBar = !palette.dark &&
+        (docked || (!palette.material && navigationInsets.getBottom(LocalDensity.current) == 0))
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = motion.state, containerColor = palette.background, contentColor = palette.text,
         sheetMaxWidth = sheetWidth,
-        modifier = Modifier.avoidHinge().windowInsetsPadding(navigationInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+        modifier = Modifier.avoidHinge().windowInsetsPadding(navigationInsets.only(if (docked) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .padding(start = 8.dp, end = 8.dp, bottom = bottomGap).then(motion.measure),
         shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = Color.Transparent,
         // Include the sheet's content insets in the recorded layer.
@@ -2012,7 +2050,8 @@ internal fun VoiceDrawer(
     val connected = ui.snapshot.status == "connected"
     val headerHeight = palette.voiceDrawerHeaderHeight
     val headerPx = with(density) { headerHeight.toPx() }
-    val travel = with(density) { voiceDrawerTravel(availableHeight.toPx(), headerPx) }
+    val tablet = LocalWindowLayout.current?.largeWindow == true
+    val travel = with(density) { voiceDrawerTravel(availableHeight.toPx(), headerPx, tablet) }
     val limit = with(density) { minOf(16.dp.toPx(), (availableHeight.toPx() - headerPx - travel).coerceAtLeast(0f)) }
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val geometry = remember(availableHeight, availableWidth, headerHeight, density.density) { Any() }
@@ -2162,8 +2201,8 @@ internal fun VoiceDrawer(
     }
 }
 
-internal fun voiceDrawerTravel(availableHeight: Float, collapsedHeight: Float): Float =
-    (availableHeight * 7f / 10f - collapsedHeight).coerceAtLeast(0f)
+internal fun voiceDrawerTravel(availableHeight: Float, collapsedHeight: Float, tablet: Boolean = false): Float =
+    ((if (tablet) availableHeight / 2 else availableHeight * 7f / 10f) - collapsedHeight).coerceAtLeast(0f)
 
 internal fun voiceDrawerShouldExpand(height: Float, travel: Float, velocity: Float): Boolean =
     travel > 0f && height.coerceIn(0f, travel) - velocity * .2f > travel / 2f
@@ -2413,10 +2452,15 @@ private fun PanelButton(
         hidden -> UiIcons.LeftPanelOpen
         else -> UiIcons.LeftPanelClose
     }
-    Box(Modifier.size(48.dp).semantics { selected = !hidden; stateDescription = panelState }
+    val description = stringResource(label)
+    Box(Modifier.size(48.dp).semantics {
+        contentDescription = description
+        selected = !hidden
+        stateDescription = panelState
+    }
         .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button, onClick = toggle),
         contentAlignment = Alignment.Center) {
-        Icon(icon, stringResource(label), Modifier.size(24.dp),
+        Icon(icon, null, Modifier.size(24.dp),
             tint = if (palette.material || hidden) palette.text else palette.selectionMark)
     }
 }
@@ -2429,23 +2473,28 @@ private fun ChannelPaneHeader(
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
         val showBack = back != null
-        val leading = if (showBack) 100.dp else 52.dp
+        val tablet = LocalWindowLayout.current?.largeWindow == true
+        val leading = when {
+            tablet && !showBack -> 0.dp
+            !tablet && showBack -> 100.dp
+            else -> 52.dp
+        }
         val trailing = if (toggleMembers != null) 52.dp else 0.dp
         // A focused conversation can still be bounded by a fold. Move the
         // voice shortcuts below the title instead of squeezing tap targets.
-        val voice = hidden && hasVoice
+        val voice = !tablet && hidden && hasVoice
         val stacked = voice && maxWidth - leading - trailing < 280.dp
-        val end = trailing + if (voice && !stacked) 160.dp else 0.dp
+        val end = trailing + if (tablet) 52.dp else if (voice && !stacked) 160.dp else 0.dp
         val symmetric = maxOf(leading, end)
-        val center = maxWidth >= symmetric * 2 + 120.dp
+        val center = tablet || maxWidth >= symmetric * 2 + 120.dp
         Column {
             Box(Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
                 Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
-                    PanelButton(hidden, true, settings, toggle)
+                    if (!tablet) PanelButton(hidden, true, settings, toggle)
                     if (showBack) {
                         Box(Modifier.size(48.dp)
                             .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button, onClick = back)
-                            .padding(2.dp).background(palette.selected, CircleShape), contentAlignment = Alignment.Center) {
+                            .then(if (tablet) Modifier else Modifier.padding(2.dp).background(palette.selected, CircleShape)), contentAlignment = Alignment.Center) {
                             Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = palette.text)
                         }
                     }
@@ -2457,11 +2506,12 @@ private fun ChannelPaneHeader(
                         ChatPeerTitle(member, livePeer, title)
                     }
                 } else {
-                    Text(title, inset, style = if (settings) AppTypography.navigationTitle else AppTypography.headline,
+                    Text(title, inset, style = if (settings && !tablet) AppTypography.navigationTitle else AppTypography.headline,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                     if (voice && !stacked) controls()
+                    if (tablet) PanelButton(hidden, true, settings, toggle)
                     if (toggleMembers != null) PanelButton(membersHidden, false, false, toggleMembers)
                 }
             }

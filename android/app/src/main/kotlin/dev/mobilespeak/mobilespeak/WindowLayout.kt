@@ -52,7 +52,9 @@ internal data class WindowLayout(
         return row.mapNotNull { region ->
             if (region.width < minimum) return@mapNotNull null
             if (region.width >= 681 + 320 * extra) {
-                val width = (300 + (region.width - 744) * .14f).roundToInt().toFloat().coerceIn(minimum, 390f)
+                val width = if (largeWindow && bounds.height > bounds.width) {
+                    maxOf(minimum, (region.width - 1) * .45f)
+                } else (300 + (region.width - 744) * .14f).roundToInt().toFloat().coerceIn(minimum, 390f)
                 PairArea(region.copy(right = region.left + width), region.copy(left = region.left + width + 1))
             } else {
                 val peer = row.firstOrNull { it.top == region.top && it.bottom == region.bottom &&
@@ -109,6 +111,7 @@ internal data class WindowLayout(
         right = (if (area.right < content.right) bounds.right - area.right else 0f).dp,
         bottom = (if (area.bottom < content.bottom) bounds.bottom - area.bottom else 0f).dp,
     )
+    val largeWindow get() = minOf(bounds.width, bounds.height) >= 600f
     val compact get() = capacity == Columns.Single
     val supportsTwo get() = capacity != Columns.Single
     val supportsThree get() = capacity == Columns.Triple

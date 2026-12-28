@@ -680,15 +680,13 @@ private extension View {
         else { self }
     }
 
-    @ViewBuilder func adaptiveSheetHeight(_ height: CGFloat) -> some View {
-        if #available(iOS 16.0, *) { presentationDetents([.height(height)]) }
-        else { self }
-    }
-
-    @ViewBuilder func channelSheetBackground(_ paletteBackground: Color) -> some View {
-        if #available(iOS 16.4, *) {
+    @ViewBuilder func channelSheetBackground(_ paletteBackground: Color, height: CGFloat, docked: Bool) -> some View {
+        if docked { self }
+        else if #available(iOS 16.4, *) {
             // Keep the native glass appearance while filling the entire sheet.
-            presentationBackground { paletteBackground }
+            presentationBackground { paletteBackground }.presentationDetents([.height(height)])
+        } else if #available(iOS 16.0, *) {
+            background(paletteBackground.ignoresSafeArea()).presentationDetents([.height(height)])
         } else {
             background(paletteBackground.ignoresSafeArea())
         }
@@ -809,6 +807,70 @@ private struct BlockedAvatar: View {
     }
 }
 
+// Keep the same presentation host while the window resizes or a child form is open.
+private struct ChannelPresentation<Panel: View>: ViewModifier {
+    @Binding var channel: Channel?
+    let docked: Bool
+    let bottomInset: CGFloat
+    let locked: Bool
+    let onDismiss: () -> Void
+    @ViewBuilder let panel: (Channel) -> Panel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appPalette) private var palette
+    @GestureState private var drag: CGFloat = 0
+    @Namespace private var dragSpace
+
+    func body(content: Content) -> some View {
+        let visible = docked && channel != nil
+        let native = Binding<Channel?>(get: { docked ? nil : channel }, set: { if !docked { channel = $0 } })
+        content
+            .allowsHitTesting(!visible)
+            .accessibilityHidden(visible)
+            .sheet(item: native, onDismiss: onDismiss, content: panel)
+            .overlay {
+                ZStack(alignment: .bottom) {
+                    if docked, let channel {
+                        Color.black.opacity(0.55).ignoresSafeArea()
+                            .onTapGesture { dismiss() }.accessibilityHidden(true)
+                        panel(channel)
+                            .foregroundColor(palette.text)
+                            // Keep controls above the home indicator and leave the scrim visible below the card.
+                            .padding(.bottom, max(0, bottomInset - 8))
+                            .background(palette.background, in: RoundedRectangle(cornerRadius: 40, style: .continuous))
+                            .contentShape(Rectangle())
+                            .overlay(alignment: .top) {
+                                Capsule().fill(palette.muted).frame(width: 32, height: 3)
+                                    .padding(.top, 7).frame(maxWidth: .infinity).frame(height: 20)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                            .simultaneousGesture(pull)
+                            .accessibilityAddTraits(.isModal)
+                            .accessibilityAction(.escape) { dismiss() }
+                            .padding(.bottom, 8)
+                            .offset(y: drag)
+                            .coordinateSpace(name: dragSpace)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                            .onDisappear(perform: onDismiss)
+                    }
+                }.ignoresSafeArea(.container, edges: .bottom)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: visible)
+            }
+    }
+
+    private func dismiss() { if !locked { channel = nil } }
+    private var pull: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(dragSpace))
+            .updating($drag) { value, offset, _ in
+                if !locked && value.startLocation.y <= 72 { offset = max(0, value.translation.height) }
+            }
+            .onEnded { value in
+                guard value.startLocation.y <= 72 else { return }
+                if value.translation.height > 72 || value.predictedEndTranslation.height > 160 { dismiss() }
+            }
+    }
+}
+
 struct ChannelCard: View {
     @Environment(\.appPalette) private var palette
     var blockedIDs: Set<UInt64> = []
@@ -816,6 +878,7 @@ struct ChannelCard: View {
     let members: [Member]
     let selected: Bool
     let unread: Int
+    var embedded = false
     let onDetails: () -> Void
     let onChat: () -> Void
 
@@ -837,16 +900,18 @@ struct ChannelCard: View {
                             .foregroundStyle(selected && palette.glass ? palette.onSelected : palette.text)
                         Spacer(minLength: 0)
                     }.frame(minHeight: 48)
-                        .padding(.trailing, selected || unread > 0 ? 56 : 0)
+                        .padding(.trailing, embedded ? (unread > 0 ? 36 : 0) : (selected || unread > 0 ? 56 : 0))
                     if !members.isEmpty {
                         ChannelMemberPreview(members: members, summary: L10n.channelMembers(count: members.count),
                                              blockedIDs: blockedIDs).padding(.leading, 30)
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityValue(selected ? "" : unreadLabel)
+                .accessibilityValue(selected && !embedded ? "" : unreadLabel)
 
-            if selected {
+            if embedded {
+                UnreadBadge(count: unread).padding(.top, 12).accessibilityHidden(true)
+            } else if selected {
                 Button(action: onChat) { chatIcon }
                     .accessibilityLabel(L10n.format("channel_chat_open", channel.name))
                     .accessibilityValue(unreadLabel)
@@ -1868,6 +1933,27 @@ struct HomeNavigation {
     }
 }
 
+// Recompute the remaining chat width on every frame, including a reversal mid-slide.
+private struct SidebarReveal: AnimatableModifier {
+    let width: CGFloat?
+    let tablet: Bool
+    var fraction: CGFloat
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        if tablet {
+            content.frame(width: width.map { $0 * fraction }, alignment: .trailing)
+        } else {
+            content.offset(x: (fraction - 1) * (width ?? 0))
+                .frame(width: width.map { $0 * fraction }, alignment: .leading)
+                .opacity(fraction)
+        }
+    }
+}
+
 struct HomeView: View {
     @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
@@ -2000,7 +2086,8 @@ struct HomeView: View {
     private var homePages: some View {
         ZStack {
             Group {
-                if client.busy { VStack(spacing: 20) { ProgressView(); Text(L10n.string(client.reconnecting ? "status_reconnecting" : "status_connecting_server")) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                if welcomePane { bookmarkList.disabled(client.busy) }
+                else if client.busy { VStack(spacing: 20) { ProgressView(); Text(L10n.string(client.reconnecting ? "status_reconnecting" : "status_connecting_server")) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
                 else if !client.connected { if client.bookmarks.isEmpty { empty } else { bookmarkList } }
                 else {
                     ZStack {
@@ -2066,11 +2153,18 @@ struct HomeView: View {
         .ignoresSafeArea(.container, edges: palette.glass ? [] : .bottom)
     }
 
+    private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var welcomePane: Bool {
+        tablet && split && navigation.tab != 2 && !toolActive && !client.connected &&
+            !NavigationSession(client.state).retrying(navigation.connection)
+    }
+    @State private var connectingID: UUID?
+
     private var split: Bool {
-        windowLayout.current?.displayed(channelHome: navigation.tab == 2 ||
+        windowLayout.current?.displayed(channelHome: tablet || navigation.tab == 2 ||
             client.state.serverConnectionTarget != nil || NavigationSession(client.state).retrying(navigation.connection)) == .double
     }
-    private var focused: Bool { split && sidebarHidden }
+    private var focused: Bool { split && sidebarHidden && !welcomePane }
     private var settingsModal: Bool { nicknamePresented || avatarClearPresented || avatarSelection != nil }
     private var compactSettings: Bool {
         !split && navigation.tab == 2 && navigation.settingsSelected && !settingsModal && !toolActive
@@ -2108,8 +2202,7 @@ struct HomeView: View {
     }
     private func chooseSidebar(hidden: Bool) {
         client.endPushToTalk()
-        // While the header slides in, its disconnect button crosses the
-        // previous toggle position. Only the toggle may reverse the motion.
+        // Only the toggle may reverse the motion while the sidebar slides in.
         sidebarOpening = !hidden && !reduceMotion
         // A touch that starts on a moving accessibility frame can land after
         // the slide finishes. Keep destructive actions out of that tap cycle.
@@ -2118,7 +2211,7 @@ struct HomeView: View {
             navigation.drawerExpanded = false
             selectVisibleContent()
         }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) { sidebarHidden = hidden }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: tablet ? 0.28 : 0.24)) { sidebarHidden = hidden }
     }
 
     private func selectTab(_ index: Int) {
@@ -2217,40 +2310,60 @@ struct HomeView: View {
             .accessibilityAddTraits(membersHidden ? [] : .isSelected)
     }
 
-    private var channelHeader: some View {
+    private var settingsTitle: String {
+        switch navigation.settings {
+        case .appearance: return L10n.string("settings_appearance")
+        case .language: return L10n.string("settings_language")
+        case .blocked: return L10n.string("members_blocked")
+        case .about: return navigation.aboutPath.last?.paneTitle ?? L10n.string("settings_about")
+        }
+    }
+
+    private var settingsChild: Bool {
+        navigation.tab == 2 && !toolActive && navigation.settings == .about && !navigation.aboutPath.isEmpty
+    }
+
+    private var paneHeader: some View {
         let hasMembers = membersChannel != nil
         let files = showingFiles
         let fileTarget = client.channelFileTarget
         let events = navigation.serverEventsTarget
+        let settings = navigation.tab == 2 && !toolActive
+        let inset: CGFloat = hasMembers ? 114 : 66
         return ZStack {
-            if files || events != nil {
+            if settings {
+                Text(settingsTitle).font(.headline).lineLimit(1).padding(.horizontal, inset)
+                    .accessibilityAddTraits(.isHeader)
+            } else if files || events != nil {
                 Text(L10n.string(files ? "files_title" : "server_events_title"))
                     .font(.headline).lineLimit(1)
-                    .padding(.horizontal, focused ? 168 : 114).accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, tablet ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
             } else if let peer = privatePeer {
                 ChatPeerTitle(member: peer, live: client.state.onlineMember(uid: peer.uid))
-                    .padding(.horizontal, focused ? 168 : 114).accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, tablet ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
             } else {
                 Text(currentChat?.name ?? "").font(.headline).lineLimit(1)
-                    .padding(.horizontal, focused ? (hasMembers ? 216 : 168) : (hasMembers ? 66 : 58))
+                    .padding(.horizontal, tablet ? inset : focused ? (hasMembers ? 216 : 168) : (hasMembers ? 66 : 58))
                     .accessibilityAddTraits(.isHeader)
             }
             HStack(spacing: 0) {
-                sidebarButton
-                if toolActive || privatePeer != nil {
+                if !tablet { sidebarButton }
+                if settingsChild || (!settings && (toolActive || privatePeer != nil)) {
                     Button {
-                        if files { fileBrowser.back(client, target: fileTarget) }
+                        if settingsChild { navigation.aboutPath.removeLast() }
+                        else if files { fileBrowser.back(client, target: fileTarget) }
                         else if let events, navigation.serverEventsTarget == events { navigation.serverEventsTarget = nil }
                         else if !toolActive { returnToChannel() }
                     } label: {
                         AppIcon(name: "navigation-back", size: 24)
-                            .frame(width: 44, height: 44).background(palette.selected, in: Circle())
+                            .frame(width: 44, height: 44).background(tablet ? Color.clear : palette.selected, in: Circle())
                             .frame(width: 48, height: 48).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel(L10n.string("action_back"))
                         .accessibilityIdentifier(files ? "files-back" : "pane-back")
                 }
                 Spacer(minLength: 0)
-                if focused { compactVoice }
+                if tablet { sidebarButton }
+                else if focused { compactVoice }
                 if hasMembers { membersButton }
             }.padding(.horizontal, 14)
                 .padding(.leading, focused && windowLayout.windowed ? 52 : 0)
@@ -2277,25 +2390,26 @@ struct HomeView: View {
         let layout = windowLayout.current
         let memberSource = membersHidden ? nil : membersChannel
         let width = (memberSource == nil ? layout?.sidebarWidth : layout?.tripleSidebarWidth) ?? 320
-        let welcome = !client.connected && !client.busy && navigation.tab != 2 && windowLayout.current?.supportsTwo == true
+        let welcome = !split && !client.connected && !client.busy && navigation.tab != 2 && windowLayout.current?.supportsTwo == true
         return HStack(spacing: 0) {
             homeLayout(bottomInset: proxy.safeAreaInsets.bottom)
                 .frame(width: split ? width : nil)
                 .frame(maxWidth: welcome ? 560 : split ? width : .infinity)
-                .offset(x: focused ? -width : 0)
-                .frame(width: split ? (focused ? 0 : width) : nil, alignment: .leading)
+                .modifier(SidebarReveal(width: split ? width : nil, tablet: tablet, fraction: focused ? 0 : 1))
                 .allowsHitTesting(!focused && !sidebarOpening)
                 .hidePaneFromAccessibility(focused)
-                .opacity(focused ? 0 : 1)
+                .animation(reduceMotion ? nil : .easeInOut(duration: tablet ? 0.28 : 0.24), value: focused)
                 .task(id: sidebarOpening) {
                     guard sidebarOpening else { return }
-                    try? await Task.sleep(nanoseconds: 260_000_000)
+                    try? await Task.sleep(nanoseconds: tablet ? 300_000_000 : 260_000_000)
                     if !Task.isCancelled { sidebarOpening = false }
                 }
             if split {
                 palette.border.frame(width: focused ? 0 : 1)
                 if navigation.tab == 2 && !toolActive {
                     settingsPane
+                } else if welcomePane {
+                    welcomeDetail
                 } else {
                     chatPane
                     if let memberSource, let layout {
@@ -2314,7 +2428,7 @@ struct HomeView: View {
 
     private var chatPane: some View {
         VStack(spacing: 0) {
-            channelHeader
+            paneHeader
             if !palette.glass { Divider() }
             if focused { HomeErrorBanner(message: client.error) { client.error = nil } }
             if let target = navigation.serverEventsTarget {
@@ -2340,6 +2454,10 @@ struct HomeView: View {
 
     private var settingsPane: some View {
         VStack(spacing: 0) {
+            if tablet {
+                paneHeader
+                if !palette.glass { Divider() }
+            }
             if focused { HomeErrorBanner(message: client.error) { client.error = nil } }
             NavigationView {
                 settingsDetail(embedded: true)
@@ -2359,7 +2477,7 @@ struct HomeView: View {
             navigation.aboutPath = steps
             navigation.settingsSelected = true
         })
-        let controls = embedded ? SettingsControls(
+        let controls = embedded && !tablet ? SettingsControls(
             leading: AnyView(sidebarButton),
             trailing: focused && client.connected ? AnyView(compactVoice) : nil
         ) : nil
@@ -2372,7 +2490,7 @@ struct HomeView: View {
             }
         }
         .modifier(SettingsToolbar())
-        .environment(\.settingsContext, SettingsContext(path: path, controls: controls,
+        .environment(\.settingsContext, SettingsContext(path: path, controls: controls, tablet: embedded && tablet,
                       positions: settingsScroll, key: page.rawValue, interacted: {
                           if embedded && !navigation.settingsSelected { navigation.settingsSelected = true }
                       }))
@@ -2462,7 +2580,7 @@ struct HomeView: View {
         .onChange(of: split) { wide in
             drawerWasSplit = wide
             if showingFiles { navigation.drawerExpanded = !wide }
-            if wide && sidebarHidden { selectVisibleContent() }
+            if wide && focused { selectVisibleContent() }
             if !wide && !showingFiles && (navigation.channelChat != nil || navigation.privateSelected) { client.endPushToTalk() }
         }
         .onChange(of: client.state.currentChannelConversation) { current in
@@ -2492,6 +2610,7 @@ struct HomeView: View {
         }
         .navigationTitle(navigation.tab == 2 ? L10n.string("tab_settings") : "")
         .onChange(of: navigation.tab) { _ in client.endPushToTalk() }
+        .onChange(of: client.busy) { if !$0 { connectingID = nil } }
         .onChange(of: showConnect) { _ in client.endPushToTalk() }
         .onChange(of: editingBookmark?.id) { _ in client.endPushToTalk() }
         .onChange(of: navigation.channelSheet.selected?.id) { _ in client.endPushToTalk() }
@@ -2505,127 +2624,11 @@ struct HomeView: View {
         .sheet(item: $memberReport) { ReportForm(client: client, target: $0) }
         .onChange(of: memberReport?.id) { _ in client.endPushToTalk() }
         .sheet(item: $editingBookmark) { bookmark in ConnectView(client: client, bookmark: bookmark) }
-        .sheet(item: $navigation.channelSheet.selected, onDismiss: channelDetailDidDismiss) { channel in
-            let current = client.state.channels.first { $0.conversation == channel.conversation && $0.id == channel.id } ?? channel
-            let members = client.state.clients.filter { $0.channel == channel.id }
-            let connection = client.state.serverConnectionTarget
-            let layout = Self.channelSheetLayout(memberHeight: channelMemberListHeight, viewportHeight: viewportHeight)
-            VStack(spacing: 16) {
-                HStack {
-                    ChannelIcon(channel: current, size: 28)
-                    Text(current.name).font(.title3.bold()).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if channelDeleteRequest != nil {
-                        ProgressView().frame(width: 44, height: 44)
-                    } else if let target = client.state.serverConnectionTarget {
-                        let menuLanguage = language.selection == .system ? language.systemLanguage : language.selection
-                        ChannelManagementMenu(items: .init(target: target, channelID: channel.id,
-                            canEdit: current.canEdit != false, canDelete: current.canDelete != false, language: menuLanguage)) {
-                            manageChannel($0, id: channel.id, target: target)
-                        }.frame(width: 44, height: 44)
-                    }
-                    Button(L10n.string("action_close")) { navigation.channelSheet.selected = nil }
-                        .disabled(channelDeleteRequest != nil)
-                }.frame(height: 44)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let description = current.description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(description).font(.subheadline).foregroundStyle(palette.muted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if members.isEmpty {
-                            Text(L10n.string("channel_no_members")).foregroundStyle(palette.muted).frame(maxWidth: .infinity, minHeight: 52)
-                        } else {
-                            ForEach(members) { member in
-                                if let connection, member.id != client.state.ownClient, channelDeleteRequest == nil {
-                                    let row = memberRow(member)
-                                        .modifier(MemberActions(client: client, member: member, report: $channelReport, inChannelSheet: true))
-                                    if member.conversation != nil {
-                                        Button {
-                                            openChannelMemberChat(member, channelID: channel.id, connection: connection)
-                                        } label: { row }.buttonStyle(.plain)
-                                    } else { row }
-                                } else { memberRow(member) }
-                            }
-                        }
-                    }
-                    .background(ChannelMemberListPanObserver(isPanning: $channelMemberListPanning)
-                        .allowsHitTesting(false).accessibilityHidden(true))
-                    .background(GeometryReader { proxy in
-                        Color.clear.preference(key: ChannelMemberListHeightKey.self, value: proxy.size.height)
-                    })
-                    // Leave room for UIKit's expanding highlight inside the scroll clip.
-                    .padding(.horizontal, 12)
-                }
-                .padding(.horizontal, -12)
-                .frame(height: layout.list)
-                Button { navigation.channelSheet.selected = nil; join(current) } label: {
-                    Text(L10n.string("channel_join")).font(.headline).frame(maxWidth: .infinity, minHeight: 56)
-                }
-                    .appProminent(palette)
-                    .buttonBorderShape(.roundedRectangle(radius: palette.cardRadius))
-                    .frame(maxWidth: .infinity)
-                    .disabled(!client.connected || client.currentChannel == channel.id || channelDeleteRequest != nil)
-            }
-            .padding(20)
-            .frame(maxWidth: 580)
-            .background {
-                ChannelPrivateChatSheetAnchor(transition: channelPrivateChatTransition)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
-            .channelSheetBackground(palette.background)
-            .onPreferenceChange(ChannelMemberListHeightKey.self) { height in
-                guard navigation.channelSheet.selected?.id == channel.id, abs(height - channelMemberListHeight) > 0.5 else { return }
-                withAnimation(.easeInOut(duration: 0.2)) { channelMemberListHeight = height }
-            }
-            .task(id: current.description == nil) {
-                if current.description == nil, let target = client.state.serverConnectionTarget,
-                   navigation.channelSheet.beginDescriptionRequest(for: current) {
-                    try? client.channelCommand("description", target: target, channel: current.id, request: UUID().uuidString)
-                }
-            }
-            .onChange(of: client.state.channels.contains { $0.id == channel.id && $0.conversation == channel.conversation }) { present in
-                if !present {
-                    editingChannel = nil; childChannelCreation = nil; movingChannel = nil
-                    channelDeleteRequest = nil; navigation.channelSheet.selected = nil
-                }
-            }
-            .onChange(of: client.channelCommandResults["delete"]) { result in
-                guard let result, result.requestId == channelDeleteRequest else { return }
-                channelDeleteRequest = nil
-                if let error = result.error { channelDeleteError = L10n.coreError(error, detail: result.detail) }
-                else { navigation.channelSheet.selected = nil }
-            }
-            .alert(L10n.string("channel_delete_title"), isPresented: Binding(
-                get: { deletingChannel != nil }, set: { if !$0 { deletingChannel = nil } }
-            ), presenting: deletingChannel) { selection in
-                Button(L10n.string("action_delete"), role: .destructive) { deleteChannel(selection) }
-                Button(L10n.string("action_cancel"), role: .cancel) {}
-            } message: { selection in
-                Text(L10n.format("channel_delete_message", selection.channel.name))
-            }
-            .alert(L10n.string("error_channel_delete_failed"), isPresented: Binding(
-                get: { channelDeleteError != nil }, set: { if !$0 { channelDeleteError = nil } }
-            )) {
-                Button(L10n.string("action_close"), role: .cancel) {}
-            } message: { Text(channelDeleteError ?? "") }
-            .overlay(alignment: .top) { PokeBanner(client: client) }
-            .sheet(item: $channelReport) { ReportForm(client: client, target: $0) }
-            .sheet(item: $editingChannel) { selection in
-                ChannelEditView(client: client, selection: selection)
-            }
-            .sheet(item: $childChannelCreation) { selection in
-                ChannelCreateView(client: client, selection: selection) { id in
-                    childChannelCreation = nil; navigation.channelSheet.selected = nil; channelToReveal = id
-                }
-            }
-            .sheet(item: $movingChannel) { selection in
-                ChannelMoveView(client: client, selection: selection)
-            }
-            .interactiveDismissDisabled(channelDeleteRequest != nil)
-            .adaptiveSheetHeight(layout.sheet)
-        }
+        .modifier(ChannelPresentation(channel: $navigation.channelSheet.selected, docked: tablet,
+                                      bottomInset: windowLayout.current?.insets.bottom ?? 0,
+                                      locked: channelDeleteRequest != nil, onDismiss: channelDetailDidDismiss) { channel in
+            channelDetail(channel)
+        })
         .sheet(item: $rootChannelCreation) { selection in
             ChannelCreateView(client: client, selection: selection) { id in
                 rootChannelCreation = nil; channelToReveal = id
@@ -2642,6 +2645,133 @@ struct HomeView: View {
             Button(L10n.string("action_cancel"), role: .cancel) { channelPassword = ""; lockedChannel = nil }
         }
     }
+    private func channelDetail(_ channel: Channel) -> some View {
+        let current = client.state.channels.first { $0.conversation == channel.conversation && $0.id == channel.id } ?? channel
+        let members = client.state.clients.filter { $0.channel == channel.id }
+        let connection = client.state.serverConnectionTarget
+        let layout = Self.channelSheetLayout(memberHeight: channelMemberListHeight, viewportHeight: viewportHeight)
+        let canJoin = client.connected && client.currentChannel != channel.id && channelDeleteRequest == nil
+        return VStack(spacing: 16) {
+            HStack {
+                ChannelIcon(channel: current, size: 28)
+                Text(current.name).font(.title3.bold()).lineLimit(1)
+                Spacer(minLength: 0)
+                if channelDeleteRequest != nil {
+                    ProgressView().frame(width: 44, height: 44)
+                } else if let target = client.state.serverConnectionTarget {
+                    let menuLanguage = language.selection == .system ? language.systemLanguage : language.selection
+                    ChannelManagementMenu(items: .init(target: target, channelID: channel.id,
+                        canEdit: current.canEdit != false, canDelete: current.canDelete != false, language: menuLanguage)) {
+                        manageChannel($0, id: channel.id, target: target)
+                    }.frame(width: 44, height: 44)
+                }
+                Button(L10n.string("action_close")) { navigation.channelSheet.selected = nil }
+                    .foregroundColor(tablet ? palette.accent : nil)
+                    .disabled(channelDeleteRequest != nil)
+            }.frame(height: 44)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let description = current.description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(description).font(.subheadline).foregroundStyle(palette.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if members.isEmpty {
+                        Text(L10n.string("channel_no_members")).foregroundStyle(palette.muted).frame(maxWidth: .infinity, minHeight: 52)
+                    } else {
+                        ForEach(members) { member in
+                            if let connection, member.id != client.state.ownClient, channelDeleteRequest == nil {
+                                let row = memberRow(member)
+                                    .modifier(MemberActions(client: client, member: member, report: $channelReport, inChannelSheet: true))
+                                if member.conversation != nil {
+                                    Button {
+                                        openChannelMemberChat(member, channelID: channel.id, connection: connection)
+                                    } label: { row }.buttonStyle(.plain)
+                                } else { row }
+                            } else { memberRow(member) }
+                        }
+                    }
+                }
+                .background(ChannelMemberListPanObserver(isPanning: $channelMemberListPanning)
+                    .allowsHitTesting(false).accessibilityHidden(true))
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: ChannelMemberListHeightKey.self, value: proxy.size.height)
+                })
+                // Leave room for UIKit's expanding highlight inside the scroll clip.
+                .padding(.horizontal, 12)
+            }
+            .padding(.horizontal, -12)
+            .frame(height: layout.list)
+            Button { navigation.channelSheet.selected = nil; join(current) } label: {
+                Text(L10n.string("channel_join")).font(.headline)
+                    .foregroundColor(tablet && canJoin ? palette.onFill : nil)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+            }
+                .appProminent(palette)
+                .buttonBorderShape(.roundedRectangle(radius: palette.cardRadius))
+                .frame(maxWidth: .infinity)
+                .disabled(!canJoin)
+        }
+        .padding(20)
+        .frame(maxWidth: 580)
+        .background {
+            if !tablet {
+                ChannelPrivateChatSheetAnchor(transition: channelPrivateChatTransition)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .channelSheetBackground(palette.background, height: layout.sheet, docked: tablet)
+        .onPreferenceChange(ChannelMemberListHeightKey.self) { height in
+            guard navigation.channelSheet.selected?.id == channel.id, abs(height - channelMemberListHeight) > 0.5 else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { channelMemberListHeight = height }
+        }
+        .task(id: current.description == nil) {
+            if current.description == nil, let target = client.state.serverConnectionTarget,
+               navigation.channelSheet.beginDescriptionRequest(for: current) {
+                try? client.channelCommand("description", target: target, channel: current.id, request: UUID().uuidString)
+            }
+        }
+        .onChange(of: client.state.channels.contains { $0.id == channel.id && $0.conversation == channel.conversation }) { present in
+            if !present {
+                editingChannel = nil; childChannelCreation = nil; movingChannel = nil
+                channelDeleteRequest = nil; navigation.channelSheet.selected = nil
+            }
+        }
+        .onChange(of: client.channelCommandResults["delete"]) { result in
+            guard let result, result.requestId == channelDeleteRequest else { return }
+            channelDeleteRequest = nil
+            if let error = result.error { channelDeleteError = L10n.coreError(error, detail: result.detail) }
+            else { navigation.channelSheet.selected = nil }
+        }
+        .alert(L10n.string("channel_delete_title"), isPresented: Binding(
+            get: { deletingChannel != nil }, set: { if !$0 { deletingChannel = nil } }
+        ), presenting: deletingChannel) { selection in
+            Button(L10n.string("action_delete"), role: .destructive) { deleteChannel(selection) }
+            Button(L10n.string("action_cancel"), role: .cancel) {}
+        } message: { selection in
+            Text(L10n.format("channel_delete_message", selection.channel.name))
+        }
+        .alert(L10n.string("error_channel_delete_failed"), isPresented: Binding(
+            get: { channelDeleteError != nil }, set: { if !$0 { channelDeleteError = nil } }
+        )) {
+            Button(L10n.string("action_close"), role: .cancel) {}
+        } message: { Text(channelDeleteError ?? "") }
+        .overlay(alignment: .top) { PokeBanner(client: client) }
+        .sheet(item: $channelReport) { ReportForm(client: client, target: $0) }
+        .sheet(item: $editingChannel) { selection in
+            ChannelEditView(client: client, selection: selection)
+        }
+        .sheet(item: $childChannelCreation) { selection in
+            ChannelCreateView(client: client, selection: selection) { id in
+                childChannelCreation = nil; navigation.channelSheet.selected = nil; channelToReveal = id
+            }
+        }
+        .sheet(item: $movingChannel) { selection in
+            ChannelMoveView(client: client, selection: selection)
+        }
+        .interactiveDismissDisabled(channelDeleteRequest != nil)
+    }
+
     private var bookmarkList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
@@ -2649,6 +2779,7 @@ struct HomeView: View {
                 ForEach(client.bookmarks) { bookmark in
                     HStack {
                         Button {
+                            if welcomePane { connectingID = bookmark.id }
                             client.connectBookmark(bookmark)
                         } label: {
                             HStack(spacing: 12) {
@@ -2679,8 +2810,9 @@ struct HomeView: View {
                                 deletingBookmark = nil
                             }
                         }
-                    }.padding(12).background(palette.card).clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
-                        .padding(.horizontal, 16)
+                    }.padding(12)
+                        .background(welcomePane && client.busy && connectingID == bookmark.id ? palette.selected : palette.card)
+                        .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius)).padding(.horizontal, 16)
                 }
                 Button { showConnect = true } label: { Label { Text(L10n.string("bookmark_add_server")) } icon: { AppIcon(name: "plus", scaledSize: 18) } }
                     .padding(.vertical, 12).padding(.horizontal, 16)
@@ -2691,6 +2823,20 @@ struct HomeView: View {
             }.padding(.top, PageTitle.inset).padding(.bottom, 16)
         }.background(palette.background)
     }
+    private var welcomeDetail: some View {
+        Group {
+            if client.busy {
+                VStack(spacing: 18) {
+                    ProgressView()
+                    Text(L10n.string(client.reconnecting ? "status_reconnecting" : "status_connecting_server"))
+                    if let name = client.bookmarks.first(where: { $0.id == connectingID })?.title {
+                        Text(name).font(.headline).lineLimit(2)
+                    }
+                    Button(L10n.string("action_cancel")) { client.disconnect() }.frame(minHeight: 48)
+                }.padding(24).multilineTextAlignment(.center)
+            } else { empty }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
     private var empty: some View {
         GeometryReader { space in
             ScrollView {
@@ -2698,8 +2844,10 @@ struct HomeView: View {
                     AppIcon(name: "headphones", size: 52).foregroundStyle(palette.muted)
                     Text(L10n.string("empty_title")).font(.system(size: 20, weight: .heavy)).multilineTextAlignment(.center)
                     Text(L10n.string("empty_message")).font(.subheadline).foregroundStyle(palette.muted).multilineTextAlignment(.center)
-                    Button { showConnect = true } label: { Label { Text(L10n.string("action_connect_server")) } icon: { AppIcon(name: "plus", scaledSize: 18) }.padding(.vertical, 5) }
-                        .appProminent(palette).clipShape(Capsule()).padding(.top, 8)
+                    if !welcomePane || client.bookmarks.isEmpty {
+                        Button { showConnect = true } label: { Label { Text(L10n.string("action_connect_server")) } icon: { AppIcon(name: "plus", scaledSize: 18) }.padding(.vertical, 5) }
+                            .appProminent(palette).clipShape(Capsule()).padding(.top, 8)
+                    }
                 }.padding(24).frame(maxWidth: .infinity, minHeight: space.size.height)
             }
         }
@@ -2743,7 +2891,7 @@ struct HomeView: View {
                             .allowsHitTesting(false)
                     } else {
                         ChannelCard(blockedIDs: blockedIDs, channel: channel, members: client.state.clients.filter { $0.channel == channel.id },
-                                    selected: client.currentChannel == channel.id, unread: client.channelUnread(channel)) {
+                                    selected: client.currentChannel == channel.id, unread: client.channelUnread(channel), embedded: tablet && split) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showChannel(channel)
                         } onChat: {
@@ -2779,6 +2927,11 @@ struct HomeView: View {
         guard snapshot.serverConnectionTarget == connection else { return }
         var next = navigation.channelSheet
         guard next.preparePrivateChat(member, channelID: channelID, snapshot: snapshot) else { return }
+        if tablet {
+            next.selected = nil
+            navigation.channelSheet = next
+            return
+        }
         if !split { channelPrivateChatTransition.capture() }
         navigation.channelSheet = next
         let startsNativeDismissal = channelPrivateChatTransition.dismissSheet {
@@ -3141,7 +3294,7 @@ struct HomeView: View {
         .onChange(of: settingsModal) { if $0 { navigation.settingsSelected = false } }
     }
     private func voiceDrawer(availableHeight: CGFloat, footerHeight: CGFloat) -> some View {
-        let travel = Self.drawerTravel(availableHeight: availableHeight)
+        let travel = Self.drawerTravel(availableHeight: availableHeight, tablet: tablet)
         // Move the browser and its drawer together in the first resized frame.
         // Later user drags over a main-pane browser still use the normal spring.
         let transferring = showingFiles && drawerWasSplit != split
@@ -3263,8 +3416,9 @@ struct HomeView: View {
             }
         }
     }
-    static func drawerTravel(availableHeight: CGFloat) -> CGFloat {
+    static func drawerTravel(availableHeight: CGFloat, tablet: Bool = false) -> CGFloat {
         let headerHeight = VoiceDrawerController.headerHeight
+        if tablet { return max(0, availableHeight / 2 - headerHeight) }
         // Reserve a usable scroll area below the header, including native container insets.
         return max(0, min(availableHeight, max(availableHeight * 7 / 10, headerHeight + 48)) - headerHeight)
     }
@@ -5674,6 +5828,7 @@ struct SettingsEntry: View {
 }
 
 struct SettingsDetailPage: View {
+    @Environment(\.settingsContext) private var settingsContext
     @Environment(\.appPalette) private var palette
     let page: SettingsPage
     @EnvironmentObject private var language: LanguageSettings
@@ -5728,7 +5883,7 @@ struct SettingsDetailPage: View {
                 }
             }.settingsContent()
         }.foregroundStyle(palette.text).background(palette.background.ignoresSafeArea())
-            .navigationBarHidden(false).navigationBarTitleDisplayMode(.inline)
+            .navigationBarHidden(settingsContext?.tablet == true).navigationBarTitleDisplayMode(.inline)
             .navigationTitle(L10n.string(page == .language ? "settings_language" : "settings_about"))
     }
 }
@@ -6113,6 +6268,7 @@ private struct ReportForm: View {
 }
 
 private struct BlockedMembers: View {
+    @Environment(\.settingsContext) private var settingsContext
     @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     var body: some View {
@@ -6135,7 +6291,7 @@ private struct BlockedMembers: View {
                 }
             }.settingsContent()
         }.background(palette.background.ignoresSafeArea())
-            .navigationBarHidden(false).navigationTitle(L10n.string("members_blocked")).navigationBarTitleDisplayMode(.inline)
+            .navigationBarHidden(settingsContext?.tablet == true).navigationTitle(L10n.string("members_blocked")).navigationBarTitleDisplayMode(.inline)
     }
 }
 

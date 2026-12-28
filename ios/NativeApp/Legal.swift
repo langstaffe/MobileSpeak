@@ -37,6 +37,15 @@ enum SettingsStep: Hashable {
     case document(LegalDocument)
     case otherComponents
     case component(String)
+
+    var paneTitle: String {
+        switch self {
+        case .document(let document): return document.title
+        case .otherComponents: return L10n.string("legal_other_components")
+        case .component(let name):
+            return name == LicenseCatalog.load()?.notices.name ? L10n.string("legal_third_party_notices") : name
+        }
+    }
 }
 
 struct SettingsControls {
@@ -47,6 +56,7 @@ struct SettingsControls {
 struct SettingsContext {
     let path: Binding<[SettingsStep]>
     let controls: SettingsControls?
+    var tablet = false
     let positions: PaneScrollPositions
     let key: String
     let interacted: () -> Void
@@ -69,7 +79,9 @@ struct SettingsToolbar: ViewModifier {
 
     func body(content: Content) -> some View {
         Group {
-            if let controls = context?.controls {
+            if context?.tablet == true {
+                content.navigationBarHidden(true)
+            } else if let controls = context?.controls {
                 content.toolbar {
                     ToolbarItem(placement: .navigationBarLeading) { controls.leading }
                     ToolbarItem(placement: .navigationBarTrailing) { controls.trailing }
@@ -107,7 +119,7 @@ private struct SettingsPathLink: View {
             if let next {
                 SettingsStepPage(step: next)
                     .modifier(SettingsToolbar())
-                    .environment(\.settingsContext, SettingsContext(path: context.path, controls: context.controls,
+                    .environment(\.settingsContext, SettingsContext(path: context.path, controls: context.controls, tablet: context.tablet,
                         positions: context.positions, key: context.key + "/\(next)",
                         interacted: context.interacted, depth: context.depth + 1))
             }
@@ -204,6 +216,7 @@ extension View {
 }
 
 struct LegalReader: View {
+    @Environment(\.settingsContext) private var settingsContext
     @Environment(\.appPalette) private var palette
     let document: LegalDocument
     @State private var catalog: LicenseCatalog?
@@ -261,7 +274,7 @@ struct LegalReader: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).settingsContent(maxWidth: 760).textSelection(.enabled)
         }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
-            .navigationBarHidden(false).navigationBarTitleDisplayMode(.inline).navigationTitle(document.title)
+            .navigationBarHidden(settingsContext?.tablet == true).navigationBarTitleDisplayMode(.inline).navigationTitle(document.title)
             .task(id: document) { if lines == nil && catalog == nil && !failed { reload() } }
     }
 
