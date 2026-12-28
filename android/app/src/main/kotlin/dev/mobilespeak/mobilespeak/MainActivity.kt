@@ -46,6 +46,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
@@ -779,7 +782,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 ChannelPaneHeader(title, hidden, { chooseSidebar(!hidden) },
                                     member, ui.snapshot.onlineMember(member?.uid),
                                     if (toolActive) closeTool else closeChat.takeIf { member != null },
-                                    settings = tab == 2, membersHidden = membersHidden, toggleMembers = toggleMembers) {
+                                    animateChat = tablet && !toolActive, settings = tab == 2, membersHidden = membersHidden, toggleMembers = toggleMembers) {
                                     IconButton(onClick = { chooseSidebar(false); setDrawerExpanded(true) }) {
                                         Icon(UiIcons.Wave, stringResource(R.string.voice_drawer_expand), Modifier.size(22.dp))
                                     }
@@ -843,8 +846,18 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                     }
                                 }
                             } else if (conversation != null && page.key == "home") {
-                                key(conversation.draftServer, conversation.conversation) {
-                                    ChatScreen(conversation, ui, active = !toolActive && !memberModal && !channelOverlay && !routes.creatingChannel && !navigation.isRunning && !retry,
+                                val chatActive = !toolActive && !memberModal && !channelOverlay &&
+                                    !routes.creatingChannel && !navigation.isRunning && !retry
+                                if (tablet) key(conversation.draftServer) {
+                                    Column(Modifier.fillMaxSize().background(palette.background)
+                                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                                        .imePadding()) {
+                                        header()
+                                        TabletChat(conversation, ui, chatActive, requestPushToTalkPermission,
+                                            ::readingFor, focused) { routes.chatSelected = true }
+                                    }
+                                } else key(conversation.draftServer, conversation.conversation) {
+                                    ChatScreen(conversation, ui, active = chatActive,
                                         requestPermissions = requestPushToTalkPermission, channelReading = readingFor(conversation),
                                         paneHeader = header, showPTT = focused, onInteraction = { routes.chatSelected = true },
                                         onBack = {})
@@ -2459,7 +2472,7 @@ private fun PanelButton(
 @Composable
 private fun ChannelPaneHeader(
     title: String, hidden: Boolean, toggle: () -> Unit, member: Member?, livePeer: Member?, back: (() -> Unit)?,
-    settings: Boolean = false, hasVoice: Boolean = true, membersHidden: Boolean = true, toggleMembers: (() -> Unit)? = null,
+    animateChat: Boolean = false, settings: Boolean = false, hasVoice: Boolean = true, membersHidden: Boolean = true, toggleMembers: (() -> Unit)? = null,
     controls: @Composable RowScope.() -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
@@ -2482,24 +2495,40 @@ private fun ChannelPaneHeader(
             Box(Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
                 Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
                     if (!tablet) PanelButton(hidden, true, settings, toggle)
-                    if (showBack) {
+                    val backButton: @Composable () -> Unit = {
                         Box(Modifier.size(48.dp)
-                            .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button, onClick = back)
+                            .clickable(enabled = back != null, interactionSource = null, indication = ToolbarPressFeedback,
+                                role = Role.Button) { back?.invoke() }
                             .then(if (tablet) Modifier else Modifier.padding(2.dp).background(palette.selected, CircleShape)), contentAlignment = Alignment.Center) {
                             Icon(UiIcons.Back, stringResource(R.string.action_back), Modifier.size(24.dp), tint = palette.text)
                         }
                     }
+                    if (animateChat) {
+                        AnimatedVisibility(showBack, enter = fadeIn(tween(180)) + slideInHorizontally(tween(180)) { -it / 6 },
+                            exit = fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { -it / 6 }) { backButton() }
+                    } else if (showBack) backButton()
                 }
                 val inset = Modifier.align(Alignment.Center).padding(
                     start = if (center) symmetric else leading, end = if (center) symmetric else end)
-                if (member != null) {
-                    Row(inset, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChatPeerTitle(member, livePeer, title)
+                val heading: @Composable (Member?, Member?, String, Modifier) -> Unit = { peer, live, name, modifier ->
+                    if (peer != null) {
+                        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChatPeerTitle(peer, live, name)
+                        }
+                    } else {
+                        Text(name, modifier, style = if (settings && !tablet) AppTypography.navigationTitle else AppTypography.headline,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                } else {
-                    Text(title, inset, style = if (settings && !tablet) AppTypography.navigationTitle else AppTypography.headline,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (animateChat) {
+                    AnimatedContent(Triple(member, livePeer, title), modifier = inset, contentAlignment = Alignment.Center,
+                        contentKey = { it.first?.conversation ?: it.third }, label = "Chat title",
+                        transitionSpec = {
+                            val direction = if (targetState.first == null) -1 else 1
+                            ((fadeIn(tween(130, delayMillis = 85)) + slideInHorizontally(tween(200)) { direction * it / 8 }) togetherWith
+                                (fadeOut(tween(100)) + slideOutHorizontally(tween(130)) { -direction * it / 8 })).using(null)
+                        }) { (peer, live, name) -> heading(peer, live, name, Modifier) }
+                } else heading(member, livePeer, title, inset)
                 Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                     if (voice && !stacked) controls()
                     if (tablet) PanelButton(hidden, true, settings, toggle)
@@ -2512,16 +2541,153 @@ private fun ChannelPaneHeader(
     HorizontalDivider(color = palette.border, thickness = headerDividerThickness)
 }
 
+internal class PaneChatFrame(val list: LazyListState, val history: Modifier, val privateAmount: Float)
+
+@Composable
+private fun TabletChat(
+    target: ChatTarget, ui: SessionUiState, active: Boolean, permissions: () -> Unit,
+    readingFor: (ChatTarget) -> ChatReading, focused: Boolean, onInteraction: () -> Unit,
+) {
+    // Only keep the immediately preceding history. A keyed editor is always
+    // disposed on selection, even when the user reverses a transition.
+    var last by remember { mutableStateOf(target) }
+    val from = remember(target.conversation) { last }
+    val sameLevel = (from.member == null) == (target.member == null)
+    val entering = target.member != null
+    val progress = remember(target.conversation) {
+        Animatable(if (from.conversation == target.conversation) 1f else 0f)
+    }
+    LaunchedEffect(progress) {
+        last = target
+        if (progress.value < 1f) {
+            val duration = if (sameLevel) 180 else if (entering) 320 else 280
+            progress.animateTo(1f, tween(duration, easing = CubicBezierEasing(.2f, 0f, 0f, 1f)))
+        }
+    }
+    val fraction = progress.value
+    val amount = if (sameLevel) { if (entering) 1f else 0f } else if (entering) fraction else 1f - fraction
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        val pages = if (fraction < 1f) listOf(from, target) else listOf(target)
+        for (page in pages) key(page.conversation) {
+            val current = page.conversation == target.conversation
+            val reading = readingFor(page)
+            val list = remember { LazyListState() }
+            var height by remember { mutableIntStateOf(0) }
+            val history = Modifier.graphicsLayer {
+                translationX = size.width * if (page.member == null) -.22f * amount else 1f - amount
+                alpha = when {
+                    sameLevel -> if (current) fraction else 1f - fraction
+                    page.member == null -> 1f - .35f * amount
+                    else -> 1f
+                }
+            }.background(palette.background)
+            if (current) {
+                ChatScreen(target, ui, active, permissions, reading, showPTT = focused, onInteraction = onInteraction,
+                    pane = PaneChatFrame(list, history.onSizeChanged { height = it.height }, amount), onBack = {})
+            } else {
+                val range = ui.unread.ranges[page.conversation]
+                val layer = if (!sameLevel && !entering) 1f else 0f
+                Column(Modifier.fillMaxWidth().height(with(LocalDensity.current) { height.toDp() })
+                    .zIndex(layer).clipToBounds().clearAndSetSemantics { }.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    }) {
+                    ChatHistory(page, ui, chatRows(ui, page), list, range?.first ?: reading.openingDivider.value,
+                        range != null, true, Modifier, history) {}
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun chatRows(ui: SessionUiState, target: ChatTarget) =
+    remember(ui.messages, target.conversation) { ui.messages.filter { it.conversation == target.conversation } }
+
+@Composable
+private fun ColumnScope.ChatHistory(
+    target: ChatTarget, ui: SessionUiState, messages: List<ChatMessage>, listState: LazyListState, first: String?, hasRange: Boolean,
+    embedded: Boolean, messageModifier: Modifier, modifier: Modifier, overlay: @Composable BoxScope.() -> Unit,
+) {
+    val context = LocalContext.current
+    val showsSenderName = target.channel != null
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().then(modifier)) {
+        val bubbleWidth = (maxWidth - 28.dp - 38.dp - 46.dp).coerceIn(40.dp, 560.dp)
+        if (embedded && messages.isEmpty() && !hasRange) {
+            Text(stringResource(R.string.chat_no_messages), Modifier.align(Alignment.Center),
+                style = AppTypography.footnote, color = palette.muted)
+        }
+        val dates = rememberChatDates()
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(14.dp)) {
+            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                val previous = messages.getOrNull(index - 1)
+                val newDay = previous == null || dates.day(previous.timestamp) != dates.day(message.timestamp)
+                val continuation = message.id != first && dates.follows(message, previous)
+                val next = messages.getOrNull(index + 1)
+                val last = next?.id == first || !dates.follows(next, message)
+                val gap = when {
+                    index == 0 -> 2.dp
+                    newDay -> 16.dp
+                    continuation -> 4.dp
+                    else -> 12.dp
+                }
+                Column(Modifier.fillMaxWidth().padding(top = gap)) messageItem@{
+                    if (newDay) {
+                        Text(dates.heading(context, message.timestamp), Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp),
+                            style = AppTypography.footnote.copy(fontWeight = FontWeight.Medium), color = palette.muted)
+                    }
+                    if (message.id == first) {
+                        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HorizontalDivider(Modifier.weight(1f), color = palette.border)
+                            Text(stringResource(R.string.chat_unread_divider), color = palette.muted,
+                                style = AppTypography.footnote.copy(fontWeight = FontWeight.Medium))
+                            HorizontalDivider(Modifier.weight(1f), color = palette.border)
+                        }
+                    }
+                    if (message.poke) {
+                        PokeHistory(message)
+                        return@messageItem
+                    }
+                    val sender = ui.snapshot.onlineMember(message.senderUid)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.own) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
+                        if (!message.own) {
+                            if (!last) Spacer(Modifier.size(30.dp)) else Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender, accessible = !showsSenderName)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Column(Modifier.widthIn(max = bubbleWidth).then(messageModifier), horizontalAlignment = if (message.own) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (showsSenderName && !message.own && !continuation) {
+                                val description = sender?.accessibilityLabel(context) ?: message.senderName
+                                Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted)
+                            }
+                            ChatMessageBody(message, dates)
+                            if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = palette.muted)
+                            if (message.own && message.status == "failed") Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val error = message.error
+                                Icon(UiIcons.Error, stringResource(R.string.chat_send_failed), Modifier.size(12.dp), tint = palette.disconnect)
+                                Text(error?.let { context.localizedCoreError(it, "") } ?: stringResource(R.string.chat_send_failed), fontSize = 11.sp, lineHeight = 13.sp, color = palette.disconnect)
+                            }
+                        }
+                        if (message.own) {
+                            Spacer(Modifier.width(8.dp))
+                            if (!last) Spacer(Modifier.size(30.dp)) else Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender)
+                        }
+                    }
+                }
+            }
+        }
+        overlay()
+    }
+}
+
 @Composable
 internal fun ChatScreen(
     target: ChatTarget, ui: SessionUiState, active: Boolean, requestPermissions: () -> Unit = {},
     channelReading: ChatReading? = null, paneHeader: (@Composable () -> Unit)? = null,
-    showPTT: Boolean = true, onInteraction: () -> Unit = {}, onBack: () -> Unit,
+    showPTT: Boolean = true, onInteraction: () -> Unit = {}, pane: PaneChatFrame? = null, onBack: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val messages = remember(ui.messages, target.conversation) {
-        ui.messages.filter { it.conversation == target.conversation }
-    }
+    val messages = chatRows(ui, target)
     val reading = channelReading ?: retain(target.draftServer, target.conversation) { ChatReading() }
     val token = remember(target.draftServer, target.conversation) { UUID.randomUUID().toString() }
     // A departing page can stay composed. Never reuse its token when it becomes active again.
@@ -2540,7 +2706,7 @@ internal fun ChatScreen(
             if (draft != null) ClientSession.closeChatDraft(draft.token)
         }
     }
-    val listState = remember(reading) { LazyListState() }
+    val listState = pane?.list ?: remember(reading) { LazyListState() }
     val showsSenderName = target.channel != null
     val livePeer = target.conversation.takeIf { it.startsWith("client:") }
         ?.let { ui.snapshot.onlineMember(it.removePrefix("client:")) }
@@ -2675,16 +2841,16 @@ internal fun ChatScreen(
         if (end) reading.capture(listState)
         report(end)
     }
-    Column(Modifier.fillMaxSize().background(palette.background)
-        .pointerInput(paneHeader != null) {
-            if (paneHeader != null) awaitEachGesture {
+    Column(Modifier.fillMaxSize().then(if (pane == null) Modifier.background(palette.background) else Modifier)
+        .pointerInput(paneHeader != null || pane != null) {
+            if (paneHeader != null || pane != null) awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 onInteraction()
             }
         }
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
         .imePadding()) {
-        if (paneHeader != null) paneHeader() else Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
+        if (paneHeader != null) paneHeader() else if (pane == null) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp)) {
             Box(
                 Modifier.align(Alignment.CenterStart).size(48.dp)
                     .clickable(interactionSource = null, indication = ToolbarPressFeedback, role = Role.Button, onClick = onBack)
@@ -2697,71 +2863,8 @@ internal fun ChatScreen(
                 ChatPeerTitle(target.member, livePeer, target.title)
             }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().then(if (active) keyboard.historyModifier() else Modifier)) {
-            val bubbleWidth = (maxWidth - 28.dp - 38.dp - 46.dp).coerceIn(40.dp, 560.dp)
-            if (paneHeader != null && messages.isEmpty() && range == null) {
-                Text(stringResource(R.string.chat_no_messages), Modifier.align(Alignment.Center),
-                    style = AppTypography.footnote, color = palette.muted)
-            }
-            val dates = rememberChatDates()
-            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(14.dp)) {
-                itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
-                    val previous = messages.getOrNull(index - 1)
-                    val newDay = previous == null || dates.day(previous.timestamp) != dates.day(message.timestamp)
-                    val continuation = message.id != first && dates.follows(message, previous)
-                    val next = messages.getOrNull(index + 1)
-                    val last = next?.id == first || !dates.follows(next, message)
-                    val gap = when {
-                        index == 0 -> 2.dp
-                        newDay -> 16.dp
-                        continuation -> 4.dp
-                        else -> 12.dp
-                    }
-                    Column(Modifier.fillMaxWidth().padding(top = gap)) messageItem@{
-                        if (newDay) {
-                            Text(dates.heading(context, message.timestamp), Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp),
-                                style = AppTypography.footnote.copy(fontWeight = FontWeight.Medium), color = palette.muted)
-                        }
-                        if (message.id == first) {
-                            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                HorizontalDivider(Modifier.weight(1f), color = palette.border)
-                                Text(stringResource(R.string.chat_unread_divider), color = palette.muted,
-                                    style = AppTypography.footnote.copy(fontWeight = FontWeight.Medium))
-                                HorizontalDivider(Modifier.weight(1f), color = palette.border)
-                            }
-                        }
-                        if (message.poke) {
-                            PokeHistory(message)
-                            return@messageItem
-                        }
-                        val sender = ui.snapshot.onlineMember(message.senderUid)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.own) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
-                            if (!message.own) {
-                                if (!last) Spacer(Modifier.size(30.dp)) else Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender, accessible = !showsSenderName)
-                                Spacer(Modifier.width(8.dp))
-                            }
-                            Column(Modifier.widthIn(max = bubbleWidth).then(keyboard.message), horizontalAlignment = if (message.own) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (showsSenderName && !message.own && !continuation) {
-                                    val description = sender?.accessibilityLabel(context) ?: message.senderName
-                                    Text(message.senderName, Modifier.clearAndSetSemantics { contentDescription = description }, fontSize = 12.sp, lineHeight = 14.sp, color = palette.muted)
-                                }
-                                ChatMessageBody(message, dates)
-                                if (message.own && message.status == "pending") CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.dp, color = palette.muted)
-                                if (message.own && message.status == "failed") Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    val error = message.error
-                                    Icon(UiIcons.Error, stringResource(R.string.chat_send_failed), Modifier.size(12.dp), tint = palette.disconnect)
-                                    Text(error?.let { context.localizedCoreError(it, "") } ?: stringResource(R.string.chat_send_failed), fontSize = 11.sp, lineHeight = 13.sp, color = palette.disconnect)
-                                }
-                            }
-                            if (message.own) {
-                                Spacer(Modifier.width(8.dp))
-                                if (!last) Spacer(Modifier.size(30.dp)) else Avatar(message.senderName, sender?.avatarPath ?: message.avatarPath, sender?.speaking == true, 30, sender)
-                            }
-                        }
-                    }
-                }
-            }
+        ChatHistory(target, ui, messages, listState, first, range != null, paneHeader != null || pane != null,
+            keyboard.message, (pane?.history ?: Modifier).then(if (active) keyboard.historyModifier() else Modifier)) {
             if (positioned && !atEnd) {
                 JumpToLatest(count, Modifier.align(Alignment.BottomCenter).padding(12.dp)) {
                     if (active && messages.isNotEmpty()) scope.launch {
@@ -2772,7 +2875,7 @@ internal fun ChatScreen(
             }
         }
         HorizontalDivider(color = palette.border, thickness = .5.dp)
-        if (showPTT) PushToTalkBar(ui, requestPermissions, active = active, showTarget = paneHeader == null && !palette.material)
+        if (showPTT) PushToTalkBar(ui, requestPermissions, active = active, showTarget = paneHeader == null && pane == null && !palette.material)
         // Extend the composer surface behind the gesture handle, keeping its content above it.
         Column(Modifier.fillMaxWidth().background(palette.bottom).navigationBarsPadding()) {
             val compact = !showsSenderName && !palette.material && !blockedPeer
@@ -2780,21 +2883,31 @@ internal fun ChatScreen(
                 if (expanded && !showsSenderName && !blockedPeer) 1f else 0f,
                 tween(250, easing = CubicBezierEasing(.42f, 0f, .58f, 1f)), label = "chat actions"
             )
-            val composer = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 760.dp).fillMaxWidth().padding(start = if (compact) 0.dp else 10.dp,
+            val amount = if (blockedPeer) 0f else pane?.privateAmount ?: if (showsSenderName) 0f else 1f
+            val start = if (palette.material) 10.dp else 10.dp * (1f - amount)
+            val composer = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 760.dp).fillMaxWidth().padding(start = start,
                 end = if (compact) 8.dp else 10.dp).padding(vertical = if (compact) 5.dp else 10.dp)
             if (blockedPeer) {
                 Text(stringResource(R.string.error_member_blocked), composer.heightIn(min = 38.dp).wrapContentHeight(), color = palette.muted,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            } else Row(composer, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 10.dp)) {
+            } else Row(composer, verticalAlignment = Alignment.Bottom) {
                 val material = palette.material
                 val sendSize = if (material || compact) 48.dp else 38.dp
-                if (!showsSenderName) {
-                    Box(Modifier.size(48.dp).clickable(interactionSource = null, indication = ToolbarPressFeedback,
-                        role = Role.Button) { focus.clearFocus(); expanded = !expanded }, contentAlignment = Alignment.Center) {
+                if (!showsSenderName || amount > 0f) {
+                    val motion = if (pane == null) Modifier else Modifier.layout { measurable, constraints ->
+                        val button = measurable.measure(constraints)
+                        val slot = button.width + if (material) 10.dp.roundToPx() else 0
+                        layout((slot * amount).roundToInt(), button.height) { button.placeRelative(0, 0) }
+                    }.clipToBounds().alpha(amount).scale(.75f + .25f * amount)
+                    Box(motion.size(48.dp)
+                        .then(if (showsSenderName) Modifier.clearAndSetSemantics {} else Modifier)
+                        .clickable(enabled = !showsSenderName, interactionSource = null, indication = ToolbarPressFeedback,
+                            role = Role.Button) { focus.clearFocus(); expanded = !expanded }, contentAlignment = Alignment.Center) {
                         Icon(UiIcons.Plus, stringResource(if (expanded) R.string.action_close else R.string.chat_actions),
                             Modifier.size(24.dp).rotate(45f * actionsProgress), tint = palette.text)
                     }
                 }
+                if (pane == null && !showsSenderName && material) Spacer(Modifier.width(10.dp))
                 BasicTextField(editor, { value ->
                     if (active && (draft == null || draftOpened) && (value.text == input || draft == null || ClientSession.editChatDraft(draft.token, value.text))) {
                         onInteraction()
@@ -2820,7 +2933,7 @@ internal fun ChatScreen(
                             color = palette.placeholder, fontSize = 17.sp, lineHeight = 20.sp, maxLines = 1)
                         field()
                     } })
-                if (compact) Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(10.dp))
                 PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
                     IconButton(interactionSource = source, enabled = valid, onClick = {
                         if (draft != null && ClientSession.sendChatDraft(draft)) {

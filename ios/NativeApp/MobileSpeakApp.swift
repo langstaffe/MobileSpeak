@@ -1983,6 +1983,7 @@ struct HomeView: View {
     @State private var avatarSelection: AvatarSelectionRequest?
     @State private var channelReport: MemberTarget?
     @State private var memberReport: MemberTarget?
+    @StateObject private var paneMotion = ChatPaneMotion()
     @State private var channelPrivateChatTransition = ChannelPrivateChatTransition()
     @State private var editingChannel: ChannelEditSelection?
     @State private var rootChannelCreation: ChannelCreation?
@@ -2237,12 +2238,14 @@ struct HomeView: View {
         navigation.privateSelected = true
         navigation.privateSource = navigation.tab
         if privatePeer?.conversation == id { return }
+        if tablet && split { paneMotion.capture(to: id, fromPrivate: privatePeer != nil) }
         readings[id].editing = false
         readings[id].actions = false
         navigation.privateChatMember = peer
     }
 
     private func returnToChannel() {
+        if tablet && split { paneMotion.capture(to: currentChat?.conversation, fromPrivate: true) }
         if let id = privatePeer?.conversation { readings[id].editing = false }
         navigation.privateChatMember = nil
         navigation.privateSelected = false
@@ -2253,6 +2256,7 @@ struct HomeView: View {
         let id = peer.conversation ?? ""
         return ChatView(client: client, title: peer.name, conversation: id, member: peer,
                         embedded: embedded, windowed: windowLayout.windowed,
+                        paneMotion: embedded && tablet ? paneMotion : nil,
                         activePage: !chatCovered && embedded == split && privatePeer?.conversation == id,
                         showPTT: !embedded || focused, reading: readings[id],
                         onInteraction: {
@@ -2317,6 +2321,19 @@ struct HomeView: View {
         navigation.tab == 2 && !toolActive && navigation.settings == .about && !navigation.aboutPath.isEmpty
     }
 
+    private var paneChatID: String? {
+        guard tablet, !toolActive, navigation.tab != 2 else { return nil }
+        return privatePeer?.conversation ?? currentChat?.conversation
+    }
+
+    private var paneTitleTransition: AnyTransition {
+        guard paneChatID != nil else { return .identity }
+        let fade: AnyTransition = reduceMotion ? .opacity :
+            .opacity.combined(with: .offset(x: privatePeer == nil ? -12 : 12))
+        return .asymmetric(insertion: fade.animation(.easeOut(duration: 0.13).delay(0.085)),
+                           removal: fade.animation(.easeIn(duration: 0.10)))
+    }
+
     private var paneHeader: some View {
         let hasMembers = membersChannel != nil
         let files = showingFiles
@@ -2325,21 +2342,25 @@ struct HomeView: View {
         let settings = navigation.tab == 2 && !toolActive
         let inset: CGFloat = hasMembers ? 114 : 66
         return ZStack {
-            if settings {
-                Text(settingsTitle).font(.headline).lineLimit(1).padding(.horizontal, inset)
-                    .accessibilityAddTraits(.isHeader)
-            } else if files || events != nil {
-                Text(L10n.string(files ? "files_title" : "server_events_title"))
-                    .font(.headline).lineLimit(1)
-                    .padding(.horizontal, tablet ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
-            } else if let peer = privatePeer {
-                ChatPeerTitle(member: peer, live: client.state.onlineMember(uid: peer.uid))
-                    .padding(.horizontal, tablet ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
-            } else {
-                Text(currentChat?.name ?? "").font(.headline).lineLimit(1)
-                    .padding(.horizontal, tablet ? inset : focused ? (hasMembers ? 216 : 168) : (hasMembers ? 66 : 58))
-                    .accessibilityAddTraits(.isHeader)
+            Group {
+                if settings {
+                    Text(settingsTitle).font(.headline).lineLimit(1).padding(.horizontal, inset)
+                        .accessibilityAddTraits(.isHeader)
+                } else if files || events != nil {
+                    Text(L10n.string(files ? "files_title" : "server_events_title"))
+                        .font(.headline).lineLimit(1)
+                        .padding(.horizontal, tablet ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
+                } else if let peer = privatePeer {
+                    ChatPeerTitle(member: peer, live: client.state.onlineMember(uid: peer.uid))
+                        .padding(.horizontal, tablet ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
+                } else {
+                    Text(currentChat?.name ?? "").font(.headline).lineLimit(1)
+                        .padding(.horizontal, tablet ? inset : focused ? (hasMembers ? 216 : 168) : (hasMembers ? 66 : 58))
+                        .accessibilityAddTraits(.isHeader)
+                }
             }
+            .id(paneChatID)
+            .transition(paneTitleTransition)
             HStack(spacing: 0) {
                 if !tablet { sidebarButton }
                 if settingsChild || (!settings && (toolActive || privatePeer != nil)) {
@@ -2354,6 +2375,7 @@ struct HomeView: View {
                             .frame(width: 48, height: 48).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel(L10n.string("action_back"))
                         .accessibilityIdentifier(files ? "files-back" : "pane-back")
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: -8)))
                 }
                 Spacer(minLength: 0)
                 if tablet { sidebarButton }
@@ -2369,7 +2391,8 @@ struct HomeView: View {
 
     private func channelPage(_ channel: Channel, embedded: Bool) -> some View {
         ChatView(client: client, title: channel.name, conversation: channel.conversation, channel: channel,
-                 embedded: embedded, activePage: !chatCovered && embedded == split,
+                 embedded: embedded, paneMotion: embedded && tablet ? paneMotion : nil,
+                 activePage: !chatCovered && embedded == split,
                  showPTT: !embedded || focused, reading: readings[channel.conversation],
                  onInteraction: {
                      if split && privatePeer == nil && currentChat?.conversation == channel.conversation &&
@@ -2423,6 +2446,7 @@ struct HomeView: View {
     private var chatPane: some View {
         VStack(spacing: 0) {
             paneHeader
+                .animation(paneChatID == nil ? nil : .easeOut(duration: 0.2), value: paneChatID)
             if !palette.glass { Divider() }
             if focused { HomeErrorBanner(message: client.error) { client.error = nil } }
             if let target = navigation.serverEventsTarget {
@@ -2891,6 +2915,9 @@ struct HomeView: View {
                         } onChat: {
                             guard navigation.channelChat == nil || toolActive,
                                   client.state.currentChannelConversation == channel.conversation else { return }
+                            if tablet && split && !toolActive && privatePeer != nil {
+                                paneMotion.capture(to: channel.conversation, fromPrivate: true)
+                            }
                             navigation.leaveTools()
                             navigation.privateChatMember = nil
                             navigation.privateSelected = false
@@ -4419,7 +4446,7 @@ private struct ChatActionsButtonStyle: ButtonStyle {
 }
 
 // Only the drawer needs per-frame layout. Keep the composer outside its animation.
-private struct ChatActionsMotion<Content: View>: View, Animatable {
+private struct ChatMotionProgress<Content: View>: View, Animatable {
     var animatableData: CGFloat
     let content: (CGFloat) -> Content
 
@@ -4675,6 +4702,52 @@ private struct ChatPeerTitle: View {
     }
 }
 
+// Keep only the visible history pixels during a pane change. The old editor,
+// scroll observer and read receipt token leave with their keyed ChatView.
+@MainActor final class ChatPaneMotion: ObservableObject {
+    weak var viewport: UIView?
+    struct Departure {
+        let image: UIView
+        let destination: String
+        let wasPrivate: Bool
+    }
+    @Published private(set) var departure: Departure?
+
+    func clear(_ image: UIView) {
+        if departure?.image === image { departure = nil }
+    }
+
+    func capture(to destination: String?, fromPrivate: Bool) {
+        departure = nil
+        guard let destination, let viewport, let window = viewport.window,
+              window.rootViewController?.presentedViewController == nil else { return }
+        let rect = viewport.convert(viewport.bounds, to: window).intersection(window.bounds)
+        guard !rect.isEmpty, let image = window.resizableSnapshotView(
+            from: rect, afterScreenUpdates: false, withCapInsets: .zero) else { return }
+        departure = Departure(image: image, destination: destination, wasPrivate: fromPrivate)
+        // Discard even if navigation is immediately interrupted by a reflow.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak image] in
+            if let image { self?.clear(image) }
+        }
+    }
+}
+
+private struct ChatPaneViewport: UIViewRepresentable {
+    let motion: ChatPaneMotion
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        motion.viewport = view
+        return view
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+private struct ChatPaneStill: UIViewRepresentable {
+    let image: UIView
+    func makeUIView(context: Context) -> UIView { image }
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
 struct ChatView: View {
     @Environment(\.sizeCategory) private var category
     @State private var positioned = false
@@ -4695,6 +4768,8 @@ struct ChatView: View {
     var channel: Channel? = nil
     var embedded = false
     var windowed = false
+    var paneMotion: ChatPaneMotion?
+    @State private var arrived = false
     var activePage = true
     var showPTT = true
     var reading: ChannelReading?
@@ -4722,7 +4797,7 @@ struct ChatView: View {
         reduceMotion ? nil : .timingCurve(0.42, 0, 0.58, 1, duration: 0.25)
     }
 
-    private var chatControls: some View {
+    private func chatControls(privateAmount: CGFloat) -> some View {
         let editorToken = draftToken
         let showsActions = member != nil && !client.isBlocked(member?.uid)
         let sendEnabled = available && editorToken != nil &&
@@ -4736,8 +4811,8 @@ struct ChatView: View {
                         .frame(maxWidth: .infinity, minHeight: 38).padding(10)
                         .appGlass(palette, radius: 22)
                 } else {
-                    HStack(alignment: .bottom, spacing: palette.glass ? 8 : 0) {
-                        if member != nil {
+                    HStack(alignment: .bottom, spacing: palette.glass ? 8 * privateAmount : 0) {
+                        if member != nil || privateAmount > 0 {
                             Button {
                                 historyScroll.scroll?.window?.endEditing(false)
                                 onInteraction()
@@ -4754,6 +4829,11 @@ struct ChatView: View {
                             .buttonStyle(ChatActionsButtonStyle())
                             .foregroundStyle(palette.text)
                             .appGlass(palette, radius: 22, interactive: true)
+                            .disabled(member == nil)
+                            .accessibilityHidden(member == nil)
+                            .scaleEffect(0.75 + 0.25 * privateAmount)
+                            .opacity(privateAmount)
+                            .frame(width: max(0, 44 * privateAmount))
                             .accessibilityLabel(expanded ? L10n.string("action_close") + " " + L10n.string("chat_actions") : L10n.string("chat_actions"))
                         }
                         HStack(alignment: .bottom, spacing: palette.glass ? 0 : 10) {
@@ -4784,7 +4864,7 @@ struct ChatView: View {
                         }
                         .appGlass(palette, radius: 22)
                     }
-                    .padding(.leading, palette.glass || member != nil ? 0 : 10)
+                    .padding(.leading, palette.glass ? 0 : 10 * (1 - privateAmount))
                     .padding(.trailing, palette.glass ? 0 : 10)
                     .padding(.vertical, palette.glass ? 0 : member == nil ? 10 : 7)
                 }
@@ -4795,7 +4875,7 @@ struct ChatView: View {
             .frame(maxWidth: .infinity)
             .background(palette.glass ? .clear : palette.bottom)
             if showsActions {
-                ChatActionsMotion(animatableData: expanded ? 1 : 0) { progress in
+                ChatMotionProgress(animatableData: expanded ? 1 : 0) { progress in
                     actionsPanel(progress: progress)
                 }
                 .animation(actionsAnimation, value: expanded)
@@ -4907,20 +4987,62 @@ struct ChatView: View {
         .frame(height: Self.headerHeight)
     }
 
+    private func measuredControls(_ amount: CGFloat) -> some View {
+        chatControls(privateAmount: amount)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: ChatControlsHeightKey.self, value: proxy.size.height)
+            })
+            .onPreferenceChange(ChatControlsHeightKey.self) { controlsHeight = $0 }
+    }
+
     private var chatContent: some View {
-        history
-            .overlay(alignment: .bottom) {
-                chatControls
-                    .background(GeometryReader { proxy in
-                        Color.clear.preference(key: ChatControlsHeightKey.self, value: proxy.size.height)
-                    })
-                    .onPreferenceChange(ChatControlsHeightKey.self) { controlsHeight = $0 }
+        history.overlay(alignment: .bottom) { measuredControls(member == nil ? 0 : 1) }
+    }
+
+    private func movingContent(_ paneMotion: ChatPaneMotion) -> some View {
+        let isPrivate = member != nil
+        let departure = paneMotion.departure
+        let previousHistory = departure?.destination == conversation ? departure?.image : nil
+        let moving = previousHistory != nil && !reduceMotion && departure?.wasPrivate != isPrivate
+        let amount: CGFloat = isPrivate ? 1 : 0
+        return ChatMotionProgress(animatableData: arrived || previousHistory == nil ? 1 : 0) { progress in
+            let fraction = moving ? (isPrivate ? progress : 1 - progress) : amount
+            return GeometryReader { bounds in
+                let width = bounds.size.width
+                history
+                    .background(palette.background)
+                    .offset(x: moving ? width * (isPrivate ? 1 - progress : -0.22 * (1 - progress)) : 0)
+                    .opacity(moving ? 1 : progress)
+                    .zIndex(isPrivate && moving ? 1 : 0)
+                if let previousHistory {
+                    ChatPaneStill(image: previousHistory)
+                        .frame(width: width, height: max(0, bounds.size.height - controlsHeight))
+                        .offset(x: moving ? width * (isPrivate ? -0.22 : 1) * progress : 0)
+                        .opacity(moving ? (isPrivate ? 1 - 0.35 * progress : 1) : 1 - progress)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
+            .clipped()
+            .overlay {
+                ChatPaneViewport(motion: paneMotion)
+                    .padding(.bottom, controlsHeight).allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottom) { measuredControls(fraction) }
+        }
+        .task(id: previousHistory != nil) {
+            guard let previousHistory else { return }
+            let duration = moving ? (isPrivate ? 0.32 : 0.28) : 0.18
+            withAnimation(.timingCurve(0.2, 0, 0, 1, duration: duration)) { arrived = true }
+            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+            paneMotion.clear(previousHistory)
+        }
     }
 
     var body: some View {
         Group {
-            if embedded {
+            if let paneMotion {
+                movingContent(paneMotion)
+            } else if embedded {
                 chatContent
             } else if #available(iOS 26, *), let member {
                 // Keep the same hidden navigation bar as Home. During interactive
