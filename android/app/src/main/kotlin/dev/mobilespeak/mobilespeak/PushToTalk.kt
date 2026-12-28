@@ -16,6 +16,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
@@ -23,13 +24,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 // One physical press owns one core token; leaving the hit rectangle ends it permanently.
 internal class PushToTalkHold(private val submit: (Boolean, String) -> Unit) {
@@ -47,16 +52,47 @@ internal class PushToTalkHold(private val submit: (Boolean, String) -> Unit) {
     }
 }
 
+// The two bars keep their natural layout (including permission prompts and the IME).
+// Only the inert face travels between them, above both clipped panes.
+internal class TalkMotion(private val sidebar: State<Float>) {
+    private var homeY by mutableFloatStateOf(0f)
+    private var chatY by mutableFloatStateOf(0f)
+    private var originY by mutableFloatStateOf(0f)
+
+    fun bar(home: Boolean) = Modifier.alpha(if (home) sidebar.value else 1f - sidebar.value)
+        .clearAndSetSemantics {}
+
+    fun slot(home: Boolean) = Modifier.onPlaced {
+        val y = it.positionInRoot().y
+        if (home) homeY = y else chatY = y
+    }.alpha(0f)
+
+    @Composable
+    fun Overlay(ui: SessionUiState, area: WindowLayout.PairArea, members: Float, sides: WindowInsets) {
+        val reveal = sidebar.value
+        val full = area.bounds.width - (area.bounds.right - area.chat.right) * members
+        val width = full + (area.left.width - full) * reveal
+        Box(Modifier.windowInsetsPadding(sides).onPlaced { originY = it.positionInRoot().y }
+            .offset { IntOffset(0, (chatY + (homeY - chatY) * reveal - originY).roundToInt()) }
+            .width(width.dp).padding(horizontal = 20.dp).clearAndSetSemantics {}) {
+            PushToTalkButton(ui, interactive = false)
+        }
+    }
+}
+
 @Composable
 internal fun PushToTalkBar(
     ui: SessionUiState,
     requestPermission: () -> Unit,
     active: Boolean = true,
     showTarget: Boolean = false,
+    motion: TalkMotion? = null,
+    home: Boolean = false,
     onTransmit: (Boolean, String) -> Unit = ClientSession::pushToTalk,
 ) {
     if (ui.speech.mode != "push_to_talk") return
-    Column(Modifier.fillMaxWidth().background(palette.bottom).padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 8.dp),
+    val bar = motion?.bar(home) ?: Modifier
+    Column(bar.fillMaxWidth().background(palette.bottom).padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 4.dp else 8.dp)) {
         if (showTarget) {
@@ -66,8 +102,9 @@ internal fun PushToTalkBar(
                 else stringResource(R.string.voice_target_unavailable), fontSize = 13.sp, lineHeight = 16.sp,
                 color = palette.muted, textAlign = TextAlign.Start, modifier = Modifier.fillMaxWidth())
         }
-        PushToTalkButton(ui, active, onTransmit)
-        if (!ui.microphonePermission && ui.snapshot.status == "connected" && !ui.microphoneMuted && !ui.deafened) TextButton(enabled = active, onClick = requestPermission,
+        if (motion == null) PushToTalkButton(ui, active, onTransmit = onTransmit)
+        else Box(motion.slot(home)) { PushToTalkButton(ui, active, interactive = false) }
+        if (!ui.microphonePermission && ui.snapshot.status == "connected" && !ui.microphoneMuted && !ui.deafened) TextButton(enabled = active && motion == null, onClick = requestPermission,
             modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
             Text(stringResource(R.string.voice_grant_microphone), fontSize = 13.sp, textAlign = TextAlign.Center)
         }
@@ -78,6 +115,7 @@ internal fun PushToTalkBar(
 internal fun PushToTalkButton(
     ui: SessionUiState,
     active: Boolean = true,
+    interactive: Boolean = true,
     onTransmit: (Boolean, String) -> Unit = ClientSession::pushToTalk,
 ) {
     val enabled = active && ui.speech.available && ui.microphonePermission && !ui.microphoneMuted && !ui.deafened && ui.audioProcessingStatus != "switching"
@@ -112,8 +150,7 @@ internal fun PushToTalkButton(
         if (!palette.material) 14.dp else if (pressed) 18.dp else 36.dp,
         MaterialTheme.motionScheme.fastSpatialSpec(), label = "PTT corner")
     val overlay = if (palette.material) foreground else Color.White
-    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(RoundedCornerShape(radius)).background(background)
-        .drawWithContent { drawContent(); if (shade > 0f) drawRect(overlay.copy(alpha = shade)) }
+    val input = if (!interactive) Modifier else Modifier
         .testTag("push-to-talk")
         .clearAndSetSemantics {
             role = Role.Button
@@ -160,7 +197,10 @@ internal fun PushToTalkButton(
                     }
                 }
             } finally { stop() }
-        }.padding(horizontal = 16.dp, vertical = 10.dp),
+        }
+    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(RoundedCornerShape(radius)).background(background)
+        .drawWithContent { drawContent(); if (shade > 0f) drawRect(overlay.copy(alpha = shade)) }
+        .then(input).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         if (loading) {
             CircularWavyProgressIndicator(Modifier.size(28.dp), color = foreground, trackColor = foreground.copy(alpha = .18f))

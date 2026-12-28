@@ -1496,6 +1496,7 @@ struct PushToTalkButton: View {
     let begin: () -> String?
     let end: (String) -> Void
     var switching = false
+    var interactive = true
     var body: some View {
         let loading = switching && palette.glass && !transmitting
         let title = L10n.string(loading ? "settings_audio_switching" : transmitting ? "voice_push_to_talk_active" : "voice_push_to_talk_hold")
@@ -1519,7 +1520,9 @@ struct PushToTalkButton: View {
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(!available)
-        .background(PushToTalkTouchObserver(available: available, token: token, begin: begin, end: end))
+        .background {
+            if interactive { PushToTalkTouchObserver(available: available, token: token, begin: begin, end: end) }
+        }
         .accessibilityIdentifier("push-to-talk")
         .accessibilityLabel(title)
         .accessibilityHint(L10n.string("voice_push_to_talk_hint"))
@@ -1647,19 +1650,95 @@ final class PushToTalkTouchRecognizer: UIGestureRecognizer, UIGestureRecognizerD
     override func reset() { releasePress(); super.reset() }
 }
 
+private extension PushToTalkButton {
+    @MainActor init(client: Client, active: Bool, interactive: Bool) {
+        let switching = client.audioProcessingStatus == "switching"
+        self.init(available: active && client.speech.available && !switching && !client.muted &&
+                    !client.audioBusy && !client.needsMicrophonePermission,
+                  transmitting: client.speech.transmitting, token: client.speech.token,
+                  begin: client.beginPushToTalk, end: { client.endPushToTalk(token: $0) },
+                  switching: switching, interactive: interactive)
+    }
+}
+
+private enum TalkSlot { case sidebar, chat }
+private struct TalkBounds: PreferenceKey {
+    static let defaultValue: [TalkSlot: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [TalkSlot: Anchor<CGRect>], nextValue: () -> [TalkSlot: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+private struct TalkProgress: EnvironmentKey {
+    static let defaultValue: TalkProgress? = nil
+    let fraction: CGFloat
+    let locked: Bool
+    var moving: Bool { fraction > 0 && fraction < 1 }
+}
+
+// Measure both destinations in the same coordinate space. The sidebar slides offscreen,
+// so only its width and vertical position belong to the stationary leading edge.
+private struct TalkTransition: AnimatableModifier {
+    @Environment(\.appPalette) private var palette
+    let client: Client
+    let enabled: Bool
+    let focused: Bool
+    let sidebarOpening: Bool
+    var animatableData: CGFloat
+
+    func body(content: Content) -> some View {
+        let t = animatableData
+        // The sidebar hit-test guard outlasts its slide. Keep the resting tint while
+        // the window-level recognizer is detached, including on the first frame.
+        let phase = TalkProgress(fraction: t, locked: sidebarOpening || t != (focused ? 1 : 0))
+        content.environment(\.talkProgress, enabled ? phase : nil)
+            .overlayPreferenceValue(TalkBounds.self) { bounds in
+                if enabled && phase.moving, let left = bounds[.sidebar], let right = bounds[.chat] {
+                    GeometryReader { proxy in
+                        let start = proxy[left], end = proxy[right]
+                        let inset = PushToTalkBar.inset(inGlassDrawer: false)
+                        let homeInset = PushToTalkBar.inset(inGlassDrawer: palette.glass)
+                        let leading = homeInset + (inset - homeInset) * t
+                        let width = start.width + (end.maxX - inset - start.width) * t
+                        PushToTalkButton(client: client, active: true, interactive: false)
+                            .frame(width: width)
+                            .position(x: leading + width / 2, y: start.midY + (end.midY - start.midY) * t)
+                    }
+                    .transaction { $0.animation = nil }
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
+private extension EnvironmentValues {
+    var talkProgress: TalkProgress? {
+        get { self[TalkProgress.self] }
+        set { self[TalkProgress.self] = newValue }
+    }
+}
+
 struct PushToTalkBar: View {
     @Environment(\.appPalette) private var palette
     @Environment(\.sizeCategory) private var sizeCategory
+    @Environment(\.talkProgress) private var progress
     @ObservedObject var client: Client
     var inGlassDrawer = false
     var active = true
+    var sidebar = false
+
+    static func inset(inGlassDrawer: Bool) -> CGFloat { inGlassDrawer ? 22 : 20 }
+
     var body: some View {
-        if client.speech.mode == .pushToTalk {
+        let moving = progress?.moving == true
+        let locked = progress?.locked == true
+        let opacity = progress.map { sidebar ? 1 - $0.fraction : $0.fraction } ?? 1
+        if client.speech.mode == .pushToTalk && opacity > 0 {
             VStack(spacing: sizeCategory.isAccessibilityCategory ? 4 : 8) {
-                PushToTalkButton(available: active && client.speech.available && client.audioProcessingStatus != "switching" && !client.muted && !client.audioBusy && !client.needsMicrophonePermission,
-                    transmitting: client.speech.transmitting, token: client.speech.token,
-                    begin: client.beginPushToTalk, end: { client.endPushToTalk(token: $0) },
-                    switching: client.audioProcessingStatus == "switching")
+                PushToTalkButton(client: client, active: active, interactive: !locked)
+                    .anchorPreference(key: TalkBounds.self, value: .bounds) { moving ? [sidebar ? .sidebar : .chat: $0] : [:] }
+                    .opacity(moving ? 0 : 1)
+                    .animation(nil, value: moving)
                 if client.connected && !client.muted && client.needsMicrophonePermission {
                     let permission = Button {
                         Task { await client.requestPushToTalkPermission() }
@@ -1679,10 +1758,12 @@ struct PushToTalkBar: View {
                     }
                 }
             }
-            .padding(.horizontal, inGlassDrawer ? 22 : 20)
+            .padding(.horizontal, Self.inset(inGlassDrawer: inGlassDrawer))
             .padding(.top, inGlassDrawer ? 0 : 12).padding(.bottom, inGlassDrawer ? 10 : 8)
             .fixedSize(horizontal: false, vertical: true)
             .background(palette.glass ? .clear : palette.bottom)
+            .opacity(opacity)
+            .allowsHitTesting(!locked).accessibilityHidden(moving)
         }
     }
 }
@@ -2054,7 +2135,7 @@ struct HomeView: View {
     // The raw touch recognizer lives on UIWindow and does not inherit
     // SwiftUI hit testing while the sidebar slides into place.
     private var homePTTActive: Bool {
-        !sidebarOpening && !modalPresented && !compactSettings && !settingsModal &&
+        (animatesTalk || (!sidebarOpening && !focused)) && !modalPresented && !compactSettings && !settingsModal &&
             (split || showingFiles || (navigation.serverEventsTarget == nil &&
                 !navigation.privateSelected && navigation.channelChat == nil))
     }
@@ -2067,7 +2148,9 @@ struct HomeView: View {
         } else {
             // On short screens the PTT permission prompt can wrap and squeeze the drawer below 44 pt.
             let compactPTT = viewportHeight < 600 && sizeCategory.isAccessibilityCategory && client.speech.mode == .pushToTalk
-            if !focused { PushToTalkBar(client: client, active: homePTTActive).transition(.identity) }
+            if !focused || animatesTalk {
+                PushToTalkBar(client: client, active: homePTTActive, sidebar: true).transition(.identity)
+            }
             HStack {
                 navigation(L10n.string("tab_channels"), "channels", 0)
                 navigation(L10n.string("tab_members"), "members", 1)
@@ -2127,7 +2210,10 @@ struct HomeView: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if palette.glass && !focused { PushToTalkBar(client: client, inGlassDrawer: true, active: homePTTActive).transition(.identity) }
+                    if palette.glass && (!focused || animatesTalk) {
+                        PushToTalkBar(client: client, inGlassDrawer: true, active: homePTTActive, sidebar: true)
+                            .transition(.identity)
+                    }
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -2160,6 +2246,13 @@ struct HomeView: View {
             client.state.serverConnectionTarget != nil || NavigationSession(client.state).retrying(navigation.connection)) == .double
     }
     private var focused: Bool { split && sidebarHidden && !welcomePane }
+    private var sidebarAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: tablet ? 0.28 : 0.24)
+    }
+    private var animatesTalk: Bool {
+        split && !reduceMotion && !welcomePane && !toolActive && navigation.tab != 2 &&
+            client.speech.mode == .pushToTalk && (privatePeer != nil || currentChat != nil)
+    }
     private var settingsModal: Bool { nicknamePresented || avatarClearPresented || avatarSelection != nil }
     private var compactSettings: Bool {
         !split && navigation.tab == 2 && navigation.settingsSelected && !settingsModal && !toolActive
@@ -2206,7 +2299,7 @@ struct HomeView: View {
             navigation.drawerExpanded = false
             selectVisibleContent()
         }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: tablet ? 0.28 : 0.24)) { sidebarHidden = hidden }
+        withAnimation(sidebarAnimation) { sidebarHidden = hidden }
     }
 
     private func selectTab(_ index: Int) {
@@ -2258,7 +2351,7 @@ struct HomeView: View {
                         embedded: embedded, windowed: windowLayout.windowed,
                         paneMotion: embedded && tablet ? paneMotion : nil,
                         activePage: !chatCovered && embedded == split && privatePeer?.conversation == id,
-                        showPTT: !embedded || focused, reading: readings[id],
+                        showPTT: !embedded || focused || animatesTalk, reading: readings[id],
                         onInteraction: {
                             if split && !navigation.privateSelected && privatePeer?.conversation == id {
                                 navigation.privateSelected = true
@@ -2393,7 +2486,7 @@ struct HomeView: View {
         ChatView(client: client, title: channel.name, conversation: channel.conversation, channel: channel,
                  embedded: embedded, paneMotion: embedded && tablet ? paneMotion : nil,
                  activePage: !chatCovered && embedded == split,
-                 showPTT: !embedded || focused, reading: readings[channel.conversation],
+                 showPTT: !embedded || focused || animatesTalk, reading: readings[channel.conversation],
                  onInteraction: {
                      if split && privatePeer == nil && currentChat?.conversation == channel.conversation &&
                          navigation.channelChat?.conversation != channel.conversation {
@@ -2415,7 +2508,7 @@ struct HomeView: View {
                 .modifier(SidebarReveal(width: split ? width : nil, tablet: tablet, fraction: focused ? 0 : 1))
                 .allowsHitTesting(!focused && !sidebarOpening)
                 .hidePaneFromAccessibility(focused)
-                .animation(reduceMotion ? nil : .easeInOut(duration: tablet ? 0.28 : 0.24), value: focused)
+                .animation(sidebarAnimation, value: focused)
                 .task(id: sidebarOpening) {
                     guard sidebarOpening else { return }
                     try? await Task.sleep(nanoseconds: tablet ? 300_000_000 : 260_000_000)
@@ -2528,6 +2621,9 @@ struct HomeView: View {
     var body: some View {
         GeometryReader { proxy in
             panes(proxy)
+                .modifier(TalkTransition(client: client, enabled: animatesTalk, focused: focused,
+                                         sidebarOpening: sidebarOpening, animatableData: focused ? 1 : 0))
+                .animation(animatesTalk ? sidebarAnimation : nil, value: focused)
                 .onAppear { viewportHeight = proxy.size.height }
                 .onChange(of: proxy.size.height) { viewportHeight = $0 }
         }

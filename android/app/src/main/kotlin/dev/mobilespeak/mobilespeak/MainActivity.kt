@@ -662,20 +662,28 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                     tab == 0 -> "channels:$connectionKey"
                     else -> "members:$connectionKey"
                 }
-                val reveal by animateFloatAsState(if (hidden) 0f else 1f, tween(if (tablet) 280 else 240), label = "Channel sidebar")
+                val targetReveal = if (hidden) 0f else 1f
+                val chatTalk = area != null && !welcomePane && !toolActive && !settingsPane && conversation != null &&
+                    page.key == "home" && ui.speech.mode == "push_to_talk"
+                val easing = if (chatTalk) CubicBezierEasing(.42f, 0f, .58f, 1f) else FastOutSlowInEasing
+                val reveal = animateFloatAsState(targetReveal, tween(if (tablet) 280 else 240, easing = easing),
+                    label = "Channel sidebar")
                 val welcome = !split && window?.supportsTwo == true && owner == null && tab != 2
                 val safeSides = WindowInsets.safeDrawing.union(WindowInsets.systemBarsIgnoringVisibility).only(WindowInsetsSides.Horizontal)
+                val fraction = if (window?.folds?.isNotEmpty() == true) targetReveal else reveal.value
+                val motion = if (chatTalk && fraction != targetReveal) {
+                    remember(reveal) { TalkMotion(reveal) }
+                } else null
                 Row(Modifier.fillMaxSize().then(if (split || welcome) Modifier.windowInsetsPadding(safeSides) else Modifier),
                     horizontalArrangement = Arrangement.Center) {
                     val leftWidth = area?.left?.width?.dp ?: 0.dp
-                    val fraction = if (window?.folds?.isNotEmpty() == true) (if (hidden) 0f else 1f) else reveal
                     val homeModifier = when {
                         split -> Modifier.width(leftWidth * fraction).clipToBounds()
                             .wrapContentWidth(Alignment.End, unbounded = true).width(leftWidth)
                         welcome -> Modifier.widthIn(max = 560.dp)
                         else -> Modifier
                     }
-                    if (!focused || fraction > 0f) {
+                    if (!focused || fraction > 0f || motion != null) {
                         Scaffold(
                             containerColor = palette.background,
                             contentColor = palette.text,
@@ -699,7 +707,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 // Share the same baseline, moving both themes up together above taller system bars.
                                 val navigationInsets = WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets(bottom = 24.dp))
                                 Column(Modifier.background(palette.bottom).windowInsetsPadding(navigationInsets)) {
-                                    if (!focused) PushToTalkBar(ui, requestPushToTalkPermission,
+                                    if (!focused || motion != null) PushToTalkBar(ui, requestPushToTalkPermission, motion = motion, home = true,
                                         active = page.key == "home" && !navigation.isRunning && !settingsModal && !detailModal && !memberModal && !browser.presenting && !routes.creatingChannel &&
                                             editingBookmark == null && !showNewBookmark && deletingBookmark == null && selectedChannel == null)
                                     AppNavigationBar {
@@ -854,12 +862,12 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                         .imePadding()) {
                                         header()
                                         TabletChat(conversation, ui, chatActive, requestPushToTalkPermission,
-                                            ::readingFor, focused) { routes.chatSelected = true }
+                                            ::readingFor, focused, motion) { routes.chatSelected = true }
                                     }
                                 } else key(conversation.draftServer, conversation.conversation) {
                                     ChatScreen(conversation, ui, active = chatActive,
                                         requestPermissions = requestPushToTalkPermission, channelReading = readingFor(conversation),
-                                        paneHeader = header, showPTT = focused, onInteraction = { routes.chatSelected = true },
+                                        paneHeader = header, showPTT = focused, talkMotion = motion, onInteraction = { routes.chatSelected = true },
                                         onBack = {})
                                 }
                             } else {
@@ -896,6 +904,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                         }
                     }
                 }
+                if (motion != null && area != null) motion.Overlay(ui, area, memberFraction, safeSides)
             }
             if (target.key == "home" && channelOverlay) {
                 // Keep the backdrop in one window throughout the handoff.
@@ -2546,7 +2555,7 @@ internal class PaneChatFrame(val list: LazyListState, val history: Modifier, val
 @Composable
 private fun TabletChat(
     target: ChatTarget, ui: SessionUiState, active: Boolean, permissions: () -> Unit,
-    readingFor: (ChatTarget) -> ChatReading, focused: Boolean, onInteraction: () -> Unit,
+    readingFor: (ChatTarget) -> ChatReading, focused: Boolean, motion: TalkMotion?, onInteraction: () -> Unit,
 ) {
     // Only keep the immediately preceding history. A keyed editor is always
     // disposed on selection, even when the user reverses a transition.
@@ -2582,7 +2591,7 @@ private fun TabletChat(
                 }
             }.background(palette.background)
             if (current) {
-                ChatScreen(target, ui, active, permissions, reading, showPTT = focused, onInteraction = onInteraction,
+                ChatScreen(target, ui, active, permissions, reading, showPTT = focused, talkMotion = motion, onInteraction = onInteraction,
                     pane = PaneChatFrame(list, history.onSizeChanged { height = it.height }, amount), onBack = {})
             } else {
                 val range = ui.unread.ranges[page.conversation]
@@ -2685,7 +2694,7 @@ private fun ColumnScope.ChatHistory(
 internal fun ChatScreen(
     target: ChatTarget, ui: SessionUiState, active: Boolean, requestPermissions: () -> Unit = {},
     channelReading: ChatReading? = null, paneHeader: (@Composable () -> Unit)? = null,
-    showPTT: Boolean = true, onInteraction: () -> Unit = {}, pane: PaneChatFrame? = null, onBack: () -> Unit,
+    showPTT: Boolean = true, talkMotion: TalkMotion? = null, onInteraction: () -> Unit = {}, pane: PaneChatFrame? = null, onBack: () -> Unit,
 ) {
     val messages = chatRows(ui, target)
     val reading = channelReading ?: retain(target.draftServer, target.conversation) { ChatReading() }
@@ -2875,7 +2884,10 @@ internal fun ChatScreen(
             }
         }
         HorizontalDivider(color = palette.border, thickness = .5.dp)
-        if (showPTT) PushToTalkBar(ui, requestPermissions, active = active, showTarget = paneHeader == null && pane == null && !palette.material)
+        if (showPTT || talkMotion != null) {
+            PushToTalkBar(ui, requestPermissions, active = active, motion = talkMotion,
+                showTarget = paneHeader == null && pane == null && !palette.material)
+        }
         // Extend the composer surface behind the gesture handle, keeping its content above it.
         Column(Modifier.fillMaxWidth().background(palette.bottom).navigationBarsPadding()) {
             val compact = !showsSenderName && !palette.material && !blockedPeer
