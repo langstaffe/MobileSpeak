@@ -121,6 +121,17 @@
     <string name="server_event_actor">By %1$s</string>
     <string name="server_event_assigned_by">Assigned by %1$s</string>
     <string name="server_event_message">%1$s</string>
+    <string name="settings_panel_open">Show settings sidebar</string>
+    <string name="settings_panel_close">Hide settings sidebar</string>
+    <string name="channel_members_title">Channel Members</string>
+    <string name="members_panel_open">Show channel members</string>
+    <string name="members_panel_close">Hide channel members</string>
+    <string name="channel_panel_open">Show channel sidebar</string>
+    <string name="channel_panel_close">Hide channel sidebar</string>
+    <string name="chat_no_messages">No messages yet</string>
+    <string name="chat_jump_latest">Jump to latest message</string>
+    <string name="chat_unread_divider">New messages</string>
+    <string name="chat_new_count">New messages (%1$d)</string>
     <string name="chat_unread">Unread messages (%1$d)</string>
     <string name="chat_input_placeholder">Message</string>
     <string name="notification_channel_voice">Voice Connection</string>

@@ -18,6 +18,7 @@
 		13E8F9300ACA15717F4C749C /* Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37A3535BB9D060841FB2CEEC /* Client.swift */; };
 		B657D86A4A2547F8A4431101 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = B657D86A4A2547F8A4431102 /* Appearance.swift */; };
 		165C073EA77147B1676EE3C0 /* MobileSpeakApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D2572E637A1C51E30A4519 /* MobileSpeakApp.swift */; };
+		B92D3951053D45C2BE2C0050 /* WindowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92D3951053D45C2BE2C0051 /* WindowLayout.swift */; };
 		C3A1132BB8147DBD14D706DA /* ChatRichText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 577B280DB1D3A97850D44005 /* ChatRichText.swift */; };
 		6317AE4C14ECBCC8F0DFBF3D /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C1144A663D967B4FCADADAB /* SystemConfiguration.framework */; };
 		A00000000000000000000001 /* sherpa-onnx.xcframework in Embed Audio Runtimes */ = {isa = PBXBuildFile; fileRef = A00000000000000000000003 /* sherpa-onnx.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -80,6 +81,7 @@
 		A00000000000000000000003 /* sherpa-onnx.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = "sherpa-onnx.xcframework"; path = "../native/vendor/ios-shared/sherpa-onnx.xcframework"; sourceTree = "<group>"; };
 		A00000000000000000000004 /* onnxruntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = onnxruntime.xcframework; path = "../native/vendor/ios-shared/onnxruntime.xcframework"; sourceTree = "<group>"; };
 		A7D2572E637A1C51E30A4519 /* MobileSpeakApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MobileSpeakApp.swift; sourceTree = "<group>"; };
+		B92D3951053D45C2BE2C0051 /* WindowLayout.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WindowLayout.swift; sourceTree = "<group>"; };
 		577B280DB1D3A97850D44005 /* ChatRichText.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChatRichText.swift; sourceTree = "<group>"; };
 		B4E0B8A6E7B94356A4A9531F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D9C5768651749D5AF5081293 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Security.framework; sourceTree = DEVELOPER_DIR; };
@@ -161,6 +163,7 @@
 				A10000000000000000000002 /* ChannelFiles.swift */,
 				211111111111111111111111 /* Localization.swift */,
 				A7D2572E637A1C51E30A4519 /* MobileSpeakApp.swift */,
+				B92D3951053D45C2BE2C0051 /* WindowLayout.swift */,
 				577B280DB1D3A97850D44005 /* ChatRichText.swift */,
 				F12345678901234567890122 /* legal */,
 				F12345678901234567890121 /* PrivacyInfo.xcprivacy */,
@@ -340,6 +343,7 @@
 				A10000000000000000000001 /* ChannelFiles.swift in Sources */,
 				111111111111111111111111 /* Localization.swift in Sources */,
 				165C073EA77147B1676EE3C0 /* MobileSpeakApp.swift in Sources */,
+				B92D3951053D45C2BE2C0050 /* WindowLayout.swift in Sources */,
 				C3A1132BB8147DBD14D706DA /* ChatRichText.swift in Sources */,
 				B12345678901234567890120 /* Legal.swift in Sources */,
 				F466C91B6C090487C9883AA8 /* PhoneAudio.swift in Sources */,
@@ -445,7 +449,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "MobileSpeak Dev";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the local TeamSpeak server you choose.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Send your voice to members of a TeamSpeak channel when you turn on the microphone.";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -465,7 +468,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = NativeApp/Core.h;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -564,7 +567,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = MobileSpeak;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the local TeamSpeak server you choose.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Send your voice to members of a TeamSpeak channel when you turn on the microphone.";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -584,7 +586,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = NativeApp/Core.h;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;

@@ -13,7 +13,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,7 +42,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-internal fun rememberChatKeyboard(active: Boolean, list: LazyListState): ChatKeyboard {
+internal fun rememberChatKeyboard(active: Boolean): ChatKeyboard {
     val view = LocalView.current
     val focus = LocalFocusManager.current
     val ime = WindowInsets.ime
@@ -64,19 +63,6 @@ internal fun rememberChatKeyboard(active: Boolean, list: LazyListState): ChatKey
             shown = visible
         }
     }
-    // Only compensate a shrinking viewport if the previous layout ended at the last row.
-    LaunchedEffect(list, keyboard) {
-        var height = 0
-        var atEnd = false
-        snapshotFlow { list.layoutInfo }.collect { info ->
-            val next = info.viewportSize.height
-            if (next < height && atEnd && !list.isScrollInProgress && !keyboard.touching) {
-                list.dispatchRawDelta((height - next).toFloat())
-            }
-            height = next
-            atEnd = !list.canScrollForward
-        }
-    }
     return keyboard
 }
 
@@ -85,7 +71,7 @@ internal class ChatKeyboard(private val view: View, private val window: WindowIn
     private var onMessage = false
     var dismissChatActions: () -> Unit = {}
     var focused = false
-    var touching = false
+    var touching by mutableStateOf(false)
         private set
     private var drag by mutableStateOf<ImeDrag?>(null)
     val controlling get() = drag != null

@@ -67,7 +67,8 @@ internal fun AvatarCropDialog(uri: String, selection: Long, onDismiss: () -> Uni
     )) {
         DialogBarColors()
         Surface(Modifier.fillMaxSize(), color = palette.background, contentColor = palette.text) {
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            Column(Modifier.fillMaxSize().avoidHinge().safeDrawingPadding()
+                .wrapContentWidth().widthIn(max = sheetWidth)) {
                 // Reserve the same measured width on both sides, including when labels wrap.
                 Layout(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), content = {
                     OutlinedButton(onClick = onDismiss, enabled = !saving,

@@ -1,12 +1,17 @@
 package dev.mobilespeak.mobilespeak
 
+import androidx.compose.runtime.retain.retain
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.Indication
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,10 +27,56 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+// Kept above the compact destination and the pane. Only navigation identifiers
+// are saved to the Bundle, never forms, credentials, or the license catalog.
+internal class SettingsNavigation(
+    category: String = "appearance", explicit: Boolean = false, document: LegalDocument? = null,
+    otherComponents: Boolean = false, component: String? = null,
+) {
+    var page by mutableStateOf(category)
+        private set
+    var detail by mutableStateOf(explicit)
+    var reading by mutableStateOf(document)
+    var showingOthers by mutableStateOf(otherComponents)
+    var selected by mutableStateOf(component)
+
+    fun select(category: String) {
+        page = category
+        detail = true
+    }
+
+    fun compactPage(split: Boolean, inSettings: Boolean) = page.takeIf { !split && inSettings && detail }
+
+    companion object {
+        val Saver = listSaver<SettingsNavigation, Any>(
+            save = { listOf(it.page, it.detail, it.reading?.name.orEmpty(), it.showingOthers, it.selected.orEmpty()) },
+            restore = { saved ->
+                SettingsNavigation(saved[0] as String, saved[1] as Boolean,
+                    LegalDocument.entries.firstOrNull { it.name == saved[2] },
+                    saved[3] as Boolean, (saved[4] as String).ifEmpty { null })
+            },
+        )
+    }
+}
+
+// Owned by Home, so changing pane hosts never resets an open page.
+internal class SettingsDetailState {
+    val documents = mutableMapOf<LegalDocument, List<String>>()
+    var catalog: LicenseCatalog? = null
+    var installConfirmation by mutableStateOf(false)
+    private val scrolls = mutableMapOf<String, ScrollState>()
+    private val lists = mutableMapOf<String, LazyListState>()
+    fun scroll(name: String) = scrolls.getOrPut(name) { ScrollState(0) }
+    fun list(name: String) = lists.getOrPut(name) { LazyListState() }
+}
+
+internal typealias PaneHeader = @Composable (String, (() -> Unit)?) -> Unit
 
 @Composable
 internal fun <T> SettingsChoices(
@@ -75,15 +126,36 @@ internal fun <T> SettingsChoices(
 }
 
 @Composable
-internal fun SettingsEntry(title: String, value: String? = null, onClickLabel: String = title, pressFeedback: Indication? = RowPressFeedback, grouped: Boolean = false, onClick: () -> Unit) {
+internal fun SettingsEntry(title: String, value: String? = null, onClickLabel: String = title, pressFeedback: Indication? = RowPressFeedback, grouped: Boolean = false, current: Boolean? = null, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().then(if (grouped) Modifier else Modifier.clip(palette.cardShape))
         .clickable(interactionSource = null, indication = pressFeedback, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
-        .background(palette.card)
-        .semantics { if (value != null) stateDescription = value }
-        .heightIn(min = if (grouped) 64.dp else 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        .background(if (current == true) palette.selected else palette.card)
+        .then(if (current == true && !palette.material) Modifier.border(2.dp, palette.accent, palette.cardShape) else Modifier)
+        .semantics {
+            if (value != null) stateDescription = value
+            if (current != null) selected = current
+        }
+        .heightIn(min = if (grouped || current != null) 64.dp else 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, Modifier.weight(1f), style = AppTypography.form)
-        if (value != null) Text(value, Modifier.weight(1f), color = palette.muted, style = AppTypography.form, textAlign = TextAlign.End)
+        if (value == null) {
+            Text(title, Modifier.weight(1f), style = AppTypography.form)
+        } else BoxWithConstraints(Modifier.weight(1f)) {
+            val measure = rememberTextMeasurer()
+            val style = AppTypography.form
+            val gap = 8.dp
+            val available = with(androidx.compose.ui.platform.LocalDensity.current) { (maxWidth - gap).roundToPx() }
+            if (measure.measure(title, style).size.width + measure.measure(value, style).size.width <= available) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(title, style = style)
+                    Text(value, color = palette.muted, style = style)
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = style)
+                    Text(value, color = palette.muted, style = style)
+                }
+            }
+        }
         Icon(UiIcons.ChevronRight, null, Modifier.size(16.dp), tint = palette.muted)
     }
 }
@@ -100,25 +172,30 @@ internal fun SettingsHeader(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Boolean) -> Unit = {}) {
+internal fun SettingsDetailPage(
+    page: String, onBack: () -> Unit, onModal: (Boolean) -> Unit = {},
+    route: SettingsNavigation = rememberSaveable(saver = SettingsNavigation.Saver) { SettingsNavigation() },
+    positions: SettingsDetailState = retain { SettingsDetailState() },
+    paneHeader: PaneHeader? = null,
+) {
     val context = LocalContext.current
     val updates by AppUpdates.state.collectAsStateWithLifecycle()
-    var installConfirmation by remember { mutableStateOf(false) }
-    var reading by rememberSaveable { mutableStateOf<LegalDocument?>(null) }
-    DisposableEffect(installConfirmation, reading) {
-        onModal(installConfirmation || reading != null)
+    var installConfirmation by positions::installConfirmation
+    val document = route.reading.takeIf { page == "about" }
+    DisposableEffect(installConfirmation) {
+        onModal(installConfirmation)
         onDispose { onModal(false) }
     }
-    val scroll = rememberScrollState()
-    reading?.let {
-        LegalReader(it) { reading = null }
+    if (document != null) {
+        LegalReader(document, route, positions, paneHeader) { route.reading = null }
         return
     }
     val title = stringResource(when (page) { "appearance" -> R.string.settings_appearance; "language" -> R.string.settings_language; "blocked" -> R.string.members_blocked; else -> R.string.settings_about })
     Column(Modifier.fillMaxSize().background(palette.background)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).navigationBarsPadding()) {
-        SettingsHeader(title, onBack)
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        if (paneHeader != null) paneHeader(title, null) else SettingsHeader(title, onBack)
+        Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 680.dp).weight(1f)
+            .fillMaxWidth().verticalScroll(positions.scroll(page)).padding(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             if (page == "appearance") {
                 Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 405.dp).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -160,7 +237,7 @@ internal fun SettingsDetailPage(page: String, onBack: () -> Unit, onModal: (Bool
                 Column(Modifier.clip(palette.cardShape).background(palette.card)) {
                     LegalDocument.entries.forEach { document ->
                         if (document != LegalDocument.Privacy) HorizontalDivider(Modifier.padding(start = 16.dp), color = palette.border)
-                        SettingsEntry(stringResource(document.title), grouped = true) { reading = document }
+                        SettingsEntry(stringResource(document.title), grouped = true) { route.reading = document }
                     }
                 }
                 Box(Modifier.fillMaxWidth().clip(palette.cardShape).background(palette.card).heightIn(min = 56.dp).padding(16.dp)) {

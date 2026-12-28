@@ -84,8 +84,11 @@ internal fun PushToTalkButton(
     val latestSubmit by rememberUpdatedState(onTransmit)
     val hold = remember { PushToTalkHold { pressed, token -> latestSubmit(pressed, token) } }
     var pressed by remember { mutableStateOf(false) }
-    val stop = { hold.stop(); pressed = false }
-    DisposableEffect(hold) { onDispose { hold.stop() } }
+    var heldKey by remember { mutableStateOf<Key?>(null) }
+    val stop = { heldKey = null; hold.stop(); pressed = false }
+    // A hardware key can start a hold before pointerInput has ever run.
+    // Release it even when no pointer coroutine exists to execute finally.
+    DisposableEffect(hold, enabled, ui.speech.token) { onDispose { stop() } }
     val loading = palette.material && ui.audioProcessingStatus == "switching" && !ui.speech.transmitting
     val title = stringResource(when {
         loading -> R.string.settings_audio_switching
@@ -119,16 +122,19 @@ internal fun PushToTalkButton(
             if (!enabled) disabled()
             onClick(label = help) { false }
         }
-        // Keep native disabled/focus/accessibility semantics; clicks never latch transmission.
+        // Observe clickable's focus target before it. Key-up may go to a newly focused editor.
+        .onFocusChanged { if (!it.isFocused && heldKey != null) stop() }
         .clickable(enabled = enabled, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
             indication = null, role = Role.Button, onClickLabel = help, onClick = {})
-        .onFocusChanged { if (!it.isFocused) stop() }
         .onPreviewKeyEvent { event ->
             if (event.key !in listOf(Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Spacebar)) false
             else {
                 if (event.type == KeyEventType.KeyDown) {
-                    if (event.nativeKeyEvent.repeatCount == 0 && hold.down(ui.speech.token, enabled)) pressed = true
-                } else if (event.type == KeyEventType.KeyUp) stop()
+                    if (event.nativeKeyEvent.repeatCount == 0 && hold.down(ui.speech.token, enabled)) {
+                        heldKey = event.key
+                        pressed = true
+                    }
+                } else if (event.type == KeyEventType.KeyUp && heldKey == event.key) stop()
                 true
             }
         }

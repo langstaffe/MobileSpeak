@@ -1,5 +1,6 @@
 package dev.mobilespeak.mobilespeak
 
+import androidx.compose.runtime.retain.retain
 import android.content.Intent
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
@@ -15,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -65,7 +67,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.style.TextAlign
 import androidx.core.content.FileProvider
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 
@@ -78,9 +79,12 @@ internal fun JSONObject.fileCache() = FileCacheState(
 )
 
 @Composable internal fun FileCacheSettings(ui: SessionUiState) {
-    var confirming by remember { mutableStateOf(false) }
+    var confirming by retain { mutableStateOf(false) }
+    val refreshed = retain { mutableStateOf(false) }
     LaunchedEffect(ui.fileCache.busy, ui.fileImporting) {
-        if (!ui.fileCache.busy && !ui.fileImporting) ClientSession.refreshFileCache()
+        val idle = !ui.fileCache.busy && !ui.fileImporting
+        if (idle && !refreshed.value) ClientSession.refreshFileCache()
+        refreshed.value = idle
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(stringResource(R.string.files_cache_storage), style = AppTypography.subheadline)
@@ -137,7 +141,14 @@ data class ChannelFilesState(val open: Boolean = false, val server: String? = nu
         !mutationPending && name !in mutationBlockedNames && (status == "ready" || denies(operation))
 }
 data class ChannelFileMutationError(val id: Long, val code: String)
-data class ChannelFileTarget(val server: String, val channel: Long, val path: String, val directoryToken: Long? = null) {
+data class ChannelFileTarget(
+    val server: String, val channel: Long, val path: String, val directoryToken: Long? = null,
+    val connection: ServerConnectionTarget? = null,
+) {
+    fun matches(ui: SessionUiState): Boolean =
+        connection != null && ui.channelFiles.open && ui.channelFileTarget == this &&
+            ui.snapshot.clients.any { it.id == ui.snapshot.ownClient && it.channel == channel }
+
     fun command() = JSONObject().put("server", server).put("channel", channel).put("path", path).put("directory", path)
         .put("directoryToken", directoryToken)
 }
@@ -146,13 +157,15 @@ enum class ChannelFileMutation(val wireName: String, val title: Int, val denied:
     Rename("rename", R.string.files_rename, "files_rename_denied"),
     Delete("delete", R.string.action_delete, "files_delete_denied")
 }
-private data class ChannelFileMutationPrompt(
+internal data class ChannelFileMutationPrompt(
     val target: ChannelFileTarget, val operation: ChannelFileMutation, val entry: ChannelFileEntry?
 )
 internal val SessionUiState.channelFileTarget: ChannelFileTarget?
     get() = channelFiles.run {
-        if (snapshot.status == "connected" && server != null && channel != null)
-            ChannelFileTarget(server, channel, path, directoryToken)
+        val own = snapshot.clients.firstOrNull { it.id == snapshot.ownClient }
+        if (snapshot.status == "connected" && server != null && channel != null &&
+            (snapshot.serverId == null || snapshot.serverId == server) && (own == null || own.channel == channel))
+            ChannelFileTarget(server, channel, path, directoryToken, snapshot.serverConnectionTarget)
         else null
     }
 
@@ -264,11 +277,16 @@ internal fun android.content.Context.fileError(value: String): String =
 
 private enum class DrawerPage { Home, Volumes, Files }
 
-@Composable internal fun ChannelFileTools(ui: SessionUiState, fileHeaderModifier: Modifier = Modifier) {
+@Composable internal fun ChannelFileTools(
+    ui: SessionUiState, fileHeaderModifier: Modifier = Modifier,
+    browser: ChannelFileBrowser? = null,
+    split: Boolean = false, expandedHeightPx: Float = Float.POSITIVE_INFINITY,
+    onFiles: () -> Unit = { ClientSession.openChannelFiles() },
+) {
     val page = when {
         ui.snapshot.status != "connected" -> DrawerPage.Home
         ui.userVolumesOpen -> DrawerPage.Volumes
-        ui.channelFiles.open -> DrawerPage.Files
+        !split && ui.channelFiles.open -> DrawerPage.Files
         else -> DrawerPage.Home
     }
     val navigation = updateTransition(page, label = "Drawer navigation")
@@ -295,8 +313,14 @@ private enum class DrawerPage { Home, Volumes, Files }
             if (!active || transitioning) Modifier.clearAndSetSemantics {} else Modifier,
         )) {
             when (target) {
-                DrawerPage.Volumes -> UserVolumesDrawer(contentUi, header, active)
-                DrawerPage.Files -> ChannelFilesDrawer(contentUi, header, active)
+                DrawerPage.Volumes -> UserVolumesDrawer(contentUi, header, active,
+                    with(LocalDensity.current) { expandedHeightPx < 220.dp.toPx() })
+                DrawerPage.Files -> if (!split) {
+                    // Only the file page needs a document picker in a standalone drawer.
+                    // The home host supplies its single browser across window changes.
+                    ChannelFilesDrawer(contentUi, header, active,
+                        browser ?: rememberChannelFileBrowser(contentUi), expandedHeightPx = expandedHeightPx)
+                }
                 DrawerPage.Home -> {
                     // Small drawers scroll the whole body so long network labels cannot hide the tools.
                     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -322,7 +346,7 @@ private enum class DrawerPage { Home, Volumes, Files }
                                     }
                                     DrawerTool(stringResource(R.string.files_tools), stringResource(R.string.files_title),
                                         UiIcons.Folder, enabled, "channel-files-tool", stringResource(R.string.files_subtitle)) {
-                                        if (active && !transitioning) ClientSession.openChannelFiles()
+                                        if (active && !transitioning) onFiles()
                                     }
                                 }
                             }
@@ -357,30 +381,78 @@ private fun DrawerTool(
     }
 }
 
-@Composable internal fun ChannelFilesDrawer(ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true) {
+// Keep the picker registered once on the host. Only data and scroll positions
+// survive an Activity recreation, never the launcher or its Activity.
+internal class ChannelFileSelection(initialError: Long?) {
+    var info = mutableStateOf<ChannelFileEntry?>(null)
+    var prompt = mutableStateOf<ChannelFileMutationPrompt?>(null)
+    var mutationName = mutableStateOf("")
+    var notice = mutableStateOf<String?>(null)
+    var lastError = initialError
+    var picking by mutableStateOf(false)
+}
+
+internal class ChannelFileBrowser(
+    val target: ChannelFileTarget?,
+    val selection: ChannelFileSelection,
+    val positions: MutableMap<String, LazyListState>,
+    val upload: () -> Unit,
+) {
+    val presenting get() = selection.picking || selection.prompt.value != null || selection.notice.value != null
+    fun back() {
+        if (selection.info.value != null) selection.info.value = null
+        else command("files_back")
+    }
+
+    fun command(type: String, fields: JSONObject = JSONObject()) {
+        if (target != null) ClientSession.fileCommand(type, target, fields)
+    }
+}
+
+@Composable internal fun rememberChannelFileBrowser(ui: SessionUiState): ChannelFileBrowser {
+    val files = ui.channelFiles
+    val target = ui.channelFileTarget
+    val selection = retain(target, files.open) { ChannelFileSelection(files.mutationError?.id) }
+    val positions = retain(ui.snapshot.serverConnectionTarget, files.channel, files.open) { mutableMapOf<String, LazyListState>() }
+    var uploadTarget by retain(ui.snapshot.serverConnectionTarget) { mutableStateOf<ChannelFileTarget?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val original = uploadTarget
+        uploadTarget = null
+        selection.picking = false
+        if (uri != null && original != null && original == target && files.open) ClientSession.uploadChannelFile(uri, original)
+    }
+    LaunchedEffect(selection, files.mutationError) {
+        val error = files.mutationError
+        if (files.open && error != null && error.id != selection.lastError) {
+            selection.lastError = error.id
+            selection.notice.value = error.code
+        }
+    }
+    return ChannelFileBrowser(target, selection, positions) {
+        if (target != null && !selection.picking && files.open) {
+            uploadTarget = target
+            selection.picking = true
+            picker.launch(arrayOf("*/*"))
+        }
+    }
+}
+
+@Composable internal fun ChannelFilesDrawer(
+    ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true,
+    browser: ChannelFileBrowser = rememberChannelFileBrowser(ui), embedded: Boolean = false,
+    expandedHeightPx: Float = Float.POSITIVE_INFINITY,
+) {
     val files = ui.channelFiles
     val context = LocalContext.current
     val target = ui.channelFileTarget
     val canRefresh = target != null && files.status != "loading" && ui.snapshot.status == "connected"
     fun command(type: String, fields: JSONObject = JSONObject()) {
-        if (!active) return
-        val bound = target?.command() ?: JSONObject()
-        fields.keys().forEach { key -> bound.put(key, fields.get(key)) }
-        ClientSession.fileCommand(type, bound)
+        if (active && target == browser.target) browser.command(type, fields)
     }
-    val scope = rememberCoroutineScope()
-    var info by remember(target, files.open) { mutableStateOf<ChannelFileEntry?>(null) }
-    var prompt by remember(target, active) { mutableStateOf<ChannelFileMutationPrompt?>(null) }
-    var mutationName by remember(target, active) { mutableStateOf("") }
-    var notice by remember(target, active) { mutableStateOf<String?>(null) }
-    var lastError by remember(target, active) { mutableStateOf(files.mutationError?.id) }
-    LaunchedEffect(files.mutationError) {
-        val error = files.mutationError
-        if (active && files.open && error != null && error.id != lastError) {
-            lastError = error.id
-            notice = error.code
-        }
-    }
+    var info by browser.selection.info
+    var prompt by browser.selection.prompt
+    var mutationName by browser.selection.mutationName
+    var notice by browser.selection.notice
     fun beginMutation(operation: ChannelFileMutation, entry: ChannelFileEntry? = null) {
         if (!active || !files.open || target?.directoryToken == null || !files.allows(operation, entry?.name)) return
         if (files.denies(operation)) {
@@ -390,27 +462,35 @@ private fun DrawerTool(
             prompt = ChannelFileMutationPrompt(target, operation, entry)
         }
     }
-    var preparing by remember { mutableStateOf(false) }
-    var uploadTarget by remember { mutableStateOf<ChannelFileTarget?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val target = uploadTarget
-        if (uri != null && target != null) scope.launch { preparing = true; ClientSession.uploadChannelFile(uri, target); preparing = false }
-    }
-    val upload = {
-        if (active && target != null) {
-            uploadTarget = target
-            picker.launch(arrayOf("*/*"))
-        }
-        Unit
-    }
-    val back: () -> Unit = { if (active) { if (info != null) info = null else command("files_back") } }
-    BackHandler(enabled = active) { back() }
-    Column(Modifier.fillMaxSize()) {
+    val preparing = ui.fileImporting
+    val upload = { if (active) browser.upload() }
+    val back: () -> Unit = { if (active) browser.back() }
+    BackHandler(enabled = active && !embedded) { back() }
+    val canUpload = files.status == "ready" && !preparing && ui.snapshot.status == "connected"
+    // Measure the natural height of translated controls. Only move the toolbar
+    // into the list when fixing it would leave less than 32 dp for scrolling.
+    var headerHeight by remember { mutableIntStateOf(0) }
+    val short = expandedHeightPx < headerHeight + with(LocalDensity.current) { 32.dp.toPx() }
+    val header: @Composable () -> Unit = {
         val density = LocalDensity.current
-        // Keep the measured drag boundary inside the unbounded header, and the lazy list bounded.
-        Column(Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true).then(headerModifier).testTag("channel-files-header")) {
-            DrawerPageHeader(stringResource(R.string.files_title), files.channelName.orEmpty(), back, upload,
-                files.status == "ready" && !preparing && ui.snapshot.status == "connected")
+        Column(Modifier.fillMaxWidth().wrapContentHeight(align = Alignment.Top, unbounded = true)
+            .onSizeChanged { headerHeight = it.height }
+            .then(if (short) Modifier else headerModifier).testTag("channel-files-header")) {
+            if (embedded) {
+                Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(files.channelName.orEmpty(), Modifier.weight(1f), style = AppTypography.headline,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
+                        TextButton(interactionSource = source, modifier = feedback.testTag("files-upload"),
+                            onClick = upload, enabled = canUpload, contentPadding = PaddingValues(4.dp)) {
+                            Icon(UiIcons.Upload, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.files_upload), style = AppTypography.callout)
+                        }
+                    }
+                }
+            } else DrawerPageHeader(stringResource(R.string.files_title), files.channelName.orEmpty(), back, upload, canUpload)
             CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1.4f))) {
                 ChannelFileDirectoryToolbar(files, active, target?.directoryToken != null, canRefresh,
                     create = { beginMutation(ChannelFileMutation.CreateDirectory) },
@@ -419,7 +499,16 @@ private fun DrawerTool(
             }
             HorizontalDivider(color = palette.border)
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("channel-files-list")) {
+    }
+    // Use the fully expanded travel, not this frame's drag offset, to
+    // keep the header and its drag boundary stable while the drawer moves.
+    val listKey = info?.let { "info:" + files.path + "/" + it.name } ?: files.path
+    val state = if (active && files.status == "ready") browser.positions.getOrPut(listKey) { LazyListState() }
+                else remember(listKey) { LazyListState() }
+    Column(Modifier.fillMaxSize()) {
+        if (!short) header() else Spacer(headerModifier.height(0.dp))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("channel-files-list"), state = state) {
+            if (short) item(key = "toolbar") { header() }
             if (preparing) item { Text(stringResource(R.string.files_staging), Modifier.padding(16.dp), color = palette.muted) }
             (ui.channelFilesLocalError ?: files.error?.let(context::fileError))?.let { error ->
                 item { Text(error, Modifier.padding(16.dp), color = palette.disconnect) }
@@ -437,11 +526,11 @@ private fun DrawerTool(
                         Icon(UiIcons.Download, null, Modifier.size(20.dp)); Text(stringResource(R.string.files_download), style = AppTypography.body)
                     }
                     val task = files.transfer(selected.name)
-                    if (task != null) FileTransferStatus(task, active) else files.entries.firstOrNull { it.name == selected.name }?.localPath?.let { DownloadedFile(it, active) }
+                    if (task != null) FileTransferStatus(task, active, browser) else files.entries.firstOrNull { it.name == selected.name }?.localPath?.let { DownloadedFile(it, active) }
                 }
             } else {
                 items(files.transfers.filter { it.path == files.path && it.upload && (files.status != "ready" || files.entries.none { e -> e.name == it.name }) }, key = { "transfer:${it.id}" }) { task ->
-                    Column(Modifier.padding(14.dp)) { Text(task.name, color = palette.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis); FileTransferStatus(task, active) }
+                    Column(Modifier.padding(14.dp)) { Text(task.name, color = palette.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis); FileTransferStatus(task, active, browser) }
                 }
                 when(files.status) {
                     "loading" -> item { Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -501,7 +590,7 @@ private fun DrawerTool(
                             }
                         }
                         val task = files.transfer(entry.name)
-                        Column(Modifier.padding(horizontal = 14.dp)) { if (task != null) FileTransferStatus(task, active) else entry.localPath?.let { DownloadedFile(it, active) } }
+                        Column(Modifier.padding(horizontal = 14.dp)) { if (task != null) FileTransferStatus(task, active, browser) else entry.localPath?.let { DownloadedFile(it, active) } }
                         HorizontalDivider(color = palette.border)
                     }
                 }
@@ -531,6 +620,7 @@ private fun DrawerTool(
             },
             confirmButton = {
                 TextButton(enabled = deleting || mutationName.isNotEmpty(), onClick = {
+                    if (prompt != draft) return@TextButton
                     prompt = null
                     ClientSession.mutateChannelFile(draft.target, draft.operation, draft.entry?.name ?: mutationName, mutationName)
                 }) {
@@ -625,7 +715,7 @@ private fun DrawerTool(
     val dot = name.lastIndexOf('.')
     if (dot > 0 && name.length - dot <= 9) Row(Modifier.clearAndSetSemantics { contentDescription = name }) {
         Text(name.substring(0, dot), Modifier.weight(1f, fill = false), color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(name.substring(dot), color = palette.text, maxLines = 1)
+        Text(name.substring(dot), color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     } else Text(name, color = palette.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
 }
 @Composable private fun FileMetadata(key: Int, value: String) {
@@ -634,7 +724,7 @@ private fun DrawerTool(
         Text(value, color = palette.text, style = AppTypography.callout)
     }
 }
-@Composable private fun FileTransferStatus(task: ChannelFileTransfer, active: Boolean) {
+@Composable private fun FileTransferStatus(task: ChannelFileTransfer, active: Boolean, browser: ChannelFileBrowser) {
     val context = LocalContext.current
     when(task.status) {
         "running" -> Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -643,7 +733,7 @@ private fun DrawerTool(
         }
         "failed" -> Column {
             Row(verticalAlignment = Alignment.CenterVertically) { Icon(UiIcons.Error, null, Modifier.size(16.dp), tint = palette.disconnect); Text(context.fileError(task.error ?: context.localized(R.string.files_failed)), Modifier.padding(4.dp), color = palette.disconnect, style = AppTypography.caption) }
-            TextButton(onClick = { if (active) ClientSession.fileCommand("files_retry", JSONObject().put("id", task.id)) }) { Text(stringResource(R.string.files_retry), style = AppTypography.body) }
+            TextButton(onClick = { if (active) browser.command("files_retry", JSONObject().put("id", task.id)) }) { Text(stringResource(R.string.files_retry), style = AppTypography.body) }
         }
         "complete" -> if (!task.upload && task.localPath != null) DownloadedFile(task.localPath, active) else Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(UiIcons.Check, null, Modifier.size(16.dp), tint = palette.green); Text(stringResource(R.string.files_complete), Modifier.padding(4.dp), color = palette.green, style = AppTypography.caption)
@@ -674,20 +764,27 @@ private fun DrawerTool(
 
 private val Member.volumeRowId get() = volumeToken ?: "client:$id"
 
-@Composable internal fun UserVolumesDrawer(ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true) {
+@Composable internal fun UserVolumesDrawer(
+    ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true, short: Boolean = false,
+) {
     BackHandler(enabled = active) { ClientSession.closeUserVolumes() }
     Column(Modifier.fillMaxSize().testTag("user-volumes-page")) {
-        Column(Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true).then(headerModifier)) {
+        val title: @Composable () -> Unit = {
             DrawerPageHeader(stringResource(R.string.volume_title), ui.snapshot.server.orEmpty(), { if (active) ClientSession.closeUserVolumes() })
             HorizontalDivider(color = palette.border)
         }
+        if (short) Spacer(headerModifier.height(0.dp))
+        else Column(Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true).then(headerModifier)) { title() }
         // Preserve the core's member order, including the slots above a slider in use.
         val live = ui.snapshot.clients.filter { it.id != ui.snapshot.ownClient }
         var pinnedMembers by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<List<Member>?>(null) }
         val dragging = remember(ui.snapshot.serverConnectionTarget) { mutableSetOf<String>() }
         val members = pinnedMembers ?: live
         val online = if (pinnedMembers == null) null else live.mapTo(mutableSetOf()) { it.volumeRowId }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("user-volumes-list"), contentPadding = PaddingValues(top = if (members.isEmpty()) 0.dp else 12.dp)) {
+        val inset = if (members.isEmpty()) 0.dp else 12.dp
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("user-volumes-list"),
+            contentPadding = PaddingValues(top = if (short) 0.dp else inset)) {
+            if (short) item { title(); Spacer(Modifier.height(inset)) }
             if (members.isEmpty()) item { Text(stringResource(R.string.volume_empty), Modifier.fillMaxWidth().padding(24.dp), color = palette.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
             items(members, key = { it.volumeRowId }) { member ->
                 val present = online == null || member.volumeRowId in online

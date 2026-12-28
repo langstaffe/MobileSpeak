@@ -177,13 +177,20 @@ internal fun JSONObject.serverEventLog() = ServerEventLog(
     },
 )
 
+data class UnreadRange(val first: String, val last: String)
+
 data class Unread(
     val serverId: String? = null,
     val channel: String? = null,
     val channelCount: Long = 0,
     val privateCounts: Map<String, Int> = emptyMap(),
     val channelCounts: Map<String, Long>? = null,
+    val ranges: Map<String, UnreadRange> = emptyMap(),
 ) {
+    fun count(conversation: String): Long = if (conversation.startsWith("client:"))
+        privateCounts[conversation.removePrefix("client:")]?.toLong() ?: 0L
+    else countsByChannel[conversation] ?: 0L
+
     val countsByChannel: Map<String, Long>
         get() = channelCounts ?: if (channel != null && channelCount > 0) mapOf(channel to channelCount) else emptyMap()
 
@@ -214,6 +221,12 @@ internal fun JSONObject.unread() = Unread(
     stringOrNull("serverId"), stringOrNull("channel"), getLong("channelCount"),
     getJSONObject("privateCounts").let { counts -> counts.keys().asSequence().associateWith { counts.getInt(it) } },
     optJSONObject("channelCounts")?.let { counts -> counts.keys().asSequence().associateWith { counts.getLong(it) } },
+    optJSONObject("ranges")?.let { ranges ->
+        ranges.keys().asSequence().associateWith { key ->
+            val range = ranges.getJSONObject(key)
+            UnreadRange(range.getString("first"), range.getString("last"))
+        }
+    }.orEmpty(),
 )
 
 internal fun JSONObject.chatMessage() = ChatMessage(
@@ -290,11 +303,19 @@ internal fun JSONObject.speech() = SpeechState(
 
 data class BlockedMember(val server: String, val uid: String, val serverName: String, val name: String)
 data class ReportResult(val request: String, val status: String, val detail: String?)
-data class MemberTarget(val connection: ServerConnectionTarget, val member: Member) {
-    fun matches(snapshot: Snapshot) = connection == snapshot.serverConnectionTarget &&
-        member.id != snapshot.ownClient && member.volumeToken != null && snapshot.clients.any {
-            it.id == member.id && it.uid == member.uid && it.volumeToken == member.volumeToken && it.databaseId == member.databaseId
-        }
+data class MemberTarget(
+    val connection: ServerConnectionTarget, val member: Member, val sourceChannel: String? = null,
+) {
+    fun liveMember(snapshot: Snapshot): Member? {
+        if (connection != snapshot.serverConnectionTarget || member.id == snapshot.ownClient) return null
+        val live = snapshot.clients.firstOrNull { it.id == member.id } ?: return null
+        if (live.uid != member.uid || live.volumeToken != member.volumeToken || live.databaseId != member.databaseId) return null
+        if (sourceChannel != null && (snapshot.currentChannelConversation != sourceChannel || live.channel != member.channel ||
+            snapshot.channels.none { it.id == live.channel && it.conversation == sourceChannel })) return null
+        return live
+    }
+
+    fun matches(snapshot: Snapshot) = member.volumeToken != null && liveMember(snapshot) != null
     fun payload() = JSONObject().put("server", connection.serverId).put("connectionId", connection.connectionId)
         .put("client", member.id).put("token", member.volumeToken)
 }

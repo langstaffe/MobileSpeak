@@ -73,6 +73,8 @@ struct ChannelFileTarget: Equatable {
     let channel: UInt64
     let path: String
     var directoryToken: UInt64? = nil
+    // Native scope only. Rust already owns the directory token and validates the path.
+    var connection: ServerConnectionTarget? = nil
     var command: [String: Any] {
         var fields: [String: Any] = ["server": server, "channel": channel, "path": path, "directory": path]
         fields["directoryToken"] = directoryToken
@@ -212,10 +214,6 @@ private struct ChannelFileAlerts: UIViewControllerRepresentable {
     }
 }
 
-private struct ChannelFileToolbarWidth: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
 // Live voice and network snapshots must not rebuild an open system menu.
 struct ChannelFileSortMenu: View, Equatable {
     @Environment(\.appPalette) private var palette
@@ -233,8 +231,8 @@ struct ChannelFileSortMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            Button(L10n.string("files_sort_name")) { client.fileCommand("files_sort", fields: (target?.command ?? [:]).merging(["newest": false]) { _, new in new }) }
-            Button(L10n.string("files_sort_newest")) { client.fileCommand("files_sort", fields: (target?.command ?? [:]).merging(["newest": true]) { _, new in new }) }
+            Button(L10n.string("files_sort_name")) { client.fileCommand("files_sort", target: target, fields: ["newest": false]) }
+            Button(L10n.string("files_sort_newest")) { client.fileCommand("files_sort", target: target, fields: ["newest": true]) }
         } label: {
             HStack(spacing: 5) {
                 AppIcon(name: "sort", size: 18)
@@ -319,25 +317,33 @@ struct ChannelFileRowMenu: UIViewRepresentable, Equatable {
 extension Client {
     var channelFileTarget: ChannelFileTarget? {
         guard connected, let server = channelFiles.server, let channel = channelFiles.channel else { return nil }
-        return ChannelFileTarget(server: server, channel: channel, path: channelFiles.path, directoryToken: channelFiles.directoryToken)
+        guard state.serverId == nil || state.serverId == server,
+              currentChannel == nil || currentChannel == channel else { return nil }
+        return ChannelFileTarget(server: server, channel: channel, path: channelFiles.path,
+                                 directoryToken: channelFiles.directoryToken, connection: state.serverConnectionTarget)
     }
-    @discardableResult func fileCommand(_ type: String, fields: [String: Any] = [:]) -> Bool {
+    @discardableResult func fileCommand(_ type: String, target: ChannelFileTarget?, fields: [String: Any] = [:]) -> Bool {
         guard connected else { showFileError(.key("files_disconnected")); return false }
+        guard let target, target.connection != nil, target.channel == currentChannel,
+              target == channelFileTarget, channelFiles.open else { return false }
+        return submitFileCommand(type, target.command.merging(fields) { _, new in new })
+    }
+    private func submitFileCommand(_ type: String, _ fields: [String: Any]) -> Bool {
         channelFilesLocalError = nil
-        var context = channelFileTarget?.command ?? [:]
-        context["directory"] = channelFiles.path
-        do { try send(context.merging(fields) { _, new in new }.merging(["type": type]) { _, new in new }); return true }
+        do { try send(fields.merging(["type": type]) { _, new in new }); return true }
         catch { showFileError(error); return false }
     }
-    func openChannelFiles() {
-        guard connected, let server = state.serverId, let own = state.clients.first(where: { $0.id == state.ownClient }) else { return }
-        fileCommand("files_open", fields: ["server": server, "channel": own.channel])
+    @discardableResult func openChannelFiles() -> Bool {
+        guard let owner = state.serverConnectionTarget, let channel = currentChannel else { return false }
+        if channelFiles.open, channelFileTarget?.connection == owner { return true }
+        return submitFileCommand("files_open", ["server": owner.serverId, "channel": channel])
     }
     func downloadChannelFile(_ entry: ChannelFileEntry, to target: ChannelFileTarget?) {
-        guard let target else { return }
-        fileCommand("files_download", fields: target.command.merging(["name": entry.name]) { _, new in new })
+        fileCommand("files_download", target: target, fields: ["name": entry.name])
     }
     func uploadChannelFile(_ url: URL, to target: ChannelFileTarget) async {
+        guard target.connection != nil, target.channel == currentChannel,
+              target == channelFileTarget, channelFiles.open else { return }
         guard !fileImporting && !fileCacheClearing && fileCache.status != "clearing" else {
             showFileError(.key("files_cache_busy")); return
         }
@@ -360,10 +366,12 @@ extension Client {
                 catch { try? FileManager.default.removeItem(at: staged); throw error }
                 return staged
             }.value
-            if !fileCommand("files_upload", fields: target.command.merging(["name": name, "source": source.path]) { _, new in new }) {
+            if !fileCommand("files_upload", target: target, fields: ["name": name, "source": source.path]) {
                 try? FileManager.default.removeItem(at: source)
             }
-        } catch { showFileError("files_choose_failed", error: error) }
+        } catch {
+            if target == channelFileTarget && channelFiles.open { showFileError("files_choose_failed", error: error) }
+        }
     }
 }
 
@@ -427,7 +435,7 @@ private struct ChannelFileName: View {
         if let dot = name.lastIndex(of: "."), dot != name.startIndex, name[dot...].count <= 9 {
             HStack(spacing: 0) {
                 Text(String(name[..<dot])).lineLimit(1).truncationMode(.tail)
-                Text(String(name[dot...])).fixedSize(horizontal: true, vertical: false)
+                Text(String(name[dot...])).lineLimit(1).truncationMode(.middle).layoutPriority(1)
             }.font(.body).accessibilityElement(children: .ignore).accessibilityLabel(name)
         } else { Text(name).font(.body).lineLimit(1).truncationMode(.middle) }
     }
@@ -442,20 +450,116 @@ private struct ChannelFileAction: Identifiable {
     let share: Bool
     var id: String { url.path + (share ? ":share" : ":open") }
 }
+// The drawer and the main pane are interchangeable hosts. The current
+// selection, system presentations and directory offsets belong to HomeView.
+@MainActor final class ChannelFileBrowser: ObservableObject {
+    let positions = PaneScrollPositions()
+    @Published fileprivate var info: ChannelFileEntry?
+    @Published fileprivate var choosing = false
+    fileprivate var uploadTarget: ChannelFileTarget?
+    @Published fileprivate var fileAction: ChannelFileAction?
+    @Published fileprivate var mutationPrompt: ChannelFileMutationPrompt?
+    @Published fileprivate var mutationNotice: String?
+
+    var presenting: Bool { choosing || fileAction != nil || mutationPrompt != nil || mutationNotice != nil }
+
+    func back(_ client: Client, target: ChannelFileTarget?) {
+        guard let target, target == client.channelFileTarget, client.channelFiles.open else { return }
+        if info != nil { info = nil }
+        else { client.fileCommand("files_back", target: target) }
+    }
+
+    fileprivate func resetSelection() {
+        info = nil
+        choosing = false
+        uploadTarget = nil
+        mutationPrompt = nil
+        mutationNotice = nil
+        fileAction = nil
+    }
+}
+
+struct ChannelFilePresentation: View {
+    @ObservedObject var client: Client
+    @ObservedObject var browser: ChannelFileBrowser
+    private var files: ChannelFilesState { client.channelFiles }
+
+    var body: some View {
+        let target = client.channelFileTarget
+        Color.clear.frame(width: 0, height: 0)
+        .onChange(of: target) { _ in browser.resetSelection() }
+        .onChange(of: files.open) { _ in
+            browser.resetSelection()
+            browser.positions.offsets.removeAll()
+        }
+        .onChange(of: files.mutationError) { error in
+            if let error, files.open, target == client.channelFileTarget { browser.mutationNotice = error.code }
+        }
+        .background(ChannelFileAlerts(content: visibleFileAlert) { content, input in
+            switch content {
+            case .notice:
+                browser.mutationNotice = nil
+            case .prompt(let prompt):
+                browser.mutationPrompt = nil
+                if let input { submitMutation(prompt, name: input) }
+            }
+        }.frame(width: 0, height: 0).accessibilityHidden(true))
+        .fileImporter(isPresented: $browser.choosing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+            guard let target = browser.uploadTarget, target == client.channelFileTarget else { return }
+            browser.uploadTarget = nil
+            switch result {
+            case .success(let urls): if let url = urls.first { Task { await client.uploadChannelFile(url, to: target) } }
+            case .failure(let error): client.showFileError("files_choose_failed", error: error)
+            }
+        }
+        .sheet(item: $browser.fileAction) { action in
+            if action.share { ChannelFileShare(url: action.url, onClose: { browser.fileAction = nil }) }
+            else { ChannelFileOpen(url: action.url, onFailure: { client.showFileError(.key("files_choose_failed")) }, onClose: { browser.fileAction = nil }) }
+        }
+    }
+    private var visibleFileAlert: ChannelFileAlerts.Content? {
+        if let mutationNotice = browser.mutationNotice { return .notice(mutationNotice) }
+        if let mutationPrompt = browser.mutationPrompt, files.open, mutationPrompt.target == client.channelFileTarget {
+            return .prompt(mutationPrompt)
+        }
+        return nil
+    }
+    private func submitMutation(_ prompt: ChannelFileMutationPrompt, name: String) {
+        guard client.channelFiles.open, prompt.target == client.channelFileTarget else { return }
+        var fields: [String: Any] = [:]
+        fields["operation"] = prompt.operation.rawValue
+        fields["name"] = prompt.entry?.name ?? name
+        if prompt.operation == .rename { fields["newName"] = name }
+        client.fileCommand("files_mutate", target: prompt.target, fields: fields)
+    }
+}
+
+private struct FileToolbarHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct ChannelFilesDrawer: View {
+    @State private var toolbarHeight: CGFloat = 0
     @Environment(\.appPalette) private var palette
     @Environment(\.sizeCategory) private var sizeCategory
     @ObservedObject var client: Client
     var presentation: ChannelFilesState? = nil
     var presentationError: String? = nil
-    @State private var info: ChannelFileEntry?
-    @State private var choosing = false
-    @State private var uploadTarget: ChannelFileTarget?
-    @State private var preparing = false
-    @State private var fileAction: ChannelFileAction?
-    @State private var mutationPrompt: ChannelFileMutationPrompt?
-    @State private var mutationNotice: String?
-    @State private var directoryWidth: CGFloat = 0
+    @StateObject private var browser: ChannelFileBrowser
+    private let presentsLocally: Bool
+    private let embedded: Bool
+
+    init(client: Client, presentation: ChannelFilesState? = nil, presentationError: String? = nil,
+         browser: ChannelFileBrowser? = nil, embedded: Bool = false) {
+        self.client = client
+        self.presentation = presentation
+        self.presentationError = presentationError
+        self.embedded = embedded
+        self.presentsLocally = browser == nil
+        _browser = StateObject(wrappedValue: browser ?? ChannelFileBrowser())
+    }
+
     @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 17
     @ScaledMetric(relativeTo: .callout) private var actionSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var chromeSize: CGFloat = 12
@@ -463,11 +567,68 @@ struct ChannelFilesDrawer: View {
     var body: some View {
         let language = AppLanguage.resolve(L10n.language)
         let target = client.connected ? files.server.flatMap { server in files.channel.map {
-            ChannelFileTarget(server: server, channel: $0, path: files.path, directoryToken: files.directoryToken)
+            ChannelFileTarget(server: server, channel: $0, path: files.path,
+                              directoryToken: files.directoryToken, connection: client.state.serverConnectionTarget)
         } } : nil
+        let scrollKey = browser.info.map { "info:" + files.path + "/" + $0.name } ?? files.path
         let canRefresh = target != nil && files.status != "loading" && client.connected
+        return GeometryReader { space in
+            // Measure the full toolbar (including any wrapped labels) against
+            // the expanded viewport, not the visible part during a drag.
+            let short = space.size.height < toolbarHeight + 32
+            VStack(spacing: 0) {
+                if !short { toolbar(space.size.width, target: target, language: language, canRefresh: canRefresh) }
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if short { toolbar(space.size.width, target: target, language: language, canRefresh: canRefresh) }
+                        if client.fileImporting { ProgressView(L10n.string("files_staging")).padding() }
+                        if let error = (presentation == nil ? client.channelFilesLocalError : presentationError) ?? files.error.map(fileError) {
+                            Text(error).font(.callout).foregroundStyle(palette.disconnect).frame(maxWidth: .infinity, alignment: .leading).padding()
+                        }
+                        if let info = browser.info { information(info, target: target) }
+                        else {
+                            ForEach(files.transfers.filter { task in task.path == files.path && task.upload && (files.status != "ready" || !files.entries.contains(where: { e in e.name == task.name })) }) { task in
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack { FileIcon(name: "upload"); Text(task.name).lineLimit(1).truncationMode(.middle); Spacer() }
+                                    transferStatus(task)
+                                }.padding(14)
+                            }
+                            if files.status == "loading" { ProgressView(L10n.string("files_loading")).padding(24) }
+                            else if files.status == "failed" {
+                                AppIcon(name: "error", size: 32).foregroundStyle(palette.disconnect).padding(.top, 24)
+                                Text(L10n.string("files_load_failed")).padding(8)
+                                Button(L10n.string("files_reload")) { client.fileCommand("files_list", target: target) }.frame(minHeight: 44).disabled(!canRefresh)
+                                    .accessibilityIdentifier("files-refresh-retry")
+                            } else if files.status == "ready" && files.entries.isEmpty {
+                                AppIcon(name: "folder", size: 40).foregroundStyle(palette.muted).padding(.top, 24)
+                                Text(L10n.string("files_empty")).foregroundStyle(palette.muted).padding(8)
+                            }
+                            // Keep transient progress, notices and the toolbar out of
+                            // the row height estimate, including during drawer exit.
+                            LazyVStack(spacing: 0) {
+                                ForEach(files.entries) { entry in
+                                    VStack(spacing: 0) { row(entry, target: target, language: language) }
+                                }
+                            }
+                        }
+                    }
+                    .background {
+                        if files.status == "ready" {
+                            PaneScrollAnchor(positions: browser.positions, key: scrollKey)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                }.id(scrollKey).accessibilityIdentifier("channel-files-list")
+            }
+            .onPreferenceChange(FileToolbarHeightKey.self) { if $0 > 0 { toolbarHeight = $0 } }
+        }
+        .background {
+            if presentsLocally { ChannelFilePresentation(client: client, browser: browser) }
+        }
+    }
+    private func toolbar(_ width: CGFloat, target: ChannelFileTarget?, language: AppLanguage, canRefresh: Bool) -> some View {
         let back = Button {
-            if info != nil { info = nil } else { client.fileCommand("files_back", fields: target?.command ?? [:]) }
+            browser.back(client, target: target)
         } label: {
             HStack(spacing: 2) { AppIcon(name: "chevron-right", size: 18).scaleEffect(x: -1, y: 1); Text(L10n.string("action_back")) }
                 .frame(minWidth: 64, minHeight: 44).foregroundStyle(palette.accent)
@@ -476,14 +637,24 @@ struct ChannelFilesDrawer: View {
             Text(L10n.string("files_title")).font(.system(size: min(titleSize, 22), weight: .semibold))
             Text(files.channelName ?? "").font(.system(size: min(chromeSize, 16))).foregroundStyle(palette.muted).lineLimit(1)
         }.frame(maxWidth: .infinity)
-        let upload = Button { uploadTarget = target; choosing = uploadTarget != nil } label: {
+        let upload = Button {
+            guard let target, target == client.channelFileTarget, client.channelFiles.open else { return }
+            browser.uploadTarget = target
+            browser.choosing = true
+        } label: {
             HStack(spacing: 4) { AppIcon(name: "upload", size: 18); Text(L10n.string("files_upload")) }
                 .frame(minWidth: 64, minHeight: 44).foregroundStyle(palette.accent)
         }.fixedSize(horizontal: true, vertical: false)
-            .disabled(files.status != "ready" || preparing || !client.connected).accessibilityIdentifier("files-upload")
+            .disabled(files.status != "ready" || client.fileImporting || !client.connected).accessibilityIdentifier("files-upload")
         return VStack(spacing: 0) {
             Group {
-                if sizeCategory.isAccessibilityCategory {
+                if embedded {
+                    HStack(spacing: 8) {
+                        Text(files.channelName ?? "").font(.headline).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        upload
+                    }.padding(.horizontal, 6)
+                } else if sizeCategory.isAccessibilityCategory {
                     VStack(spacing: 4) {
                         HStack { back; Spacer(minLength: 8); upload }
                         title
@@ -493,7 +664,7 @@ struct ChannelFilesDrawer: View {
                 }
             }.font(.system(size: min(actionSize, 20))).padding(.horizontal, 8)
             Group {
-                if directoryWidth >= directoryToolbarMinimumWidth {
+                if width >= directoryToolbarMinimumWidth + 28 {
                     HStack(spacing: 6) {
                         directoryPath.frame(minWidth: 48)
                         directoryActions(target: target, canRefresh: canRefresh, language: language, compact: false)
@@ -504,73 +675,17 @@ struct ChannelFilesDrawer: View {
                         directoryActions(target: target, canRefresh: canRefresh, language: language, compact: true)
                     }
                 }
-            }.background(GeometryReader { proxy in
-                Color.clear.preference(key: ChannelFileToolbarWidth.self, value: proxy.size.width)
-            }).onPreferenceChange(ChannelFileToolbarWidth.self) { directoryWidth = $0 }
-                .padding(.horizontal, 14)
+            }.padding(.horizontal, 14)
             Divider().overlay(palette.border)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if preparing { ProgressView(L10n.string("files_staging")).padding() }
-                    if let error = (presentation == nil ? client.channelFilesLocalError : presentationError) ?? files.error.map(fileError) {
-                        Text(error).font(.callout).foregroundStyle(palette.disconnect).frame(maxWidth: .infinity, alignment: .leading).padding()
-                    }
-                    if let info { information(info, target: target) }
-                    else {
-                        ForEach(files.transfers.filter { task in task.path == files.path && task.upload && (files.status != "ready" || !files.entries.contains(where: { e in e.name == task.name })) }) { task in
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack { FileIcon(name: "upload"); Text(task.name).lineLimit(1).truncationMode(.middle); Spacer() }
-                                transferStatus(task)
-                            }.padding(14)
-                        }
-                        if files.status == "loading" { ProgressView(L10n.string("files_loading")).padding(24) }
-                        else if files.status == "failed" {
-                            AppIcon(name: "error", size: 32).foregroundStyle(palette.disconnect).padding(.top, 24)
-                            Text(L10n.string("files_load_failed")).padding(8)
-                            Button(L10n.string("files_reload")) { client.fileCommand("files_list", fields: target?.command ?? [:]) }.frame(minHeight: 44).disabled(!canRefresh)
-                                .accessibilityIdentifier("files-refresh-retry")
-                        } else if files.status == "ready" && files.entries.isEmpty {
-                            AppIcon(name: "folder", size: 40).foregroundStyle(palette.muted).padding(.top, 24)
-                            Text(L10n.string("files_empty")).foregroundStyle(palette.muted).padding(8)
-                        }
-                        ForEach(files.entries) { entry in row(entry, target: target, language: language) }
-                    }
-                }
-            }.accessibilityIdentifier("channel-files-list")
         }
-        .onChange(of: target) { _ in info = nil; mutationPrompt = nil; mutationNotice = nil }
-        .onChange(of: files.open) { _ in info = nil; mutationPrompt = nil; mutationNotice = nil }
-        .onChange(of: files.mutationError) { error in
-            if let error, files.open, target == client.channelFileTarget { mutationNotice = error.code }
-        }
-        .background(ChannelFileAlerts(content: visibleFileAlert) { content, input in
-            switch content {
-            case .notice:
-                mutationNotice = nil
-            case .prompt(let prompt):
-                mutationPrompt = nil
-                if let input { submitMutation(prompt, name: input) }
-            }
-        }.frame(width: 0, height: 0).accessibilityHidden(true))
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
-            guard let target = uploadTarget else { return }
-            switch result {
-            case .success(let urls): if let url = urls.first { preparing = true; Task { await client.uploadChannelFile(url, to: target); preparing = false } }
-            case .failure(let error): client.showFileError("files_choose_failed", error: error)
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: FileToolbarHeightKey.self, value: proxy.size.height)
             }
         }
-        .sheet(item: $fileAction) { action in
-            if action.share { ChannelFileShare(url: action.url, onClose: { fileAction = nil }) }
-            else { ChannelFileOpen(url: action.url, onFailure: { client.showFileError(.key("files_choose_failed")) }, onClose: { fileAction = nil }) }
-        }
     }
-    private var visibleFileAlert: ChannelFileAlerts.Content? {
-        if let mutationNotice { return .notice(mutationNotice) }
-        if let mutationPrompt, files.open, mutationPrompt.target == client.channelFileTarget {
-            return .prompt(mutationPrompt)
-        }
-        return nil
-    }
+
     private var directoryToolbarMinimumWidth: CGFloat {
         let font = UIFont.systemFont(ofSize: min(chromeSize, 18))
         let labels = ["files_create_folder", "files_reload", files.sort == "newest" ? "files_sort_newest" : "files_sort_name"]
@@ -592,7 +707,7 @@ struct ChannelFilesDrawer: View {
             }.fixedSize(horizontal: !compact, vertical: false)
                 .disabled(target?.directoryToken == nil || !files.open || !files.allows(.createDirectory))
                 .accessibilityIdentifier("files-create-folder")
-            Button { client.fileCommand("files_list", fields: target?.command ?? [:]) } label: {
+            Button { client.fileCommand("files_list", target: target) } label: {
                 directoryActionLabel("files_reload", icon: "refresh", compact: compact)
             }.fixedSize(horizontal: !compact, vertical: false).disabled(!canRefresh).accessibilityIdentifier("files-refresh")
             ChannelFileSortMenu(client: client, target: target, sort: files.sort, chromeSize: chromeSize, language: language, compact: compact)
@@ -611,25 +726,19 @@ struct ChannelFilesDrawer: View {
         guard let target, target.directoryToken != nil, target == client.channelFileTarget,
               client.channelFiles.open, client.channelFiles.allows(operation, name: entry?.name) else { return }
         if client.channelFiles.denies(operation) {
-            mutationNotice = operation.denied
+            browser.mutationNotice = operation.denied
         } else {
-            mutationPrompt = ChannelFileMutationPrompt(target: target, operation: operation, entry: entry)
+            browser.mutationPrompt = ChannelFileMutationPrompt(target: target, operation: operation, entry: entry)
         }
-    }
-    private func submitMutation(_ prompt: ChannelFileMutationPrompt, name: String) {
-        guard client.channelFiles.open, prompt.target == client.channelFileTarget else { return }
-        var fields = prompt.target.command
-        fields["operation"] = prompt.operation.rawValue
-        fields["name"] = prompt.entry?.name ?? name
-        if prompt.operation == .rename { fields["newName"] = name }
-        client.fileCommand("files_mutate", fields: fields)
     }
     @ViewBuilder private func row(_ entry: ChannelFileEntry, target: ChannelFileTarget?, language: AppLanguage) -> some View {
         HStack(spacing: 12) {
             Button {
+                guard let target, target == client.channelFileTarget, client.channelFiles.open else { return }
                 if entry.directory {
-                    client.fileCommand("files_list", fields: (target?.command ?? [:]).merging(["path": target?.path == "/" ? "/\(entry.name)" : "\(target?.path ?? "/")/\(entry.name)"]) { _, new in new })
-                } else { info = entry }
+                    let path = target.path == "/" ? "/\(entry.name)" : "\(target.path)/\(entry.name)"
+                    client.fileCommand("files_list", target: target, fields: ["path": path])
+                } else { browser.info = entry }
             } label: {
                 HStack(spacing: 12) {
                     FileIcon(name: entry.icon).foregroundStyle(palette.muted)
@@ -642,8 +751,9 @@ struct ChannelFilesDrawer: View {
             ChannelFileRowMenu(client: client, entry: entry, target: target, language: language,
                 allowsRename: target?.directoryToken != nil && files.allows(.rename, name: entry.name),
                 allowsDelete: target?.directoryToken != nil && files.allows(.delete, name: entry.name),
-                manage: { beginMutation($0, entry: $1, target: $2) }) { [selection = $info] in
-                selection.wrappedValue = entry
+                manage: { beginMutation($0, entry: $1, target: $2) }) {
+                guard target == client.channelFileTarget, client.channelFiles.open else { return }
+                browser.info = entry
             }.equatable().frame(width: 44, height: 44)
         }.padding(.horizontal, 14)
         .overlay(alignment: .bottom) { Divider().overlay(palette.border) }
@@ -659,7 +769,8 @@ struct ChannelFilesDrawer: View {
         } else if task.status == "failed" {
             VStack(alignment: .leading) {
                 Label { Text(fileError(task.error ?? "files_failed")).font(.caption) } icon: { AppIcon(name: "error", size: 16) }.foregroundStyle(palette.disconnect)
-                Button(L10n.string("files_retry")) { client.fileCommand("files_retry", fields: ["id": task.id]) }.frame(minHeight: 44).disabled(!client.connected)
+                let target = client.channelFileTarget
+                Button(L10n.string("files_retry")) { client.fileCommand("files_retry", target: target, fields: ["id": task.id]) }.frame(minHeight: 44).disabled(!client.connected)
             }
         } else if !task.upload, let path = task.localPath { downloaded(path) }
         else { Label { Text(L10n.string("files_complete")).font(.caption) } icon: { AppIcon(name: "checkmark", size: 16) }.foregroundStyle(palette.green) }
@@ -668,8 +779,8 @@ struct ChannelFilesDrawer: View {
         HStack {
             Label { Text(L10n.string("files_downloaded")).font(.caption) } icon: { AppIcon(name: "checkmark", size: 16) }.foregroundStyle(palette.green)
             Spacer()
-            Button(L10n.string("files_open")) { fileAction = ChannelFileAction(url: URL(fileURLWithPath: path), share: false) }.frame(minWidth: 44, minHeight: 44)
-            Button { fileAction = ChannelFileAction(url: URL(fileURLWithPath: path), share: true) } label: { AppIcon(name: "share", size: 20).frame(width: 44, height: 44) }.accessibilityLabel(L10n.string("files_share"))
+            Button(L10n.string("files_open")) { browser.fileAction = ChannelFileAction(url: URL(fileURLWithPath: path), share: false) }.frame(minWidth: 44, minHeight: 44)
+            Button { browser.fileAction = ChannelFileAction(url: URL(fileURLWithPath: path), share: true) } label: { AppIcon(name: "share", size: 20).frame(width: 44, height: 44) }.accessibilityLabel(L10n.string("files_share"))
         }
     }
     private func information(_ entry: ChannelFileEntry, target: ChannelFileTarget?) -> some View {

@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -45,6 +49,8 @@ internal class ChatDrafts {
         editorSuspended = false
         return texts[request.server.serverId]?.get(request.conversation).orEmpty()
     }
+
+    fun saved(request: Editor): String = texts[request.server.serverId]?.get(request.conversation).orEmpty()
 
     fun text(token: String): String? = editor?.takeIf { !editorSuspended && it.token == token }?.let {
         texts[it.server.serverId]?.get(it.conversation).orEmpty()
@@ -290,8 +296,10 @@ internal object ClientSession {
         updateService()
     }
 
-    fun setAppActive(active: Boolean) {
-        mutableAppActive.value = active
+    fun setAppActive(active: Boolean, recreating: Boolean = false) {
+        // The disappearing viewport must stop acknowledging messages and PTT.
+        // The foreground service, however, has not returned from the background.
+        if (!recreating) mutableAppActive.value = active
         if (initialized) send(JSONObject().put("type", "set_app_active").put("active", active))
     }
 
@@ -335,10 +343,15 @@ internal object ClientSession {
     private var heldSpeechToken: String? = null
     private var captureSegment = 0L
     fun pushToTalk(pressed: Boolean, token: String) = synchronized(pushToTalkLock) {
+        // onPause and disposal can both end the same touch during recreation.
+        if (pressed) {
+            if (heldSpeechToken != null || state.value.speech.token != token) return@synchronized
+        } else if (heldSpeechToken != token) return@synchronized
         captureSegment++
-        if (pressed) heldSpeechToken = token
-        else if (heldSpeechToken == token) heldSpeechToken = null
-        send(JSONObject().put("type", "push_to_talk").put("pressed", pressed).put("token", token))
+        heldSpeechToken = if (pressed) token else null
+        if (!send(JSONObject().put("type", "push_to_talk").put("pressed", pressed).put("token", token))) {
+            heldSpeechToken = null
+        }
         Unit
     }
     fun cancelPushToTalk() = synchronized(pushToTalkLock) {
@@ -438,7 +451,7 @@ internal object ClientSession {
     }
 
     fun deleteBookmark(bookmark: Bookmark) {
-        runCatching { bookmarks.change { latest -> latest.filterNot { it.id == bookmark.id } to Unit } }
+        runCatching { bookmarks.change { latest -> latest.filterNot { it.id == bookmark.id && it.address == bookmark.address } to Unit } }
             .onFailure { fail(localizedFailureSource(R.string.error_bookmark_delete, it)) }
     }
 
@@ -468,19 +481,25 @@ internal object ClientSession {
     }
 
 
-    fun sendChannelMessage(channel: Channel, text: String) =
-        send(JSONObject().put("type", "send_channel_message").put("request_id", UUID.randomUUID().toString())
+    private fun sendChannelMessage(channel: Channel, text: String, target: ServerConnectionTarget) =
+        send(JSONObject().put("type", "send_channel_message")
+            .put("server", target.serverId).put("connectionId", target.connectionId).put("request_id", UUID.randomUUID().toString())
             .put("channel", channel.id).put("conversation", channel.conversation).put("message", text))
 
-    fun sendPrivateMessage(member: Member, text: String): Boolean {
+    private fun sendPrivateMessage(member: Member, text: String, target: ServerConnectionTarget): Boolean {
         val uid = member.uid ?: return false.also { fail(LocalizedMessage(R.string.error_user_identity_unavailable)) }
         if (state.value.isBlocked(uid)) return false
-        return send(JSONObject().put("type", "send_private_message").put("request_id", UUID.randomUUID().toString())
+        return send(JSONObject().put("type", "send_private_message")
+            .put("server", target.serverId).put("connectionId", target.connectionId).put("request_id", UUID.randomUUID().toString())
             .put("client", member.id).put("uid", uid).put("message", text))
     }
 
     fun openChatDraft(editor: ChatDrafts.Editor): String? = synchronized(chatDrafts) {
         chatDrafts.open(editor, state.value.snapshot)
+    }
+
+    fun savedChatDraft(editor: ChatDrafts.Editor): String = synchronized(chatDrafts) {
+        if (editor.server == state.value.snapshot.serverConnectionTarget) chatDrafts.saved(editor) else ""
     }
 
     fun editChatDraft(token: String, text: String): Boolean = synchronized(chatDrafts) { chatDrafts.edit(token, text) }
@@ -491,17 +510,19 @@ internal object ClientSession {
         val snapshot = state.value.snapshot
         if (snapshot.serverConnectionTarget != editor.server || text.isBlank() || text.toByteArray().size > 8192) return false
         val sent = if (snapshot.currentChannelConversation == editor.conversation) {
-            snapshot.channels.firstOrNull { it.conversation == editor.conversation }?.let { sendChannelMessage(it, text) }
+            snapshot.channels.firstOrNull { it.conversation == editor.conversation }?.let { sendChannelMessage(it, text, editor.server) }
         } else {
             snapshot.clients.firstOrNull { it.id != snapshot.ownClient && it.conversation == editor.conversation }
-                ?.let { sendPrivateMessage(it, text) }
+                ?.let { sendPrivateMessage(it, text, editor.server) }
         }
         if (sent == true) chatDrafts.edit(editor.token, "")
         sent == true
     }
 
-    fun setChatVisible(server: String, conversation: String, token: String, visible: Boolean, connectionId: String?) {
-        send(JSONObject().put("type", "set_chat_visible").put("server", server)
+    fun setChatVisible(server: String, conversation: String, token: String, visible: Boolean,
+                       connectionId: String?, atEnd: Boolean? = null, lastUnreadId: String? = null) {
+        val viewport = atEnd?.let { JSONObject().put("atEnd", it).put("lastUnreadId", lastUnreadId) }
+        send(JSONObject().put("type", "set_chat_visible").put("viewport", viewport).put("server", server)
             .put("conversation", conversation).put("token", token).put("visible", visible).put("connectionId", connectionId))
     }
 
@@ -740,44 +761,53 @@ internal object ClientSession {
                 fileCacheMessage = source.render(context.languageContext()), fileCacheMessageSource = source) }
         }
     }
-    fun fileCommand(type: String, fields: JSONObject = JSONObject()): Boolean {
-        if (state.value.snapshot.status != "connected") { fileLocalError(LocalizedMessage(R.string.files_disconnected)); return false }
+    fun fileCommand(type: String, target: ChannelFileTarget, fields: JSONObject = JSONObject()): Boolean {
+        val ui = state.value
+        if (ui.snapshot.status != "connected") {
+            fileLocalError(LocalizedMessage(R.string.files_disconnected))
+            return false
+        }
+        if (!target.matches(ui)) return false
+        val command = target.command()
+        fields.keys().forEach { key -> command.put(key, fields.get(key)) }
+        return submitFileCommand(type, command)
+    }
+    private fun submitFileCommand(type: String, fields: JSONObject): Boolean {
         fileLocalError(null)
-        val files = state.value.channelFiles
-        if (!fields.has("server")) fields.put("server", files.server)
-        if (!fields.has("channel")) fields.put("channel", files.channel)
-        if (!fields.has("directory")) fields.put("directory", files.path)
         val sent = send(fields.put("type", type))
         if (!sent) fileLocalError(LocalizedMessage(R.string.error_operation_submit))
         return sent
     }
-    fun openChannelFiles() {
-        val snapshot = state.value.snapshot
-        val own = snapshot.clients.firstOrNull { it.id == snapshot.ownClient } ?: return
-        if (snapshot.status != "connected") return
-        val server = snapshot.serverId ?: return
-        fileCommand("files_open", JSONObject().put("server", server).put("channel", own.channel))
+    fun openChannelFiles(): Boolean {
+        val ui = state.value
+        val snapshot = ui.snapshot
+        val own = snapshot.clients.firstOrNull { it.id == snapshot.ownClient } ?: return false
+        val owner = snapshot.serverConnectionTarget ?: return false
+        if (ui.channelFileTarget?.matches(ui) == true) return true
+        return submitFileCommand("files_open", JSONObject().put("server", owner.serverId).put("channel", own.channel))
     }
     fun downloadChannelFile(name: String, target: ChannelFileTarget) {
-        fileCommand("files_download", target.command().put("name", name))
+        fileCommand("files_download", target, JSONObject().put("name", name))
     }
     fun mutateChannelFile(target: ChannelFileTarget, operation: ChannelFileMutation, name: String, newName: String) {
-        val ui = state.value
-        if (!ui.channelFiles.open || target != ui.channelFileTarget) return
-        val command = target.command().put("operation", operation.wireName).put("name", name)
+        val command = JSONObject().put("operation", operation.wireName).put("name", name)
         if (operation == ChannelFileMutation.Rename) command.put("newName", newName)
-        fileCommand("files_mutate", command)
+        fileCommand("files_mutate", target, command)
     }
-    suspend fun uploadChannelFile(uri: android.net.Uri, target: ChannelFileTarget) {
+    // Staging belongs to the process session. Recreating a drawer must neither cancel nor replay it.
+    private val imports = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    fun uploadChannelFile(uri: android.net.Uri, target: ChannelFileTarget) {
+        val owner = state.value.snapshot.serverConnectionTarget ?: return
+        if (!target.matches(state.value)) return
         val importing = synchronized(fileCacheLock) {
             val ui = state.value
             if (ui.fileImporting || ui.fileCacheClearing || ui.fileCache.status == "clearing") false
             else { mutableState.update { it.copy(fileImporting = true) }; true }
         }
         if (!importing) { fileLocalError(LocalizedMessage(R.string.files_cache_busy)); return }
-        try {
-            runCatching {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        imports.launch {
+            try {
+                runCatching {
                     val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                         if (!it.moveToFirst()) throw LocalizedFailure(LocalizedMessage(R.string.files_invalid_path), context)
                         it.getString(0)
@@ -794,11 +824,20 @@ internal object ClientSession {
                             if (input == null) throw LocalizedFailure(LocalizedMessage(R.string.files_choose_failed), context)
                             staged.outputStream().use { input.copyTo(it, 64 * 1024) }
                         }
-                        if (!fileCommand("files_upload", target.command().put("name", name).put("source", staged.absolutePath))) staged.delete()
+                        val current = state.value
+                        if (current.snapshot.serverConnectionTarget != owner || !target.matches(current) ||
+                            !fileCommand("files_upload", target, JSONObject().put("name", name).put("source", staged.absolutePath))) {
+                            staged.delete()
+                        }
                     } catch (error: Exception) { staged.delete(); throw error }
+                }.onFailure {
+                    val current = state.value
+                    if (current.snapshot.serverConnectionTarget == owner && current.channelFileTarget == target) {
+                        fileLocalError((it as? LocalizedFailure)?.source ?: localizedFailureSource(R.string.files_choose_failed, it))
+                    }
                 }
-            }.onFailure { fileLocalError((it as? LocalizedFailure)?.source ?: localizedFailureSource(R.string.files_choose_failed, it)) }
-        } finally { synchronized(fileCacheLock) { mutableState.update { it.copy(fileImporting = false) } } }
+            } finally { synchronized(fileCacheLock) { mutableState.update { it.copy(fileImporting = false) } } }
+        }
     }
 
     fun captureStopped() { if (initialized) send(JSONObject().put("type", "capture_stopped")) }

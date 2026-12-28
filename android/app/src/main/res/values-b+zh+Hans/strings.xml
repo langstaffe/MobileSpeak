@@ -120,6 +120,17 @@
     <string name="server_event_actor">由 %1$s 操作</string>
     <string name="server_event_assigned_by">由 %1$s 分配</string>
     <string name="server_event_message">%1$s</string>
+    <string name="settings_panel_open">展开设置栏</string>
+    <string name="settings_panel_close">收起设置栏</string>
+    <string name="channel_members_title">频道成员</string>
+    <string name="members_panel_open">展开频道成员栏</string>
+    <string name="members_panel_close">收起频道成员栏</string>
+    <string name="channel_panel_open">展开频道栏</string>
+    <string name="channel_panel_close">收起频道栏</string>
+    <string name="chat_no_messages">暂无消息</string>
+    <string name="chat_jump_latest">回到最新消息</string>
+    <string name="chat_unread_divider">以下为新消息</string>
+    <string name="chat_new_count">%1$d 条新消息</string>
     <string name="chat_unread">未读消息 %1$d 条</string>
     <string name="chat_input_placeholder">输入消息</string>
     <string name="notification_channel_voice">语音连接</string>

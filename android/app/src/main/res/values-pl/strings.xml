@@ -123,6 +123,17 @@
     <string name="server_event_actor">Wykonawca: %1$s</string>
     <string name="server_event_assigned_by">Przypisano przez: %1$s</string>
     <string name="server_event_message">%1$s</string>
+    <string name="settings_panel_open">Pokaż panel ustawień</string>
+    <string name="settings_panel_close">Ukryj panel ustawień</string>
+    <string name="channel_members_title">Uczestnicy kanału</string>
+    <string name="members_panel_open">Pokaż uczestników kanału</string>
+    <string name="members_panel_close">Ukryj uczestników kanału</string>
+    <string name="channel_panel_open">Pokaż panel kanałów</string>
+    <string name="channel_panel_close">Ukryj panel kanałów</string>
+    <string name="chat_no_messages">Nie ma jeszcze wiadomości</string>
+    <string name="chat_jump_latest">Przejdź do najnowszej wiadomości</string>
+    <string name="chat_unread_divider">Nowe wiadomości</string>
+    <string name="chat_new_count">Nowe wiadomości (%1$d)</string>
     <string name="chat_unread">Nieprzeczytane wiadomości (%1$d)</string>
     <string name="chat_input_placeholder">Wiadomość</string>
     <string name="notification_channel_voice">Połączenie głosowe</string>

@@ -2,7 +2,6 @@ package dev.mobilespeak.mobilespeak
 
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveable
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +13,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -69,9 +67,15 @@ private val linkStyles: TextLinkStyles @Composable get() = TextLinkStyles(
 )
 
 @Composable
-internal fun LegalReader(document: LegalDocument, onBack: () -> Unit) {
+internal fun LegalReader(
+    document: LegalDocument,
+    route: SettingsNavigation = rememberSaveable(saver = SettingsNavigation.Saver) { SettingsNavigation() },
+    positions: SettingsDetailState = remember { SettingsDetailState() },
+    paneHeader: PaneHeader? = null,
+    onBack: () -> Unit,
+) {
     if (document == LegalDocument.Licenses) {
-        LicenseReader(onBack)
+        LicenseReader(route, positions, paneHeader, onBack)
         return
     }
     BackHandler(onBack = onBack)
@@ -80,9 +84,13 @@ internal fun LegalReader(document: LegalDocument, onBack: () -> Unit) {
     var failedLink by remember(document) { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().background(palette.background).safeDrawingPadding()) {
-        SettingsHeader(stringResource(document.title), onBack)
-        val lines = remember(document, attempt) { document.load(context) }
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
+        if (paneHeader != null) paneHeader(stringResource(document.title), onBack)
+        else SettingsHeader(stringResource(document.title), onBack)
+        val lines = remember(document, attempt, positions) {
+            positions.documents[document] ?: document.load(context)?.also { positions.documents[document] = it }
+        }
+        Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 800.dp).fillMaxWidth()
+            .verticalScroll(positions.scroll(document.file)).padding(20.dp)) {
             if (lines == null) {
                 Text(stringResource(R.string.legal_load_error))
                 RetryButton { attempt++ }
@@ -129,12 +137,12 @@ private fun RetryButton(action: () -> Unit) {
         color = palette.onFill, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
 }
 
-private data class Component(val name: String, val sections: List<List<String>>)
+internal data class LicenseComponent(val name: String, val sections: List<List<String>>)
 
-private data class LicenseCatalog(
-    val primary: List<Component>,
-    val others: List<Component>,
-    val notices: Component,
+internal data class LicenseCatalog(
+    val primary: List<LicenseComponent>,
+    val others: List<LicenseComponent>,
+    val notices: LicenseComponent,
 )
 
 private fun readLicenses(json: JSONObject): LicenseCatalog {
@@ -142,13 +150,13 @@ private fun readLicenses(json: JSONObject): LicenseCatalog {
         val parts = getJSONArray(index)
         List(parts.length()) { parts.getString(it) }
     }
-    fun component(row: JSONObject): Component {
+    fun component(row: JSONObject): LicenseComponent {
         val sections = row.getJSONArray("sections").mapEntries { i ->
             val section = getJSONObject(i)
             texts.getOrNull(section.getInt("id"))
                 ?: throw org.json.JSONException("Invalid license reference")
         }
-        return Component(row.getString("name"), sections)
+        return LicenseComponent(row.getString("name"), sections)
     }
     fun components(key: String) = json.getJSONArray(key).mapEntries { component(getJSONObject(it)) }
     return LicenseCatalog(components("primary"), components("others"), component(json.getJSONObject("notices")))
@@ -157,25 +165,24 @@ private fun readLicenses(json: JSONObject): LicenseCatalog {
 private fun <T> JSONArray.mapEntries(read: JSONArray.(Int) -> T) = List(length()) { read(it) }
 
 @Composable
-private fun LicenseReader(onBack: () -> Unit) {
+private fun LicenseReader(route: SettingsNavigation, positions: SettingsDetailState, paneHeader: PaneHeader?, onBack: () -> Unit) {
     val assets = LocalContext.current.assets
     var attempt by remember { mutableIntStateOf(0) }
-    val catalog by produceState<LicenseCatalog?>(null, attempt) {
+    val catalog by produceState(positions.catalog, positions, attempt) {
+        if (positions.catalog != null) return@produceState
         value = null
         value = withContext(Dispatchers.IO) {
             try {
                 readLicenses(JSONObject(assets.open("licenses.json").bufferedReader().use { it.readText() }))
             } catch (_: java.io.IOException) {
-                LicenseCatalog(emptyList(), emptyList(), Component("", emptyList()))
+                LicenseCatalog(emptyList(), emptyList(), LicenseComponent("", emptyList()))
             } catch (_: org.json.JSONException) {
-                LicenseCatalog(emptyList(), emptyList(), Component("", emptyList()))
+                LicenseCatalog(emptyList(), emptyList(), LicenseComponent("", emptyList()))
             }
-        }
+        }.also { if (it.primary.isNotEmpty()) positions.catalog = it }
     }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val mainScroll = rememberLazyListState()
-    val otherScroll = rememberLazyListState()
-    var showingOthers by rememberSaveable { mutableStateOf(false) }
+    val selected = route.selected
+    val showingOthers = route.showingOthers
     val rows = if (showingOthers) catalog?.others else catalog?.primary
     val title = stringResource(if (showingOthers) R.string.legal_other_components else R.string.legal_licenses)
     val notices = catalog?.notices
@@ -183,21 +190,23 @@ private fun LicenseReader(onBack: () -> Unit) {
     val detail = if (selected == notices?.name) notices else rows?.firstOrNull { it.name == selected }
     val back = {
         when {
-            selected != null -> selected = null
-            showingOthers -> showingOthers = false
+            selected != null -> route.selected = null
+            showingOthers -> route.showingOthers = false
             else -> onBack()
         }
     }
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().background(palette.background).safeDrawingPadding()) {
-        SettingsHeader(if (selected != null && selected == notices?.name) noticesTitle else selected ?: title, back)
+        val heading = if (selected != null && selected == notices?.name) noticesTitle else selected ?: title
+        if (paneHeader != null) paneHeader(heading, back) else SettingsHeader(heading, back)
+        val body = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 800.dp).fillMaxSize()
         when {
             rows == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
             rows.isEmpty() -> Column(Modifier.padding(20.dp)) {
                 Text(stringResource(R.string.legal_load_error))
                 RetryButton { attempt++ }
             }
-            detail != null -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
+            detail != null -> LazyColumn(body, state = positions.list("detail:$selected"), contentPadding = PaddingValues(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 detail.sections.forEachIndexed { index, notice ->
                     if (index > 0) item { HorizontalDivider(color = palette.border) }
@@ -206,9 +215,9 @@ private fun LicenseReader(onBack: () -> Unit) {
                     }
                 }
             }
-            else -> LazyColumn(Modifier.padding(horizontal = 20.dp), state = if (showingOthers) otherScroll else mainScroll,
+            else -> LazyColumn(body.padding(horizontal = 20.dp), state = positions.list("components:$showingOthers"),
                 contentPadding = PaddingValues(vertical = 20.dp)) {
-                val entries = if (showingOthers) rows else buildList<Component?> {
+                val entries = if (showingOthers) rows else buildList<LicenseComponent?> {
                     addAll(rows)
                     if (!catalog?.others.isNullOrEmpty()) add(null)
                     if (notices != null) add(notices)
@@ -220,11 +229,11 @@ private fun LicenseReader(onBack: () -> Unit) {
                         if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = palette.border)
                         if (row == null) {
                             SettingsEntry(stringResource(R.string.legal_other_components), grouped = true) {
-                                showingOthers = true
+                                route.showingOthers = true
                             }
                         } else {
                             SettingsEntry(if (row === notices) noticesTitle else row.name, grouped = true) {
-                                selected = row.name
+                                route.selected = row.name
                             }
                         }
                     }

@@ -288,6 +288,10 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    pub(super) fn is_create(&self) -> bool {
+        matches!(self.completion, Completion::Create { .. })
+    }
+
     pub(super) fn interrupted(&self, out: &Arc<Mutex<Output>>) {
         self.target.unavailable(self.operation, out);
     }
@@ -515,7 +519,7 @@ pub(super) fn submit(
     // Creation notifications have an invoker and channel ID, but no command handle.
     if operation == "create"
         && operations.values().any(
-            |pending| matches!(pending, PendingOperation::Channel(p) if p.operation == "create"),
+            |pending| matches!(pending, PendingOperation::Channel(p) if p.is_create()),
         )
     {
         target.report(operation, Some(failure), None, None, out);

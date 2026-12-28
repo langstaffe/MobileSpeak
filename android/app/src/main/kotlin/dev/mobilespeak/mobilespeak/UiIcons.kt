@@ -64,6 +64,16 @@ internal object UiIcons {
         @Composable get() = ImageVector.vectorResource(R.drawable.ic_channel_chat)
     val Send: ImageVector
         @Composable get() = themed(R.drawable.ic_send, R.drawable.msr_send)
+    val ArrowDown: ImageVector
+        @Composable get() = themed(R.drawable.ic_arrow_down, R.drawable.msr_arrow_downward)
+    val LeftPanelOpen: ImageVector
+        @Composable get() = themed(R.drawable.ic_panel_left, R.drawable.msr_left_panel_open)
+    val LeftPanelClose: ImageVector
+        @Composable get() = themed(R.drawable.ic_panel_left, R.drawable.msr_left_panel_close)
+    val RightPanelOpen: ImageVector
+        @Composable get() = themed(R.drawable.ic_panel_right, R.drawable.msr_right_panel_open)
+    val RightPanelClose: ImageVector
+        @Composable get() = themed(R.drawable.ic_panel_right, R.drawable.msr_right_panel_close)
     val Lock: ImageVector
         @Composable get() = themed(R.drawable.ic_lock, R.drawable.msr_lock)
     val Person: ImageVector

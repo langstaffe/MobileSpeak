@@ -64,6 +64,28 @@ const MAX_MEDIA_TRANSFERS: usize = 4;
 static MESSAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatScope {
+    server: Option<String>,
+    connection_id: Option<String>,
+}
+
+impl ChatScope {
+    fn valid(&self) -> bool {
+        match (&self.server, &self.connection_id) {
+            (Some(server), Some(id)) => receive_audio::valid_identity(server) && !id.is_empty() && id.len() <= 128,
+            (None, None) => true, // Legacy connect without a connection ID.
+            _ => false,
+        }
+    }
+
+    fn matches(&self, server: Option<&str>, connection: Option<&str>) -> bool {
+        self.connection_id.as_deref() == connection &&
+            (connection.is_none() || self.server.as_deref() == server)
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     Configure {
@@ -139,12 +161,16 @@ pub enum Command {
         percent: u16,
     },
     SendChannelMessage {
+        #[serde(flatten)]
+        scope: ChatScope,
         request_id: String,
         channel: u64,
         conversation: String,
         message: String,
     },
     SendPrivateMessage {
+        #[serde(flatten)]
+        scope: ChatScope,
         request_id: String,
         client: u16,
         uid: String,
@@ -157,6 +183,7 @@ pub enum Command {
         conversation: String,
         token: String,
         visible: bool,
+        viewport: Option<ChatViewport>,
     },
     SetAppActive {
         active: bool,
@@ -325,20 +352,22 @@ impl Command {
                 Err("Invalid user volume")
             }
             Self::SendChannelMessage {
+                scope,
                 request_id,
                 channel,
                 conversation,
                 message,
-            } if *channel == 0
+            } if !scope.valid() || *channel == 0
                 || conversation.len() > 512
                 || !conversation.strip_prefix("channel:").is_some_and(|key| !key.is_empty())
                 || !valid_message(request_id, message) => Err("Invalid message"),
             Self::SendPrivateMessage {
+                scope,
                 request_id,
                 client,
                 uid,
                 message,
-            } if *client == 0
+            } if !scope.valid() || *client == 0
                 || uid.is_empty()
                 || uid.len() > 256
                 || !valid_message(request_id, message) =>
@@ -350,8 +379,10 @@ impl Command {
                 connection_id,
                 conversation,
                 token,
+                viewport,
                 ..
-            } if server.is_empty()
+            } if viewport.as_ref().and_then(|v| v.last_unread_id.as_ref()).is_some_and(|id| id.is_empty() || id.len() > 256)
+                || server.is_empty()
                 || server.len() > 256
                 || connection_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128)
                 || conversation.is_empty()
@@ -511,13 +542,28 @@ impl ChannelKeys {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatViewport {
+    at_end: bool,
+    last_unread_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UnreadRange {
+    first: String,
+    last: String,
+}
+
 #[derive(Default)]
 struct UnreadState {
     server: Option<String>,
     channel: Option<String>,
     channel_counts: HashMap<String, u32>,
     private_counts: HashMap<String, u32>,
+    ranges: HashMap<String, UnreadRange>,
     visible: Option<(String, String)>,
+    viewport: Option<ChatViewport>,
     app_active: bool,
 }
 impl UnreadState {
@@ -528,6 +574,7 @@ impl UnreadState {
         if self.server != server {
             self.server = server;
             self.private_counts.clear();
+            self.ranges.clear();
             self.visible = None;
             self.channel = None;
             self.channel_counts.clear();
@@ -550,6 +597,7 @@ impl UnreadState {
     fn retain_channels(&mut self, channels: impl Iterator<Item = String>) {
         if !self.channel_counts.is_empty() {
             let channels: HashSet<_> = channels.collect();
+            self.ranges.retain(|key, _| !key.starts_with("channel:") || channels.contains(key));
             self.channel_counts.retain(|conversation, _| channels.contains(conversation));
         }
     }
@@ -563,10 +611,20 @@ impl UnreadState {
         !(self.app_active && self.visible.as_ref().is_some_and(|(name, _)| self.is_server_events(name)))
     }
     fn should_notify(&self, message: &ChatMessage) -> bool {
+        // Reading older channel messages still suppresses the channel sound.
+        if matches!(message.kind, ChatKind::Channel) && self.app_active
+            && self.visible.as_ref().is_some_and(|(name, _)| name == &message.conversation)
+        {
+            return false;
+        }
+        self.should_count(message)
+    }
+    fn should_count(&self, message: &ChatMessage) -> bool {
         if self.server.is_none()
             || message.own
             || message.status != ChatStatus::Received
             || (self.app_active
+                && self.viewport.as_ref().is_none_or(|v| v.at_end)
                 && self
                     .visible
                     .as_ref()
@@ -581,7 +639,10 @@ impl UnreadState {
         }
     }
     fn record(&mut self, message: &ChatMessage) {
-        if !self.should_notify(message) { return; }
+        if !self.should_count(message) { return; }
+        self.ranges.entry(message.conversation.clone())
+            .and_modify(|range| range.last.clone_from(&message.id))
+            .or_insert_with(|| UnreadRange { first: message.id.clone(), last: message.id.clone() });
         match message.kind {
             ChatKind::Server => {}
             ChatKind::Channel => {
@@ -597,7 +658,11 @@ impl UnreadState {
             }
         }
     }
+    #[cfg(test)]
     fn set_visible(&mut self, server: &str, conversation: &str, token: &str, visible: bool) {
+        self.set_viewport(server, conversation, token, visible, None);
+    }
+    fn set_viewport(&mut self, server: &str, conversation: &str, token: &str, visible: bool, mut viewport: Option<ChatViewport>) {
         if self.server.as_deref() != Some(server) {
             return;
         }
@@ -610,6 +675,13 @@ impl UnreadState {
             {
                 return;
             }
+            // History is published asynchronously. Never acknowledge a newer batch
+            // using a layout measured before its last unread row arrived.
+            if let Some(view) = &mut viewport {
+                let last = self.ranges.get(conversation).map(|range| &range.last);
+                view.at_end &= self.app_active && view.last_unread_id.as_ref() == last;
+            }
+            self.viewport = viewport;
             self.visible = Some((conversation.to_owned(), token.to_owned()));
             if self.app_active {
                 self.clear_visible();
@@ -624,14 +696,19 @@ impl UnreadState {
     }
     fn set_app_active(&mut self, active: bool) {
         self.app_active = active;
+        if !active {
+            if let Some(view) = &mut self.viewport { view.at_end = false; }
+        }
         if active {
             self.clear_visible();
         }
     }
     fn clear_visible(&mut self) {
+        if self.viewport.as_ref().is_some_and(|view| !view.at_end) { return; }
         let Some((conversation, _)) = self.visible.as_ref() else {
             return;
         };
+        self.ranges.remove(conversation);
         if self.channel.as_deref() == Some(conversation.as_str()) {
             self.channel_counts.remove(conversation);
         } else if let Some(uid) = conversation.strip_prefix("client:") {
@@ -639,7 +716,7 @@ impl UnreadState {
         }
     }
     fn snapshot(&self) -> Value {
-        json!({"serverId":self.server,"channel":self.channel,"channelCount":self.channel_count(),"channelCounts":self.channel_counts,"privateCounts":self.private_counts})
+        json!({"serverId":self.server,"channel":self.channel,"channelCount":self.channel_count(),"channelCounts":self.channel_counts,"privateCounts":self.private_counts,"ranges":self.ranges})
     }
 }
 
@@ -739,6 +816,8 @@ impl Output {
 pub struct Bridge {
     worker: Option<std::thread::JoinHandle<()>>,
     tx: mpsc::Sender<Command>,
+    // A saturated command queue must never strand an accepted press.
+    release_slot: Mutex<Option<(String, mpsc::OwnedPermit<Command>)>>,
     pcm: mpsc::Sender<(u64, Vec<i16>)>,
     capture_epoch: Arc<AtomicU64>,
     output: Arc<Mutex<Output>>,
@@ -1753,6 +1832,7 @@ async fn session(
                         if let Event::PropertyRemoved { old: tsclientlib::events::PropertyValue::Channel(channel), .. } = event {
                             if let Some(conversation) = channel_keys.remove(channel) {
                                 unread.channel_counts.remove(&conversation);
+                                unread.ranges.remove(&conversation);
                             }
                         }
                         if let Event::PropertyAdded { id: tsclientlib::events::PropertyId::Channel(id), invoker: Some(invoker), .. } = event {
@@ -2160,12 +2240,12 @@ async fn session(
                     avatar.observe(avatar_store, out);
                     if subscribed { avatar.check(&mut con, storage.as_deref(), &avatar_tx, &mut operations, out); }
                 },
-                Some(Command::SetChatVisible { server, connection_id: expected_connection, conversation, token, visible }) => {
+                Some(Command::SetChatVisible { server, connection_id: expected_connection, conversation, token, visible, viewport }) => {
                     if expected_connection.is_some() && expected_connection != connection_id { continue; }
                     if visible && conversation.starts_with("server-events:") && current_channel(&con).is_none() {
                         continue;
                     }
-                    unread.set_visible(&server, &conversation, &token, visible);
+                    unread.set_viewport(&server, &conversation, &token, visible, viewport);
                     out.lock().unwrap().set_unread(unread.snapshot());
                 },
                 Some(Command::SetAppActive { active }) => {
@@ -2321,10 +2401,23 @@ async fn session(
                     }
                     processing.request_id=request_id; processing.requested.noise=mode; processing.request(processor,out);
                 },
-                Some(Command::SendChannelMessage { request_id, channel, conversation, message }) => {
+                Some(Command::SendChannelMessage { scope, request_id, channel, conversation, message }) => {
+                    if !subscribed || !scope.matches(current_server.as_deref(), connection_id.as_deref()) {
+                        continue;
+                    }
                     let target = MessageTarget::Channel;
                     let expected = Some((channel, conversation.as_str()));
-                    match outgoing_message(&con, &mut channel_keys, request_id.clone(), target, expected, None, message.clone()) {
+                    // Channel text has no destination ID on the wire. The server
+                    // may already have moved us before our local book updates.
+                    let moving = is_joining(&operations) || operations.values().any(|op| {
+                        matches!(op, PendingOperation::Channel(pending) if pending.is_create())
+                    });
+                    let outgoing = if moving {
+                        Err("message_wrong_channel")
+                    } else {
+                        outgoing_message(&con, &mut channel_keys, request_id.clone(), target, expected, None, message.clone())
+                    };
+                    match outgoing {
                         Ok(chat) => submit_chat(&mut con, &chats, &mut operations, target, chat),
                         Err(error) => {
                             if let Some(chat) = rejected_message(
@@ -2336,7 +2429,10 @@ async fn session(
                         }
                     }
                 },
-                Some(Command::SendPrivateMessage { request_id, client, uid, message }) => {
+                Some(Command::SendPrivateMessage { scope, request_id, client, uid, message }) => {
+                    if !subscribed || !scope.matches(current_server.as_deref(), connection_id.as_deref()) {
+                        continue;
+                    }
                     if current_server.as_deref().is_some_and(|s| receive_prefs.blocked(s, &uid)) {
                         report_code(out, "member_blocked", None);
                         continue;
@@ -2632,6 +2728,7 @@ impl Bridge {
         Self {
             worker: Some(worker),
             tx,
+            release_slot: Mutex::new(None),
             pcm,
             capture_epoch,
             output,
@@ -2643,6 +2740,35 @@ impl Bridge {
         let request: Command = serde_json::from_str(json).map_err(|error| error.to_string())?;
         request.validate().map_err(str::to_owned)?;
         match request {
+            Command::SendChannelMessage { ref scope, .. } | Command::SendPrivateMessage { ref scope, .. } => {
+                // Reject stale editors synchronously so the platform keeps the draft.
+                // Recheck on the worker before touching the active server's chat store.
+                let out = self.output.lock().unwrap();
+                if !scope.matches(out.snapshot["serverId"].as_str(), out.connection_id.as_deref())
+                    || (scope.connection_id.is_some() && out.snapshot["status"] != "connected") {
+                    return Err("Chat connection changed".into());
+                }
+                self.tx.try_send(request).map_err(|error| error.to_string())
+            }
+            Command::PushToTalk { pressed, ref token } => {
+                let mut slot = self.release_slot.lock().unwrap();
+                if pressed {
+                    // An obsolete press must not displace the current owner's release.
+                    if slot.is_some() && self.output.lock().unwrap().speech["token"] != token.as_str() {
+                        return Ok(()); // Stale tokens are ignored, as in speech.press.
+                    }
+                    let permit = self.tx.clone().try_reserve_owned().map_err(|error| error.to_string())?;
+                    let token = token.clone();
+                    self.tx.try_send(request).map_err(|error| error.to_string())?;
+                    *slot = Some((token, permit));
+                } else if slot.as_ref().is_some_and(|(held, _)| held == token) {
+                    let (_, permit) = slot.take().unwrap();
+                    permit.send(request);
+                } else {
+                    self.tx.try_send(request).map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            }
             Command::AvatarSelect { selection } => {
                 self.avatar_store
                     .selection
@@ -3250,6 +3376,34 @@ mod tests {
         assert!(!unread.should_notify(&own));
         unread.record(&own);
         assert_eq!(unread.channel_count(), 1);
+
+        for (kind, target) in [(ChatKind::Channel, "a"), (ChatKind::Private, "alice")] {
+            let mut state = UnreadState::default();
+            state.sync(Some("server-a".into()), Some("channel:a".into()));
+            state.set_app_active(true);
+            let mut incoming = message(kind, target);
+            let key = incoming.conversation.clone();
+            let report = |state: &mut UnreadState, at_end, id: Option<&str>| {
+                state.set_viewport("server-a", &key, "page", true, Some(ChatViewport {
+                    at_end, last_unread_id: id.map(str::to_owned),
+                }));
+            };
+            report(&mut state, false, None);
+            assert_eq!(state.should_notify(&incoming), target == "alice");
+            state.record(&incoming);
+            incoming.id = "later".into();
+            state.record(&incoming);
+            report(&mut state, true, Some("new"));
+            assert_eq!(state.snapshot()["ranges"][&key], json!({"first":"new","last":"later"}));
+            report(&mut state, true, Some("later"));
+            assert!(state.ranges.is_empty());
+            state.set_app_active(false);
+            state.record(&incoming);
+            state.set_app_active(true);
+            assert!(state.ranges.contains_key(&key));
+            report(&mut state, true, Some("later"));
+            assert!(state.ranges.is_empty());
+        }
 
         unread.record(&message(ChatKind::Private, "alice"));
         unread.record(&message(ChatKind::Private, "bob"));

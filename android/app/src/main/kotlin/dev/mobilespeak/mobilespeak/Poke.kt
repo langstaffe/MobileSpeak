@@ -1,5 +1,6 @@
 package dev.mobilespeak.mobilespeak
 
+import androidx.compose.runtime.retain.retain
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -106,9 +106,9 @@ internal object Pokes {
 
 @Composable
 internal fun PokeDialog(target: MemberTarget, ui: SessionUiState, close: (Boolean) -> Unit) {
-    var note by rememberSaveable(target.connection.connectionId, target.member.volumeToken) { mutableStateOf("") }
-    var request by rememberSaveable { mutableStateOf<String?>(null) }
-    var error by rememberSaveable { mutableIntStateOf(0) }
+    var note by retain(target.connection.connectionId, target.member.volumeToken) { mutableStateOf("") }
+    var request by retain { mutableStateOf<String?>(null) }
+    var error by retain { mutableIntStateOf(0) }
     val result by Pokes.result.collectAsStateWithLifecycle()
     val valid = target.matches(ui.snapshot) && !ui.isBlocked(target.member.uid)
     LaunchedEffect(result, request) {
@@ -192,7 +192,9 @@ internal fun PokeBanner(ui: SessionUiState, conversation: String?) {
         }
         dismiss(n)
     }
-    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Box(Modifier.fillMaxWidth().avoidHinge()
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .wrapContentWidth().widthIn(max = sheetWidth).padding(horizontal = 12.dp, vertical = 6.dp)) {
         AnimatedVisibility(visible != null, enter = slideInVertically { -it }, exit = slideOutVertically { -it }) {
             val n = visible ?: previous ?: return@AnimatedVisibility
             Surface(shape = RoundedCornerShape(if (palette.material) 28.dp else 22.dp), color = palette.card,

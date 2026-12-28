@@ -32,6 +32,177 @@ enum LegalDocument: String, CaseIterable {
     }
 }
 
+// One path for the native compact stack and the stack inside the settings pane.
+enum SettingsStep: Hashable {
+    case document(LegalDocument)
+    case otherComponents
+    case component(String)
+}
+
+struct SettingsControls {
+    let leading: AnyView
+    let trailing: AnyView?
+}
+
+struct SettingsContext {
+    let path: Binding<[SettingsStep]>
+    let controls: SettingsControls?
+    let positions: PaneScrollPositions
+    let key: String
+    let interacted: () -> Void
+    var depth = 0
+}
+
+private struct SettingsContextKey: EnvironmentKey {
+    static let defaultValue: SettingsContext? = nil
+}
+
+extension EnvironmentValues {
+    var settingsContext: SettingsContext? {
+        get { self[SettingsContextKey.self] }
+        set { self[SettingsContextKey.self] = newValue }
+    }
+}
+
+struct SettingsToolbar: ViewModifier {
+    @Environment(\.settingsContext) private var context
+
+    func body(content: Content) -> some View {
+        Group {
+            if let controls = context?.controls {
+                content.toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) { controls.leading }
+                    ToolbarItem(placement: .navigationBarTrailing) { controls.trailing }
+                }
+            } else {
+                content
+            }
+        }
+        .background {
+            if let context, context.depth > 0 || context.key == HomeNavigation.Settings.about.rawValue {
+                SettingsPathLink(context: context)
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded { context?.interacted() })
+        .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in context?.interacted() })
+    }
+}
+
+// Keep a single native push per level outside lazy rows. A component can
+// be well offscreen when the split or compact host is reconstructed.
+private struct SettingsPathLink: View {
+    let context: SettingsContext
+    @State private var mounted = false
+
+    private var next: SettingsStep? {
+        let path = context.path.wrappedValue
+        return path.indices.contains(context.depth) ? path[context.depth] : nil
+    }
+
+    var body: some View {
+        NavigationLink(isActive: Binding(get: { mounted && next != nil }, set: { showing in
+            guard mounted, !showing, next != nil else { return }
+            context.path.wrappedValue = Array(context.path.wrappedValue.prefix(context.depth))
+        })) {
+            if let next {
+                SettingsStepPage(step: next)
+                    .modifier(SettingsToolbar())
+                    .environment(\.settingsContext, SettingsContext(path: context.path, controls: context.controls,
+                        positions: context.positions, key: context.key + "/\(next)",
+                        interacted: context.interacted, depth: context.depth + 1))
+            }
+        } label: { EmptyView() }
+        .accessibilityHidden(true)
+        .background(SettingsLevel(ready: $mounted).allowsHitTesting(false))
+    }
+}
+
+// NavigationView can send a spurious pop if another link activates while
+// its parent is still pushing. Wait for the real container transition.
+private struct SettingsLevel: UIViewControllerRepresentable {
+    @Binding var ready: Bool
+    func makeUIViewController(context: Context) -> Level { Level() }
+    func updateUIViewController(_ level: Level, context: Context) {
+        level.onReady = {
+            guard !ready else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { ready = true }
+        }
+    }
+    final class Level: UIViewController {
+        var onReady: (() -> Void)?
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            DispatchQueue.main.async { [weak self] in self?.onReady?() }
+        }
+    }
+}
+
+struct SettingsLink<Label: View>: View {
+    @Environment(\.settingsContext) private var context
+    let step: SettingsStep
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if let context {
+            Button {
+                guard context.path.wrappedValue.count == context.depth else { return }
+                context.path.wrappedValue.append(step)
+            } label: { label() }
+        } else {
+            NavigationLink { SettingsStepPage(step: step) } label: { label() }
+        }
+    }
+}
+
+private struct SettingsStepPage: View {
+    @Environment(\.appPalette) private var palette
+    let step: SettingsStep
+
+    var body: some View {
+        switch step {
+        case .document(let document):
+            LegalReader(document: document)
+        case .otherComponents:
+            if let catalog = LicenseCatalog.load() {
+                ScrollView {
+                    LicenseRows(catalog: catalog, showingOthers: true).settingsContent(maxWidth: 760)
+                }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
+                    .navigationTitle(L10n.string("legal_other_components"))
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+        case .component(let name):
+            if let catalog = LicenseCatalog.load(),
+               let row = (catalog.primary + catalog.others + [catalog.notices]).first(where: { $0.name == name }) {
+                LicenseDetail(row: row, catalog: catalog,
+                              title: name == catalog.notices.name ? L10n.string("legal_third_party_notices") : nil)
+            }
+        }
+    }
+}
+
+private struct SettingsContent: ViewModifier {
+    @Environment(\.settingsContext) private var context
+    let maxWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: maxWidth).padding(20).frame(maxWidth: .infinity)
+            .background {
+                if let context {
+                    PaneScrollAnchor(positions: context.positions, key: context.key)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
+extension View {
+    func settingsContent(maxWidth: CGFloat = 640) -> some View {
+        modifier(SettingsContent(maxWidth: maxWidth))
+    }
+}
+
 struct LegalReader: View {
     @Environment(\.appPalette) private var palette
     let document: LegalDocument
@@ -88,10 +259,10 @@ struct LegalReader: View {
                 } else {
                     ProgressView()
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(20).textSelection(.enabled)
+            }.frame(maxWidth: .infinity, alignment: .leading).settingsContent(maxWidth: 760).textSelection(.enabled)
         }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
             .navigationBarHidden(false).navigationBarTitleDisplayMode(.inline).navigationTitle(document.title)
-            .task(id: document) { reload() }
+            .task(id: document) { if lines == nil && catalog == nil && !failed { reload() } }
     }
 
     private func link(_ label: AttributedString, to url: URL) -> AttributedString {
@@ -124,7 +295,11 @@ private struct LicenseCatalog: Decodable {
     let notices: Component
     let texts: [[String]]
 
-    static func load() -> Self? {
+    // The catalog is immutable for the lifetime of this app version.
+    private static let bundled = decode()
+    static func load() -> Self? { bundled ?? decode() }
+
+    private static func decode() -> Self? {
         guard let url = Bundle.main.url(forResource: "licenses", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let catalog = try? JSONDecoder().decode(Self.self, from: data),
@@ -147,30 +322,20 @@ private struct LicenseRows: View {
         LazyVStack(spacing: 0) {
             ForEach(rows, id: \.name) { row in
                 if row.name != rows.first?.name { Divider().padding(.leading, 16) }
-                NavigationLink {
-                    LicenseDetail(row: row, catalog: catalog)
-                } label: {
+                SettingsLink(step: .component(row.name)) {
                     SettingsEntry(title: row.name)
                 }.buttonStyle(.plain)
             }
             if !showingOthers && !catalog.others.isEmpty {
                 Divider().padding(.leading, 16)
-                NavigationLink {
-                    ScrollView {
-                        LicenseRows(catalog: catalog, showingOthers: true).padding(20)
-                    }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
-                        .navigationTitle(L10n.string("legal_other_components"))
-                        .navigationBarTitleDisplayMode(.inline)
-                } label: {
+                SettingsLink(step: .otherComponents) {
                     SettingsEntry(title: L10n.string("legal_other_components"))
                 }.buttonStyle(.plain)
             }
             if !showingOthers {
                 let title = L10n.string("legal_third_party_notices")
                 Divider().padding(.leading, 16)
-                NavigationLink {
-                    LicenseDetail(row: catalog.notices, catalog: catalog, title: title)
-                } label: {
+                SettingsLink(step: .component(catalog.notices.name)) {
                     SettingsEntry(title: title)
                 }.buttonStyle(.plain)
             }
@@ -206,7 +371,7 @@ private struct LicenseDetail: View {
                         Text(verbatim: text).lineSpacing(3)
                     }
                 }
-            }.padding(20).textSelection(.enabled)
+            }.settingsContent(maxWidth: 760).textSelection(.enabled)
         }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.text)
             .navigationTitle(title ?? row.name).navigationBarTitleDisplayMode(.inline)
     }

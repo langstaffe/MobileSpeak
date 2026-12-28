@@ -122,6 +122,17 @@
     <string name="server_event_actor">Par %1$s</string>
     <string name="server_event_assigned_by">Attribué par %1$s</string>
     <string name="server_event_message">%1$s</string>
+    <string name="settings_panel_open">Afficher le panneau des réglages</string>
+    <string name="settings_panel_close">Masquer le panneau des réglages</string>
+    <string name="channel_members_title">Membres du salon</string>
+    <string name="members_panel_open">Afficher les membres du salon</string>
+    <string name="members_panel_close">Masquer les membres du salon</string>
+    <string name="channel_panel_open">Afficher le panneau des salons</string>
+    <string name="channel_panel_close">Masquer le panneau des salons</string>
+    <string name="chat_no_messages">Aucun message pour le moment</string>
+    <string name="chat_jump_latest">Aller au dernier message</string>
+    <string name="chat_unread_divider">Nouveaux messages</string>
+    <string name="chat_new_count">Nouveaux messages (%1$d)</string>
     <string name="chat_unread">Messages non lus (%1$d)</string>
     <string name="chat_input_placeholder">Message</string>
     <string name="notification_channel_voice">Connexion vocale</string>

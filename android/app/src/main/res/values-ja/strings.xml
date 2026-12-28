@@ -120,6 +120,17 @@
     <string name="server_event_actor">操作者：%1$s</string>
     <string name="server_event_assigned_by">割り当てたユーザー：%1$s</string>
     <string name="server_event_message">%1$s</string>
+    <string name="settings_panel_open">設定サイドバーを開く</string>
+    <string name="settings_panel_close">設定サイドバーを閉じる</string>
+    <string name="channel_members_title">チャンネルメンバー</string>
+    <string name="members_panel_open">チャンネルメンバーを表示</string>
+    <string name="members_panel_close">チャンネルメンバーを非表示</string>
+    <string name="channel_panel_open">チャンネル欄を開く</string>
+    <string name="channel_panel_close">チャンネル欄を閉じる</string>
+    <string name="chat_no_messages">まだメッセージはありません</string>
+    <string name="chat_jump_latest">最新のメッセージへ</string>
+    <string name="chat_unread_divider">ここから新着メッセージ</string>
+    <string name="chat_new_count">新着メッセージ %1$d 件</string>
     <string name="chat_unread">未読メッセージ %1$d 件</string>
     <string name="chat_input_placeholder">メッセージ</string>
     <string name="notification_channel_voice">音声接続</string>

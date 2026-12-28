@@ -1,6 +1,7 @@
 package dev.mobilespeak.mobilespeak
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,6 +12,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -28,17 +34,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+// Match the native form on a regular-width iPad. Apply the width after
+// reserving a continuous region, so the dialog scrim can still fill the window.
+internal val sheetWidth = 580.dp
+
+@Composable
+internal fun Modifier.avoidHinge(): Modifier {
+    val layout = LocalWindowLayout.current
+    return if (layout == null || layout.folds.isEmpty()) this else windowInsetsPadding(layout.exclusion())
+}
+
 internal val formGroup = Palette.group // Baseline used by the pixel regression test.
 internal val formShape: RoundedCornerShape @Composable get() = RoundedCornerShape(if (palette.material) 20.dp else 26.dp)
 
 // Both sheets skip the partial anchor. Material measures the hidden offset at
 // the available bottom and the expanded offset one measured sheet height above it.
 @OptIn(ExperimentalMaterial3Api::class)
-internal class SheetMotion(val state: SheetState) {
+internal class SheetMotion(val state: SheetState, pendingClose: MutableState<Boolean>) {
     private var bottom by mutableIntStateOf(0)
     private var height by mutableIntStateOf(0)
 
-    var closing by mutableStateOf(false)
+    var closing by pendingClose
         private set
 
     fun dismiss() { closing = true }
@@ -46,6 +62,7 @@ internal class SheetMotion(val state: SheetState) {
     @Composable
     fun DismissEffect(locked: Boolean, onClose: () -> Unit) {
         val currentClose by rememberUpdatedState(onClose)
+        val activity = LocalActivity.current
         // A successful edit can unlock and request dismissal in the same frame.
         LaunchedEffect(this, closing, locked) {
             if (closing && !locked) {
@@ -53,7 +70,8 @@ internal class SheetMotion(val state: SheetState) {
                     state.hide()
                     if (!state.isVisible) currentClose()
                 } finally {
-                    closing = false
+                    // A cancelled drag can be retried. Only recreation carries the close to a new sheet.
+                    if (activity?.isChangingConfigurations != true) closing = false
                 }
             }
         }
@@ -77,7 +95,8 @@ internal class SheetMotion(val state: SheetState) {
 @Composable
 internal fun rememberSheetMotion(): SheetMotion {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    return remember(state) { SheetMotion(state) }
+    val pendingClose = retain { mutableStateOf(false) }
+    return remember(state) { SheetMotion(state, pendingClose) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,10 +111,11 @@ internal fun AppSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onClose() },
         sheetState = sheet,
+        sheetMaxWidth = sheetWidth,
         // Draw outside the moving surface, before insets and the Material width cap.
         modifier = Modifier.fillMaxWidth().drawBehind {
             drawRect(Color.Black, alpha = .55f * motion.progress)
-        }.wrapContentWidth().statusBarsPadding().padding(top = 12.dp).imePadding()
+        }.avoidHinge().wrapContentWidth().statusBarsPadding().padding(top = 12.dp).imePadding()
             .then(motion.measure),
         containerColor = palette.sheet, contentColor = palette.text,
         shape = if (palette.material) BottomSheetDefaults.ExpandedShape else RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
@@ -146,13 +166,19 @@ internal fun AppForm(
     title: Int, onClose: () -> Unit, saving: Boolean = false, closeLabel: Int = R.string.action_cancel,
     firstHeader: String? = null, content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
-        AppSheetHeader(stringResource(title), !saving, closeLabel, onClose)
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
-            if (firstHeader == null) Spacer(Modifier.height(32.dp))
-            else Text(firstHeader, Modifier.padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 8.dp),
-                color = palette.muted, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            Column(verticalArrangement = Arrangement.spacedBy(palette.groupSpacing), content = content)
+    val scroll = rememberScrollState()
+    BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
+        // When an IME leaves only a short strip, let the heading scroll as
+        // well. Keep the same fields mounted, including the focused editor.
+        val short = maxHeight < 180.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Column(Modifier.fillMaxWidth().then(if (short) Modifier.verticalScroll(scroll) else Modifier)) {
+            AppSheetHeader(stringResource(title), !saving, closeLabel, onClose)
+            Column(Modifier.fillMaxWidth().then(if (short) Modifier else Modifier.verticalScroll(scroll)).padding(bottom = 20.dp)) {
+                if (firstHeader == null) Spacer(Modifier.height(32.dp))
+                else Text(firstHeader, Modifier.padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 8.dp),
+                    color = palette.muted, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(palette.groupSpacing), content = content)
+            }
         }
     }
 }
@@ -174,8 +200,20 @@ internal fun AppFormField(
     autoCorrect: Boolean = keyboard == KeyboardType.Text, showPlaceholder: Boolean = !labeled,
 ) {
     val name = stringResource(label)
+    // Only the focus intent survives recreation. The new dialog owns its requester and IME.
+    val activity = LocalActivity.current
+    var focused by retain { mutableStateOf(false) }
+    val restore = remember { focused }
+    val requester = remember { FocusRequester() }
+    var hadFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(requester) {
+        if (restore && enabled) requester.requestFocus()
+    }
     BasicTextField(
-        value, onChange, Modifier.fillMaxWidth().semantics { contentDescription = name }, enabled = enabled,
+        value, onChange, Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged {
+            if (it.isFocused || (hadFocus && activity?.isChangingConfigurations != true)) focused = it.isFocused
+            hadFocus = it.isFocused
+        }.semantics { contentDescription = name }, enabled = enabled,
         singleLine = !multiline, keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = autoCorrect),
         visualTransformation = if (keyboard == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
         textStyle = TextStyle(color = palette.text, fontSize = 17.sp, lineHeight = 22.sp),

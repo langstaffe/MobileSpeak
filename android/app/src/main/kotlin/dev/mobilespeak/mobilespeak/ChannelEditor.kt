@@ -1,5 +1,6 @@
 package dev.mobilespeak.mobilespeak
 
+import androidx.compose.runtime.retain.retain
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -49,12 +50,12 @@ internal fun ChannelCreator(
     target: ServerConnectionTarget, parent: Channel?, result: ChannelCommandResult?,
     onSaving: (Boolean) -> Unit, onClose: () -> Unit, onCreated: (Long) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("temporary") }
-    var position by remember { mutableStateOf("bottom") }
-    var request by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<ChannelCommandResult?>(null) }
+    var name by retain(target, parent?.conversation) { mutableStateOf("") }
+    var password by retain(target, parent?.conversation) { mutableStateOf("") }
+    var type by retain(target, parent?.conversation) { mutableStateOf("temporary") }
+    var position by retain(target, parent?.conversation) { mutableStateOf("bottom") }
+    var request by retain(target, parent?.conversation) { mutableStateOf<String?>(null) }
+    var error by retain(target, parent?.conversation) { mutableStateOf<ChannelCommandResult?>(null) }
     val focus = LocalFocusManager.current
     val enabled = request == null
     LaunchedEffect(result) {
@@ -86,6 +87,10 @@ internal fun ChannelCreator(
         }
         AppFormAction(stringResource(R.string.channel_create_action), enabled && name.isNotBlank(), !enabled,
             error?.let { LocalContext.current.localizedCoreError(it.error, it.detail) }) {
+            if (request != null || name.isBlank()) return@AppFormAction
+            if (parent != null && ClientSession.state.value.snapshot.channels.none {
+                    it.id == parent.id && it.conversation == parent.conversation
+                }) return@AppFormAction
             val id = UUID.randomUUID().toString()
             val changes = JSONObject().put("name", name).put("password", password).put("channel_type", type)
             if (parent == null) changes.put("position", position)
@@ -101,14 +106,14 @@ internal fun ChannelMover(
     onSaving: (Boolean) -> Unit, onClose: () -> Unit,
 ) {
     val tree = remember(live) { orderedChannels(live) }
-    var original by remember(selection) { mutableStateOf(selection.channel) }
-    var parent by remember(selection) { mutableLongStateOf(original.parent) }
+    var original by retain(selection) { mutableStateOf(selection.channel) }
+    var parent by retain(selection) { mutableLongStateOf(original.parent) }
     fun rows(id: Long) = tree.map { it.first }.filter { it.parent == id }
-    var expected by remember(selection) { mutableStateOf(rows(parent).filter { it.id != original.id }) }
-    var preview by remember(selection) { mutableStateOf(rows(parent)) }
-    var choosing by remember { mutableStateOf(false) }
-    var request by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<ChannelCommandResult?>(null) }
+    var expected by retain(selection) { mutableStateOf(rows(parent).filter { it.id != original.id }) }
+    var preview by retain(selection) { mutableStateOf(rows(parent)) }
+    var choosing by retain(selection) { mutableStateOf(false) }
+    var request by retain(selection) { mutableStateOf<String?>(null) }
+    var error by retain(selection) { mutableStateOf<ChannelCommandResult?>(null) }
     val list = rememberLazyListState()
     var dragY by remember { mutableStateOf<Float?>(null) }
     var beforeDrag by remember { mutableStateOf<Int?>(null) }
@@ -155,10 +160,13 @@ internal fun ChannelMover(
         val insertion = anchorIndex + if (next == null) 1 else 0
         moveTo(insertion - if (from < insertion) 1 else 0)
     }
+    val located = retain(selection) { mutableStateOf<Long?>(null) }
     LaunchedEffect(choosing, parent) {
-        if (!choosing && index >= 0 && list.layoutInfo.visibleItemsInfo.none { it.key == original.id }) {
+        if (choosing) located.value = null
+        if (!choosing && index >= 0 && located.value != parent && list.layoutInfo.visibleItemsInfo.none { it.key == original.id }) {
             list.scrollToItem(index)
         }
+        if (!choosing) located.value = parent
     }
     LaunchedEffect(dragY != null) {
         while (dragY != null) {
@@ -281,6 +289,9 @@ internal fun ChannelMover(
                 AppFormAction(stringResource(R.string.channel_move_save),
                     enabled && dragY == null && index >= 0 && (parent != original.parent || order != original.order),
                     !enabled, error?.let { LocalContext.current.localizedCoreError(it.error, it.detail) }) {
+                    if (request != null || dragY != null || ClientSession.state.value.snapshot.channels.none {
+                            it.id == original.id && it.conversation == original.conversation
+                        }) return@AppFormAction
                     val id = UUID.randomUUID().toString()
                     request = id; error = null; onSaving(true)
                     val siblings = JSONArray().apply {
@@ -315,17 +326,17 @@ internal fun ChannelEditor(
     onClose: () -> Unit,
 ) {
     val channel = selection.channel
-    var name by remember(selection) { mutableStateOf(channel.name) }
-    var topic by remember(selection) { mutableStateOf(channel.topic.orEmpty()) }
-    var originalDescription by remember(selection) { mutableStateOf(channel.description) }
-    var description by remember(selection) { mutableStateOf(channel.description.orEmpty()) }
-    var passwordMode by remember(selection) { mutableStateOf("keep") }
-    var password by remember(selection) { mutableStateOf("") }
-    var limitMode by remember(selection) { mutableStateOf(channel.maxClients?.mode ?: "unknown") }
-    var limit by remember(selection) { mutableStateOf(channel.maxClients?.value?.toString().orEmpty()) }
-    var type by remember(selection) { mutableStateOf(channel.channelType ?: "unknown") }
-    var request by remember(selection) { mutableStateOf<String?>(null) }
-    var error by remember(selection) { mutableStateOf<ChannelCommandResult?>(null) }
+    var name by retain(selection) { mutableStateOf(channel.name) }
+    var topic by retain(selection) { mutableStateOf(channel.topic.orEmpty()) }
+    var originalDescription by retain(selection) { mutableStateOf(channel.description) }
+    var description by retain(selection) { mutableStateOf(channel.description.orEmpty()) }
+    var passwordMode by retain(selection) { mutableStateOf("keep") }
+    var password by retain(selection) { mutableStateOf("") }
+    var limitMode by retain(selection) { mutableStateOf(channel.maxClients?.mode ?: "unknown") }
+    var limit by retain(selection) { mutableStateOf(channel.maxClients?.value?.toString().orEmpty()) }
+    var type by retain(selection) { mutableStateOf(channel.channelType ?: "unknown") }
+    var request by retain(selection) { mutableStateOf<String?>(null) }
+    var error by retain(selection) { mutableStateOf<ChannelCommandResult?>(null) }
     val focus = LocalFocusManager.current
     val enabled = request == null
 
@@ -415,6 +426,9 @@ internal fun ChannelEditor(
         }
         AppFormAction(stringResource(R.string.action_save), enabled && valid && changes.length() != 0, !enabled,
             error?.let { LocalContext.current.localizedCoreError(it.error, it.detail) }) {
+            if (request != null || ClientSession.state.value.snapshot.channels.none {
+                    it.id == channel.id && it.conversation == channel.conversation && it.canEdit != false
+                }) return@AppFormAction
             val id = UUID.randomUUID().toString()
             request = id; error = null; focus.clearFocus(); onSaving(true)
             ClientSession.channelCommand("edit", selection.target, channel.id, id, changes)

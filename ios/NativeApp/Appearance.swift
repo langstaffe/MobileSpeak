@@ -207,6 +207,7 @@ struct GlassTabs: UIViewRepresentable {
     let locale: Locale
     let channels: Int
     let members: Int
+    var sidebar = false
     @Environment(\.appPalette) private var palette
 
     final class Coordinator: NSObject, UITabBarDelegate {
@@ -231,6 +232,15 @@ struct GlassTabs: UIViewRepresentable {
     }
     func updateUIView(_ bar: UITabBar, context: Context) {
         context.coordinator.selection = $selection
+        // The enclosing iPad window can be regular while this bar has only
+        // 300 pt. Use UIKit's stacked layout without changing the other pane.
+        if sidebar {
+            if !bar.traitOverrides.contains(UITraitHorizontalSizeClass.self) {
+                bar.traitOverrides.horizontalSizeClass = .compact
+            }
+        } else if bar.traitOverrides.contains(UITraitHorizontalSizeClass.self) {
+            bar.traitOverrides.remove(UITraitHorizontalSizeClass.self)
+        }
         bar.tintColor = UIColor(palette.accent)
         for item in bar.items ?? [] {
             let title = L10n.string(["tab_channels", "tab_members", "tab_settings"][item.tag])
@@ -306,7 +316,7 @@ struct AppearancePage: View {
                         }
                     }.padding(10).background(palette.card, in: RoundedRectangle(cornerRadius: palette.cardRadius))
                 }
-            }.frame(maxWidth: 405).padding(20).frame(maxWidth: .infinity)
+            }.settingsContent(maxWidth: 405)
         }.foregroundStyle(palette.text).background(palette.background.ignoresSafeArea())
             .navigationBarHidden(false).navigationBarTitleDisplayMode(.inline)
             .navigationTitle(L10n.string("settings_appearance"))
@@ -325,7 +335,9 @@ struct AppearancePage: View {
         let shape = RoundedRectangle(cornerRadius: palette.cardRadius)
         return Button { settings.select(theme) } label: {
             VStack(spacing: 10) {
-                ThemePreview(p: preview).environment(\.colorScheme, palette.dark ? .dark : .light)
+                ThemePreview(p: preview)
+                    .environment(\.appPalette, preview)
+                    .environment(\.colorScheme, preview.dark ? .dark : .light)
                 HStack(spacing: 5) {
                     Text(theme.title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -372,28 +384,28 @@ private struct ThemePreview: View {
             }.padding(5).previewBar(p, radius: 11)
             ForEach(0..<2) { index in
                 HStack(spacing: 5) {
-                    Image(systemName: "number")
+                    AppIcon(name: "channels", size: 11)
                     Capsule().frame(width: index == 0 ? 37 : 26, height: 3)
                     Spacer()
                     Circle().fill(p.green).frame(width: 6, height: 6)
-                }.foregroundStyle(index == 0 ? p.onSelected : p.muted).padding(6)
+                }.foregroundStyle(index == 0 ? p.onSelected : p.muted).padding(6).frame(minHeight: 27)
                     .background(index == 0 ? p.selected : p.card, in: RoundedRectangle(cornerRadius: p.cardRadius / 3))
                     .overlay(RoundedRectangle(cornerRadius: p.cardRadius / 3).stroke(index == 0 ? p.accent : p.border))
             }
             HStack {
-                Image(systemName: "waveform").foregroundStyle(p.green)
+                AppIcon(name: "waveform", size: 11).foregroundStyle(p.green)
                 Spacer()
-                Image(systemName: "mic.fill")
-                Image(systemName: "speaker.wave.2.fill")
+                AppIcon(name: "mic-on", size: 11)
+                AppIcon(name: "speaker-on", size: 11)
             }.padding(6).background(p.glass ? Color.clear : p.bottom).previewBar(p, radius: 12)
             HStack {
-                Image(systemName: "number").foregroundStyle(p.accent)
+                AppIcon(name: "channels", size: 11).foregroundStyle(p.accent)
                 Spacer()
-                Image(systemName: "person.2.fill")
+                AppIcon(name: "members", size: 11)
                 Spacer()
-                Image(systemName: "gearshape.fill")
-            }.padding(.horizontal, 12).padding(.vertical, 6).background(p.glass ? Color.clear : p.bottom).previewBar(p, radius: 12)
-        }.font(.system(size: 9, weight: .semibold)).foregroundStyle(p.text)
+                AppIcon(name: "settings", size: 11)
+            }.foregroundStyle(p.muted).padding(.horizontal, 14).padding(.vertical, 6).background(p.glass ? Color.clear : p.bottom).previewBar(p, radius: 12)
+        }.foregroundStyle(p.text)
             .padding(8).background(p.background, in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
     }
 }

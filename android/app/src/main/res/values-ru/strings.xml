@@ -123,6 +123,17 @@
     <string name="server_event_actor">Выполнил: %1$s</string>
     <string name="server_event_assigned_by">Назначил: %1$s</string>
     <string name="server_event_message">%1$s</string>
+    <string name="settings_panel_open">Развернуть панель настроек</string>
+    <string name="settings_panel_close">Свернуть панель настроек</string>
+    <string name="channel_members_title">Участники канала</string>
+    <string name="members_panel_open">Показать участников канала</string>
+    <string name="members_panel_close">Скрыть участников канала</string>
+    <string name="channel_panel_open">Развернуть панель каналов</string>
+    <string name="channel_panel_close">Свернуть панель каналов</string>
+    <string name="chat_no_messages">Сообщений пока нет</string>
+    <string name="chat_jump_latest">К последнему сообщению</string>
+    <string name="chat_unread_divider">Новые сообщения</string>
+    <string name="chat_new_count">Новые сообщения (%1$d)</string>
     <string name="chat_unread">Непрочитанные сообщения (%1$d)</string>
     <string name="chat_input_placeholder">Сообщение</string>
     <string name="notification_channel_voice">Голосовое подключение</string>

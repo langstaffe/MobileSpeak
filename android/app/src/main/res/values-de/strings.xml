@@ -121,6 +121,17 @@
     <string name="server_event_actor">Von %1$s</string>
     <string name="server_event_assigned_by">Zugewiesen von %1$s</string>
     <string name="server_event_message">%1$s</string>
+    <string name="settings_panel_open">Einstellungsleiste einblenden</string>
+    <string name="settings_panel_close">Einstellungsleiste ausblenden</string>
+    <string name="channel_members_title">Kanalmitglieder</string>
+    <string name="members_panel_open">Kanalmitglieder einblenden</string>
+    <string name="members_panel_close">Kanalmitglieder ausblenden</string>
+    <string name="channel_panel_open">Kanalleiste einblenden</string>
+    <string name="channel_panel_close">Kanalleiste ausblenden</string>
+    <string name="chat_no_messages">Noch keine Nachrichten</string>
+    <string name="chat_jump_latest">Zur neuesten Nachricht</string>
+    <string name="chat_unread_divider">Neue Nachrichten</string>
+    <string name="chat_new_count">Neue Nachrichten (%1$d)</string>
     <string name="chat_unread">Ungelesene Nachrichten (%1$d)</string>
     <string name="chat_input_placeholder">Nachricht</string>
     <string name="notification_channel_voice">Sprachverbindung</string>
