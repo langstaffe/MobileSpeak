@@ -838,12 +838,6 @@ private struct ChannelPresentation<Panel: View>: ViewModifier {
                             .padding(.bottom, max(0, bottomInset - 8))
                             .background(palette.background, in: RoundedRectangle(cornerRadius: 40, style: .continuous))
                             .contentShape(Rectangle())
-                            .overlay(alignment: .top) {
-                                Capsule().fill(palette.muted).frame(width: 32, height: 3)
-                                    .padding(.top, 7).frame(maxWidth: .infinity).frame(height: 20)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
                             .simultaneousGesture(pull)
                             .accessibilityAddTraits(.isModal)
                             .accessibilityAction(.escape) { dismiss() }
@@ -3049,9 +3043,9 @@ struct HomeView: View {
 
     @ViewBuilder private func listMemberRow(_ member: Member, sourceChannel: String? = nil) -> some View {
         if member.id == client.state.ownClient {
-            memberRow(member, isSelf: true, narrow: split).memberSurface(palette).padding(.horizontal, 16)
+            memberRow(member, isSelf: true).memberSurface(palette).padding(.horizontal, 16)
         } else {
-            let row = memberRow(member, showUnread: member.conversation != nil, narrow: split)
+            let row = memberRow(member, showUnread: member.conversation != nil)
                 .memberSurface(palette)
                 .modifier(MemberActions(client: client, member: member, report: $memberReport, sourceChannel: sourceChannel))
             Group {
@@ -3078,7 +3072,7 @@ struct HomeView: View {
         member.id != client.state.ownClient && client.isBlocked(member.uid)
     }
 
-    @ViewBuilder private func memberRow(_ m: Member, showUnread: Bool = false, isSelf: Bool = false, narrow: Bool = false) -> some View {
+    @ViewBuilder private func memberRow(_ m: Member, showUnread: Bool = false, isSelf: Bool = false) -> some View {
         if isBlockedMember(m) {
             HStack(spacing: 12) {
                 BlockedAvatar().accessibilityHidden(true)
@@ -3087,11 +3081,11 @@ struct HomeView: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         } else {
-            visibleMemberRow(m, showUnread: showUnread, isSelf: isSelf, narrow: narrow)
+            visibleMemberRow(m, showUnread: showUnread, isSelf: isSelf)
         }
     }
 
-    private func visibleMemberRow(_ m: Member, showUnread: Bool, isSelf: Bool, narrow: Bool) -> some View {
+    private func visibleMemberRow(_ m: Member, showUnread: Bool, isSelf: Bool) -> some View {
         let visibleBadges = m.badges.filter { $0.iconPath != nil }.prefix(4)
         let channelGroupIcon = m.channelGroupIcon?.canDisplay == true ? m.channelGroupIcon : nil
         let visibleGroupIcons = m.serverGroupIcons.filter(\.canDisplay)
@@ -3102,30 +3096,23 @@ struct HomeView: View {
                 .overlay(alignment: .topTrailing) {
                     if showUnread { UnreadBadge(count: client.privateUnread(m)).offset(x: 5, y: -5) }
                 }
-            let count = visibleBadges.count + visibleGroupIcons.count + (channelGroupIcon == nil ? 0 : 1)
-            let icons = HStack(spacing: 3) {
-                ForEach(visibleGroupIcons) { group in
-                    GroupIconImage(icon: group)
-                }
-                ForEach(visibleBadges) { badge in
-                    if let path = badge.iconPath {
-                        LocalImage(path: path)
-                            .frame(width: 18, height: 18)
-                            .clipShape(RoundedRectangle(cornerRadius: 3))
-                            .accessibilityLabel(badge.name)
+            memberName(m, isSelf: isSelf)
+            Spacer(minLength: 8)
+            if !visibleGroupIcons.isEmpty || !visibleBadges.isEmpty || channelGroupIcon != nil {
+                HStack(spacing: 3) {
+                    ForEach(visibleGroupIcons) { group in
+                        GroupIconImage(icon: group)
                     }
-                }
-                if let channelGroupIcon { GroupIconImage(icon: channelGroupIcon) }
-            }.fixedSize()
-            if narrow && count > 1 {
-                VStack(alignment: .leading, spacing: 4) {
-                    memberName(m, isSelf: isSelf)
-                    icons
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                memberName(m, isSelf: isSelf)
-                Spacer(minLength: 8)
-                if count > 0 { icons }
+                    ForEach(visibleBadges) { badge in
+                        if let path = badge.iconPath {
+                            LocalImage(path: path)
+                                .frame(width: 18, height: 18)
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                                .accessibilityLabel(badge.name)
+                        }
+                    }
+                    if let channelGroupIcon { GroupIconImage(icon: channelGroupIcon) }
+                }.fixedSize()
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

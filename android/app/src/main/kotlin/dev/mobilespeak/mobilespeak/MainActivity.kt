@@ -756,7 +756,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                                 onForm = { routes.creatingChannel = it },
                                             )
                                             else -> MemberScreen(ui, onBrowse = { routes.chatSelected = false },
-                                                narrow = split, dialogs = memberDialogs) { openPrivateChat(it) }
+                                                dialogs = memberDialogs) { openPrivateChat(it) }
                                         } }
                                     }
                                     VoiceDrawer(ui, requestPermissions, drawerExpanded, setDrawerExpanded, maxHeight, maxWidth,
@@ -1642,7 +1642,7 @@ internal class MemberDialogs {
 
 @Composable
 internal fun MemberScreen(
-    ui: SessionUiState, onBrowse: () -> Unit = {}, narrow: Boolean = false,
+    ui: SessionUiState, onBrowse: () -> Unit = {},
     dialogs: MemberDialogs? = null, onChat: (Member) -> Unit,
 ) {
     val members = rememberLazyListState()
@@ -1653,7 +1653,7 @@ internal fun MemberScreen(
     }
     val actions = dialogs ?: retain(ui.snapshot.serverConnectionTarget) { MemberDialogs() }
     if (dialogs == null) actions.Show(ui)
-    MemberList(ui, ui.snapshot.clients, members, narrow, null, { actions.poke = it }, { actions.report = it }, onChat)
+    MemberList(ui, ui.snapshot.clients, members, null, { actions.poke = it }, { actions.report = it }, onChat)
 }
 
 @Composable
@@ -1671,13 +1671,13 @@ private fun ChannelMembersPane(
             Text(list.size.toString(), Modifier.clearAndSetSemantics {}, style = AppTypography.subheadline, color = palette.muted)
         }
         HorizontalDivider(color = palette.border, thickness = headerDividerThickness)
-        MemberList(ui, list, scroll, true, channel.conversation, onPoke, onReport, onChat)
+        MemberList(ui, list, scroll, channel.conversation, onPoke, onReport, onChat)
     }
 }
 
 @Composable
 private fun MemberList(
-    ui: SessionUiState, list: List<Member>, members: LazyListState, narrow: Boolean, sourceChannel: String?,
+    ui: SessionUiState, list: List<Member>, members: LazyListState, sourceChannel: String?,
     onPoke: (MemberTarget) -> Unit, onReport: (MemberTarget) -> Unit, onChat: (Member) -> Unit,
 ) {
     val padding = if (sourceChannel == null) PaddingValues(top = pageTitleInset, bottom = 16.dp + palette.drawerOverlap)
@@ -1693,7 +1693,7 @@ private fun MemberList(
                         .background(palette.card).padding(horizontal = 12.dp, vertical = 5.dp)
                     else Modifier),
                 unread = if (isSelf) 0 else ui.unread.privateCounts[member.uid] ?: 0,
-                isSelf = isSelf, onPoke = onPoke, onReport = onReport, narrow = narrow, sourceChannel = sourceChannel,
+                isSelf = isSelf, onPoke = onPoke, onReport = onReport, sourceChannel = sourceChannel,
                 onChat = if (isSelf) null else ({ onChat(member) }))
         }
     }
@@ -1711,7 +1711,7 @@ internal fun BlockedAvatar(size: Int, accessible: Boolean = false) {
 private fun MemberRow(
     member: Member, ui: SessionUiState, modifier: Modifier = Modifier, unread: Int = 0, isSelf: Boolean = false,
     onPoke: (MemberTarget) -> Unit, onReport: ((MemberTarget) -> Unit)?, onChat: (() -> Unit)? = null,
-    narrow: Boolean = false, sourceChannel: String? = null,
+    sourceChannel: String? = null,
 ) {
     val badges = member.badges.filter { it.iconPath != null }.take(4)
     val group = member.channelGroupIcon?.takeIf { it.iconPath != null || it.iconId in listOf(100L, 300L) }
@@ -1775,22 +1775,13 @@ private fun MemberRow(
                 Avatar(member.name, member.avatarPath, member.speaking, 34, member, accessible = false)
                 UnreadBadge(unread, Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp))
             }
-            val count = groups.size + badges.size + if (group == null) 0 else 1
-            val icons: @Composable () -> Unit = {
+            MemberName(member, isSelf, Modifier.weight(1f))
+            if (groups.isNotEmpty() || badges.isNotEmpty() || group != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     groups.forEach { GroupIconView(it) }
                     badges.forEach { BadgeView(it) }
                     group?.let { GroupIconView(it) }
                 }
-            }
-            if (narrow && count > 1) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MemberName(member, isSelf, Modifier.fillMaxWidth())
-                    icons()
-                }
-            } else {
-                MemberName(member, isSelf, Modifier.weight(1f))
-                if (count > 0) icons()
             }
         }
     }
