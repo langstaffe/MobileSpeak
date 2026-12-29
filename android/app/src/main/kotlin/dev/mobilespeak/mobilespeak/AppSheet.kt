@@ -60,15 +60,15 @@ internal class SheetMotion(val state: SheetState, pendingClose: MutableState<Boo
     fun dismiss() { closing = true }
 
     @Composable
-    fun DismissEffect(locked: Boolean, onClose: () -> Unit) {
+    fun DismissEffect(locked: Boolean, onClose: () -> Unit, hidePane: (suspend () -> Unit)? = null) {
         val currentClose by rememberUpdatedState(onClose)
         val activity = LocalActivity.current
         // A successful edit can unlock and request dismissal in the same frame.
         LaunchedEffect(this, closing, locked) {
             if (closing && !locked) {
                 try {
-                    state.hide()
-                    if (!state.isVisible) currentClose()
+                    if (hidePane != null) hidePane() else state.hide()
+                    if (hidePane != null || !state.isVisible) currentClose()
                 } finally {
                     // A cancelled drag can be retried. Only recreation carries the close to a new sheet.
                     if (activity?.isChangingConfigurations != true) closing = false

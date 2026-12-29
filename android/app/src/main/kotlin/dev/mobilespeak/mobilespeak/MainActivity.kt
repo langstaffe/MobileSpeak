@@ -104,6 +104,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -117,6 +120,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.alpha
@@ -392,7 +396,27 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     val homeView = LocalView.current
     val activityWindow = LocalActivity.current?.window
     val channelOverlay = selectedChannel != null || channelChatSource != null
-    if (activityWindow != null && channelOverlay) {
+    val window = LocalWindowLayout.current
+    var chat by routes.privateChat
+    val settings = rememberSaveable(saver = SettingsNavigation.Saver) { SettingsNavigation() }
+    val settingsDetails = retain { SettingsDetailState() }
+    var detailModal by remember { mutableStateOf(false) }
+    var settingsModal by remember { mutableStateOf(false) }
+    var serverEvents by routes.serverEvents
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("mobilespeak.settings", 0) }
+    var preferredHidden by remember { mutableStateOf(prefs.getBoolean("channelSidebarHidden", false)) }
+    val owner = if (ui.snapshot.retrying(routes.connection)) routes.connection else ui.snapshot.serverConnectionTarget
+    val tablet = window?.largeWindow == true
+    val landscape = window?.compactLandscape == true
+    // The same form is opened by the list in portrait and the toolbar in landscape.
+    val createChannel = retain(ui.snapshot.serverConnectionTarget) { mutableStateOf(false) }
+    var creatingChannel by createChannel
+    val usesPaneLayout = window?.usesPaneLayout == true
+    val pair = window?.panes(usesPaneLayout || owner != null || tab == 2)
+    val paneDetail = landscape && pair != null
+    var detailLocked by remember(channelSheet) { mutableStateOf(false) }
+    if (activityWindow != null && channelOverlay && !paneDetail) {
         // Keep the scrim and the outgoing card in the same viewport as the system bars.
         @Suppress("DEPRECATION")
         DisposableEffect(activityWindow) {
@@ -414,24 +438,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
             }
         }
     }
-    var chat by routes.privateChat
-    val settings = rememberSaveable(saver = SettingsNavigation.Saver) { SettingsNavigation() }
-    val settingsDetails = retain { SettingsDetailState() }
-    var detailModal by remember { mutableStateOf(false) }
-    var settingsModal by remember { mutableStateOf(false) }
-    var serverEvents by routes.serverEvents
-    val window = LocalWindowLayout.current
-    val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences("mobilespeak.settings", 0) }
-    var preferredHidden by remember { mutableStateOf(prefs.getBoolean("channelSidebarHidden", false)) }
-    val owner = if (ui.snapshot.retrying(routes.connection)) routes.connection else ui.snapshot.serverConnectionTarget
-    val tablet = window?.largeWindow == true
-    val landscape = window?.compactLandscape == true
-    // The same form is opened by the list in portrait and the toolbar in landscape.
-    val createChannel = retain(ui.snapshot.serverConnectionTarget) { mutableStateOf(false) }
-    var creatingChannel by createChannel
-    val usesPaneLayout = window?.usesPaneLayout == true
-    val pair = window?.panes(usesPaneLayout || owner != null || tab == 2)
     val welcomePane = usesPaneLayout && pair != null && owner == null && !connected && serverEvents == null && tab != 2
     val connecting = ui.snapshot.status in setOf("connecting", "reconnecting")
     var connectingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -505,7 +511,12 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     // Keep the same chat host while typing. Temporary focus never writes the panel preference.
     val keyboardFocus = landscape && split && conversation != null && !welcomePane && !toolActive && !settingsPane &&
         !memberModal && !detailModal && !channelOverlay && !creatingChannel && WindowInsets.isImeVisible
-    val hideSidebar = preferredHidden && !welcomePane && !(landscape && creatingChannel)
+    val inlineDetail = paneDetail && selectedChannel != null
+    // Opening details over an existing tool is allowed. Only a new destination closes them.
+    LaunchedEffect(tab, toolActive) {
+        if (inlineDetail && !detailLocked && (tab != 0 || toolActive)) channelSheet?.dismiss()
+    }
+    val hideSidebar = preferredHidden && !welcomePane && !(landscape && creatingChannel) && !inlineDetail
     val hidden = hideSidebar || keyboardFocus
     val focused = split && hidden
     val focusManager = LocalFocusManager.current
@@ -735,12 +746,17 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 HomeBottomBar(Modifier.background(palette.bottom).windowInsetsPadding(navigationInsets), inlineTalk, talk = {
                                     if (!focused || motion != null) PushToTalkBar(ui, requestPushToTalkPermission, motion = motion, home = true,
                                         active = page.key == "home" && !navigation.isRunning && !settingsModal && !detailModal && !memberModal && !browser.presenting && !creatingChannel &&
-                                            editingBookmark == null && !showNewBookmark && deletingBookmark == null && selectedChannel == null)
+                                            editingBookmark == null && !showNewBookmark && deletingBookmark == null && (selectedChannel == null || inlineDetail && !detailLocked))
                                 }) {
                                     NavigationItem(stringResource(R.string.tab_channels), UiIcons.Number, tab == 0,
                                         minOf(ui.unread.channelUnreadTotal(ui.snapshot), 100L).toInt()) { routes.leaveTools(); routes.chatSelected = false; tab = 0 }
-                                    NavigationItem(stringResource(R.string.tab_members), UiIcons.People, tab == 1, ui.unread.privateUnreadTotal(ui.snapshot)) { routes.leaveTools(); routes.chatSelected = false; tab = 1 }
+                                    NavigationItem(stringResource(R.string.tab_members), UiIcons.People, tab == 1, ui.unread.privateUnreadTotal(ui.snapshot)) {
+                                        if (!inlineDetail || !detailLocked) {
+                                            routes.leaveTools(); routes.chatSelected = false; tab = 1
+                                        }
+                                    }
                                     NavigationItem(stringResource(R.string.tab_settings), UiIcons.Gear, tab == 2, 0) {
+                                        if (inlineDetail && detailLocked) return@NavigationItem
                                         routes.leaveTools()
                                         routes.chatSelected = false
                                         if (!split) settings.detail = false
@@ -784,7 +800,11 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                                         onSelect = {
                                                             if (!navigation.isRunning) {
                                                                 routes.chatSelected = false
-                                                                selectedChannel = it
+                                                                if (inlineDetail && selectedChannel?.conversation == it.conversation) {
+                                                                    if (!detailLocked) channelSheet?.dismiss()
+                                                                } else if (!inlineDetail || (!detailLocked && channelSheet?.closing != true)) {
+                                                                    selectedChannel = it
+                                                                }
                                                             }
                                                         },
                                                         onChat = {
@@ -827,7 +847,8 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                             welcomePane -> PaneRoute("welcome")
                             else -> PaneRoute("chat")
                         }
-                        Box(Modifier.weight(1f).fillMaxHeight().then(paneChange(route))) {
+                        Box(Modifier.weight(1f).fillMaxHeight().then(paneChange(route))
+                            .then(if (inlineDetail) Modifier.clearAndSetSemantics {} else Modifier)) {
                             val titleBar: @Composable () -> Unit = {
                                 val title = when {
                                     showingVolumes -> stringResource(R.string.volume_title)
@@ -943,7 +964,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }
                 if (motion != null && area != null) motion.Overlay(ui, area, safeSides)
             }
-            if (target.key == "home" && channelOverlay) {
+            if (target.key == "home" && channelOverlay && !inlineDetail) {
                 // Keep the backdrop in one window throughout the handoff.
                 Canvas(Modifier.matchParentSize()) {
                     val source = channelChatSource
@@ -1045,6 +1066,8 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }
             },
             homeSheet = channelSheet,
+            paneStart = if (paneDetail && pair != null) (pair.chat.left - pair.left.left).dp else null,
+            onLock = { detailLocked = it },
         )
     }
 }
@@ -1491,6 +1514,51 @@ internal fun ChannelScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChannelPaneSheet(
+    paneStart: Dp, navigationInsets: WindowInsets, bottomGap: Dp, sheetCornerRadius: Dp,
+    motion: SheetMotion, canDismiss: Boolean, onDismiss: () -> Unit, body: @Composable (Modifier) -> Unit,
+) {
+    val slide = remember { Animatable(1f) }
+    var drag by remember { mutableFloatStateOf(0f) }
+    var height by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val bottomInset = navigationInsets.getBottom(density)
+    val dragState = rememberDraggableState { delta ->
+        drag = (drag + delta / height.coerceAtLeast(1)).coerceIn(0f, 1f)
+    }
+    val handle = Modifier.draggable(
+        state = dragState, orientation = Orientation.Vertical, enabled = canDismiss && !motion.closing,
+        onDragStopped = { velocity ->
+            if (drag > .32f || velocity > with(density) { 800.dp.toPx() }) motion.dismiss()
+            else {
+                slide.snapTo(drag)
+                drag = 0f
+                slide.animateTo(0f, tween(180))
+            }
+        },
+    )
+    LaunchedEffect(Unit) { slide.animateTo(0f, tween(240)) }
+    motion.DismissEffect(!canDismiss, onDismiss) { slide.animateTo(1f, tween(220)) }
+    val sides = WindowInsets.safeDrawing.union(WindowInsets.systemBarsIgnoringVisibility).only(WindowInsetsSides.Horizontal)
+    Box(Modifier.fillMaxSize().windowInsetsPadding(sides).padding(start = paneStart).clipToBounds(),
+        contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.matchParentSize().drawBehind {
+            drawRect(ChannelDetailScrim, alpha = (1f - slide.value) * (1f - drag))
+        }.clickable(interactionSource = null, indication = null, enabled = canDismiss,
+            onClick = motion::dismiss).clearAndSetSemantics {})
+        Surface(
+            modifier = Modifier.statusBarsPadding().padding(top = homeHeaderHeight)
+                .windowInsetsPadding(navigationInsets.only(WindowInsetsSides.Bottom))
+                .padding(start = 8.dp, end = 8.dp, bottom = bottomGap)
+                .onSizeChanged { height = it.height }
+                .graphicsLayer { translationY = (size.height + bottomGap.toPx() + bottomInset) * (slide.value + drag * (1f - slide.value)) },
+            shape = RoundedCornerShape(sheetCornerRadius), color = palette.background, contentColor = palette.text,
+        ) { body(handle) }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ChannelDialog(
@@ -1499,6 +1567,8 @@ internal fun ChannelDialog(
     onDismiss: () -> Unit,
     onPrivateChat: suspend (Member, ServerConnectionTarget, ChannelSheetFrame?) -> Unit,
     homeSheet: SheetMotion? = null,
+    paneStart: Dp? = null,
+    onLock: (Boolean) -> Unit = {},
 ) {
     var passwordPrompt by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf(false) }
     var password by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf("") }
@@ -1555,7 +1625,8 @@ internal fun ChannelDialog(
         }
     }
     val canDismiss = deleteRequest == null && !openingPrivateChat
-    motion.DismissEffect(!canDismiss, onDismiss)
+    val inline = paneStart != null
+    if (inline) SideEffect { onLock(!canDismiss) }
     val sheetCornerRadius = if (palette.material) 28.dp else 40.dp
     val sheetBackground = palette.background
     // Large windows keep the navigation inset inside the card and a small gap outside it.
@@ -1567,20 +1638,7 @@ internal fun ChannelDialog(
     val bottomGap = if (palette.material && !docked) 4.dp else 8.dp
     val lightNavigationBar = !palette.dark &&
         (docked || (!palette.material && navigationInsets.getBottom(LocalDensity.current) == 0))
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = motion.state, containerColor = palette.background, contentColor = palette.text,
-        sheetMaxWidth = sheetWidth,
-        modifier = Modifier.avoidHinge().windowInsetsPadding(navigationInsets.only(if (docked) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .padding(start = 8.dp, end = 8.dp, bottom = bottomGap).then(motion.measure),
-        shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = Color.Transparent,
-        // Include the sheet's content insets in the recorded layer.
-        contentWindowInsets = { WindowInsets(0) },
-        sheetGesturesEnabled = canDismiss,
-        properties = ModalBottomSheetProperties(
-            isAppearanceLightStatusBars = !palette.dark,
-            isAppearanceLightNavigationBars = lightNavigationBar,
-            shouldDismissOnClickOutside = canDismiss,
-        )) {
-        DialogBarColors(lightNavigationBar)
+    val body: @Composable (Modifier) -> Unit = { handle ->
         if (homeSheet != null) PokeSheetBanner(ui)
         BackHandler(enabled = !canDismiss) {}
         BoxWithConstraints(Modifier.fillMaxWidth()
@@ -1594,16 +1652,17 @@ internal fun ChannelDialog(
                 }
                 drawLayer(sheetLayer)
             }
-            .windowInsetsPadding(BottomSheetDefaults.modalWindowInsets)) {
+            .then(if (inline) Modifier else Modifier.windowInsetsPadding(BottomSheetDefaults.modalWindowInsets))) {
             val contentPadding = 20.dp
             val spacing = 16.dp
             val headerMinimum = 44.dp
             val listMinimum = 52.dp
             val joinMinimum = 68.dp
             val minimumSheetHeight = headerMinimum + listMinimum + joinMinimum + (contentPadding + spacing) * 2
-            val sheetMaximum = (maxHeight * .78f).coerceAtLeast(minimumSheetHeight)
+            // The inline container already excluded the chat header and system bars.
+            val sheetMaximum = if (inline) maxHeight else (maxHeight * .78f).coerceAtLeast(minimumSheetHeight)
             Column(Modifier.heightIn(max = sheetMaximum).padding(contentPadding), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                Row(Modifier.heightIn(min = headerMinimum), verticalAlignment = Alignment.CenterVertically) {
+                Row(handle.heightIn(min = headerMinimum), verticalAlignment = Alignment.CenterVertically) {
                     ChannelIcon(current, 28)
                     Spacer(Modifier.width(8.dp))
                     Text(current.name, Modifier.weight(1f), fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1649,11 +1708,16 @@ internal fun ChannelDialog(
                     }
                 }
                 // Reserve the measured header and button heights before sizing the scrolling area.
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = listMinimum).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                val memberScroll = key(channel.conversation) { rememberScrollState() }
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = listMinimum).verticalScroll(memberScroll),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     current.description?.takeIf { it.isNotBlank() }?.let { description ->
                         Text(description, modifier = Modifier.fillMaxWidth(), fontSize = 15.sp, lineHeight = 20.sp, color = palette.muted)
                     }
-                    if (members.isEmpty()) Text(stringResource(R.string.channel_no_members), Modifier.padding(vertical = 16.dp), color = palette.muted)
+                    if (members.isEmpty()) {
+                        val alignment = if (inline) Modifier.align(Alignment.CenterHorizontally) else Modifier
+                        Text(stringResource(R.string.channel_no_members), alignment.padding(vertical = 16.dp), color = palette.muted)
+                    }
                     members.forEach { member ->
                         key(target, member.id, member.uid) {
                             val openChat: (() -> Unit)? =
@@ -1664,7 +1728,7 @@ internal fun ChannelDialog(
                                             scope.launch {
                                                 try {
                                                     val origin = sheetTopLeft
-                                                    val frame = if (sheetLayer.size != IntSize.Zero) {
+                                                    val frame = if (!inline && sheetLayer.size != IntSize.Zero) {
                                                         ChannelSheetFrame(sheetLayer.toImageBitmap(), origin)
                                                     } else null
                                                     onPrivateChat(member, target, frame)
@@ -1691,6 +1755,27 @@ internal fun ChannelDialog(
                 }
             }
         }
+    }
+    if (paneStart == null) {
+        motion.DismissEffect(!canDismiss, onDismiss)
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = motion.state, containerColor = palette.background, contentColor = palette.text,
+            sheetMaxWidth = sheetWidth,
+            modifier = Modifier.avoidHinge().windowInsetsPadding(navigationInsets.only(if (docked) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .padding(start = 8.dp, end = 8.dp, bottom = bottomGap).then(motion.measure),
+            shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = Color.Transparent,
+            // Include the sheet's content insets in the recorded layer.
+            contentWindowInsets = { WindowInsets(0) },
+            sheetGesturesEnabled = canDismiss,
+            properties = ModalBottomSheetProperties(
+                isAppearanceLightStatusBars = !palette.dark,
+                isAppearanceLightNavigationBars = lightNavigationBar,
+                shouldDismissOnClickOutside = canDismiss,
+            )) {
+            DialogBarColors(lightNavigationBar)
+            body(Modifier)
+        }
+    } else {
+        ChannelPaneSheet(paneStart, navigationInsets, bottomGap, sheetCornerRadius, motion, canDismiss, onDismiss, body)
     }
     editing?.let { selection ->
         AppSheet(saving, { editing = null }) { dismiss ->

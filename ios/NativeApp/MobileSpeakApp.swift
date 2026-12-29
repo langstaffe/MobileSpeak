@@ -672,6 +672,11 @@ private extension View {
         }
     }
 
+    @ViewBuilder func hideChannelBackground(_ hidden: Bool) -> some View {
+        if #available(iOS 18, *) { accessibilityHidden(true, isEnabled: hidden) }
+        else { accessibilityHidden(hidden) }
+    }
+
     func memberSurface(_ palette: AppPalette) -> some View {
         padding(.horizontal, palette.glass ? 12 : 0).padding(.vertical, palette.glass ? 5 : 0)
             .background(palette.glass ? palette.card : .clear, in: RoundedRectangle(cornerRadius: palette.cardRadius))
@@ -813,6 +818,7 @@ private struct BlockedAvatar: View {
 private struct ChannelPresentation<Panel: View>: ViewModifier {
     @Binding var channel: Channel?
     let docked: Bool
+    let sidebarWidth: CGFloat?
     let bottomInset: CGFloat
     let locked: Bool
     let onDismiss: () -> Void
@@ -826,14 +832,12 @@ private struct ChannelPresentation<Panel: View>: ViewModifier {
         let visible = docked && channel != nil
         let native = Binding<Channel?>(get: { docked ? nil : channel }, set: { if !docked { channel = $0 } })
         content
-            // The full-window scrim intercepts touches. Changing hit testing on
-            // the entire backing hierarchy also changes UIKit safe-area propagation.
-            .accessibilityHidden(visible)
+            .hideChannelBackground(visible && sidebarWidth == nil)
             .sheet(item: native, onDismiss: onDismiss, content: panel)
             .overlay {
                 ZStack(alignment: .bottom) {
                     if docked, let channel {
-                        Color.black.opacity(0.55).ignoresSafeArea()
+                        Color.black.opacity(0.55).ignoresSafeArea(edges: sidebarWidth == nil ? .all : [.bottom, .trailing])
                             .onTapGesture { dismiss() }.accessibilityHidden(true)
                         panel(channel)
                             .foregroundColor(palette.text)
@@ -842,15 +846,19 @@ private struct ChannelPresentation<Panel: View>: ViewModifier {
                             .background(palette.background, in: RoundedRectangle(cornerRadius: 40, style: .continuous))
                             .contentShape(Rectangle())
                             .simultaneousGesture(pull)
-                            .accessibilityAddTraits(.isModal)
+                            .accessibilityAddTraits(sidebarWidth == nil ? .isModal : [])
                             .accessibilityAction(.escape) { dismiss() }
+                            .padding(.horizontal, sidebarWidth == nil ? 0 : 8)
                             .padding(.bottom, 8)
                             .offset(y: drag)
                             .coordinateSpace(name: dragSpace)
+                            .padding(.top, sidebarWidth == nil ? 0 : 52)
                             .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                             .onDisappear(perform: onDismiss)
                     }
-                }.ignoresSafeArea(.container, edges: .bottom)
+                }
+                .padding(.leading, sidebarWidth.map { $0 + 1 } ?? 0)
+                .ignoresSafeArea(.container, edges: .bottom)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: visible)
             }
     }
@@ -2263,7 +2271,7 @@ struct HomeView: View {
     // The raw touch recognizer lives on UIWindow and does not inherit
     // SwiftUI hit testing while the sidebar slides into place.
     private var homePTTActive: Bool {
-        (animatesTalk || (!sidebarOpening && !focused)) && !modalPresented && !compactSettings && !settingsModal &&
+        (animatesTalk || (!sidebarOpening && !focused)) && !blocksSidebar && !compactSettings && !settingsModal &&
             (split || showingFiles || showingVolumes || (navigation.serverEventsTarget == nil &&
                 !navigation.privateSelected && navigation.channelChat == nil))
     }
@@ -2404,6 +2412,8 @@ struct HomeView: View {
     private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var landscape: Bool { windowLayout.current?.compactLandscape == true }
     private var landscapeHeight: CGFloat { landscape ? windowLayout.current?.content.height ?? 0 : 0 }
+    private var paneDetail: Bool { landscape && split }
+    private var detailVisible: Bool { paneDetail && navigation.channelSheet.selected != nil }
     private var usesPaneLayout: Bool { tablet || landscape }
     private var headerHeight: CGFloat {
         if landscape { return palette.glass ? 48 : 52 }
@@ -2425,7 +2435,7 @@ struct HomeView: View {
               let layout = windowLayout.current, viewportHeight > 0 else { return false }
         return viewportHeight < layout.content.height - 80
     }
-    private var focused: Bool { split && !welcomePane && (sidebarHidden || keyboardFocus) }
+    private var focused: Bool { split && !welcomePane && !detailVisible && (sidebarHidden || keyboardFocus) }
     private var sidebarAnimation: Animation? {
         reduceMotion ? nil : .easeInOut(duration: tablet ? 0.28 : 0.24)
     }
@@ -2452,8 +2462,11 @@ struct HomeView: View {
         navigation.userVolumesOpen && client.connected && navigation.connection == client.state.serverConnectionTarget
     }
     private var toolActive: Bool { navigation.serverEventsTarget != nil || showingFiles || showingVolumes }
-    private var modalPresented: Bool {
-        navigation.channelSheet.active || rootChannelCreation != nil || lockedChannel != nil ||
+    private var modalPresented: Bool { navigation.channelSheet.active || blocksSidebar }
+    private var blocksSidebar: Bool {
+        (navigation.channelSheet.active && !paneDetail) || channelDeleteRequest != nil ||
+        editingChannel != nil || movingChannel != nil || childChannelCreation != nil || channelReport != nil ||
+        deletingChannel != nil || channelDeleteError != nil || rootChannelCreation != nil || lockedChannel != nil ||
         memberReport != nil || showConnect || fileBrowser.presenting
     }
     private var chatCovered: Bool { modalPresented || toolActive }
@@ -2479,6 +2492,10 @@ struct HomeView: View {
     }
 
     private func selectTab(_ index: Int) {
+        if detailVisible && index != navigation.tab {
+            guard channelDeleteRequest == nil else { return }
+            navigation.channelSheet.selected = nil
+        }
         navigation.leaveTools()
         navigation.browse()
         navigation.tab = index
@@ -2682,7 +2699,12 @@ struct HomeView: View {
             if split {
                 palette.border.frame(width: focused ? 0 : 1)
                 if welcomePane { welcomeDetail }
-                else { chatPane }
+                else {
+                    chatPane
+                        .allowsHitTesting(!detailVisible)
+                        .accessibilityElement(children: detailVisible ? .ignore : .contain)
+                        .hideChannelBackground(detailVisible)
+                }
             }
         }.frame(maxWidth: .infinity)
     }
@@ -2812,6 +2834,9 @@ struct HomeView: View {
         .background(privateChatLink)
         .background(settingsLink)
         .background(ChannelFilePresentation(client: client, browser: fileBrowser))
+        .onChange(of: toolActive) { active in
+            if active && detailVisible && channelDeleteRequest == nil { navigation.channelSheet.selected = nil }
+        }
         .onChange(of: fileBrowser.presenting) { if $0 { client.endPushToTalk() } }
         .onChange(of: client.channelFiles.open) { if !$0 { navigation.filesChannel = nil } }
         .onReceive(client.$mentionRoute.compactMap { $0 }.receive(on: RunLoop.main)) { route in
@@ -2933,7 +2958,8 @@ struct HomeView: View {
         .sheet(item: $memberReport) { ReportForm(client: client, target: $0) }
         .onChange(of: memberReport?.id) { _ in client.endPushToTalk() }
         .sheet(item: $editingBookmark) { bookmark in ConnectView(client: client, bookmark: bookmark) }
-        .modifier(ChannelPresentation(channel: $navigation.channelSheet.selected, docked: tablet,
+        .modifier(ChannelPresentation(channel: $navigation.channelSheet.selected, docked: tablet || paneDetail,
+                                      sidebarWidth: paneDetail ? windowLayout.current?.sidebarWidth : nil,
                                       bottomInset: windowLayout.current?.insets.bottom ?? 0,
                                       locked: channelDeleteRequest != nil, onDismiss: channelDetailDidDismiss) { channel in
             channelDetail(channel)
@@ -2975,7 +3001,7 @@ struct HomeView: View {
                     }.frame(width: 44, height: 44)
                 }
                 Button(L10n.string("action_close")) { navigation.channelSheet.selected = nil }
-                    .foregroundColor(tablet ? palette.accent : nil)
+                    .foregroundColor(tablet || paneDetail ? palette.accent : nil)
                     .disabled(channelDeleteRequest != nil)
             }.frame(height: 44)
             ScrollView {
@@ -3010,10 +3036,12 @@ struct HomeView: View {
                 .padding(.horizontal, 12)
             }
             .padding(.horizontal, -12)
-            .frame(height: layout.list)
+            // In the pane only the list yields space to the measured header and action.
+            .frame(minHeight: paneDetail ? 0 : layout.list, maxHeight: layout.list)
+            .id(paneDetail ? channel.conversation : nil)
             Button { navigation.channelSheet.selected = nil; join(current) } label: {
                 Text(L10n.string("channel_join")).font(.headline)
-                    .foregroundColor(tablet && canJoin ? palette.onFill : nil)
+                    .foregroundColor((tablet || paneDetail) && canJoin ? palette.onFill : nil)
                     .frame(maxWidth: .infinity, minHeight: 56)
             }
                 .appProminent(palette)
@@ -3022,19 +3050,19 @@ struct HomeView: View {
                 .disabled(!canJoin)
         }
         .padding(20)
-        .frame(maxWidth: 580)
+        .frame(maxWidth: paneDetail ? .infinity : 580)
         .background {
-            if !tablet {
+            if !tablet && !paneDetail {
                 ChannelPrivateChatSheetAnchor(transition: channelPrivateChatTransition)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .channelSheetBackground(palette.background, height: layout.sheet, docked: tablet)
+        .channelSheetBackground(palette.background, height: layout.sheet, docked: tablet || paneDetail)
         .onPreferenceChange(ChannelMemberListHeightKey.self) { height in
             guard navigation.channelSheet.selected?.id == channel.id, abs(height - channelMemberListHeight) > 0.5 else { return }
             withAnimation(.easeInOut(duration: 0.2)) { channelMemberListHeight = height }
         }
-        .task(id: current.description == nil) {
+        .task(id: current.description == nil ? current.conversation : nil) {
             if current.description == nil, let target = client.state.serverConnectionTarget,
                navigation.channelSheet.beginDescriptionRequest(for: current) {
                 try? client.channelCommand("description", target: target, channel: current.id, request: UUID().uuidString)
@@ -3241,7 +3269,7 @@ struct HomeView: View {
         guard snapshot.serverConnectionTarget == connection else { return }
         var next = navigation.channelSheet
         guard next.preparePrivateChat(member, channelID: channelID, snapshot: snapshot) else { return }
-        if tablet {
+        if tablet || paneDetail {
             next.selected = nil
             navigation.channelSheet = next
             return
@@ -3818,7 +3846,15 @@ struct HomeView: View {
     }
     private func showChannel(_ channel: Channel) {
         guard let channel = liveChannel(channel) else { return }
+        guard !detailVisible || channelDeleteRequest == nil else { return }
         if split { navigation.browse() }
+        if detailVisible {
+            if navigation.channelSheet.selected?.conversation == channel.conversation {
+                navigation.channelSheet.selected = nil
+                return
+            }
+            navigation.channelSheet = ChannelSheetState()
+        }
         if !navigation.channelSheet.active {
             channelMemberListHeight = 52
             channelMemberListPanning = false
