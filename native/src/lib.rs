@@ -20,6 +20,7 @@ mod chat_format;
 mod client_version;
 mod media;
 mod member_order;
+mod mentions;
 mod moderation;
 #[cfg(feature = "network-diagnostics")]
 mod network_diagnostics;
@@ -167,6 +168,15 @@ pub enum Command {
         channel: u64,
         conversation: String,
         message: String,
+        #[serde(default)]
+        mentions: Vec<mentions::Selection>,
+    },
+    ReadMention {
+        #[serde(flatten)]
+        scope: ChatScope,
+        conversation: String,
+        token: String,
+        id: String,
     },
     SendPrivateMessage {
         #[serde(flatten)]
@@ -356,8 +366,8 @@ impl Command {
                 request_id,
                 channel,
                 conversation,
-                message,
-            } if !scope.valid() || *channel == 0
+                message, mentions,
+            } if mentions.len() > 1024 || !scope.valid() || *channel == 0
                 || conversation.len() > 512
                 || !conversation.strip_prefix("channel:").is_some_and(|key| !key.is_empty())
                 || !valid_message(request_id, message) => Err("Invalid message"),
@@ -374,6 +384,10 @@ impl Command {
             {
                 Err("Invalid message")
             }
+            Self::ReadMention { scope, conversation, token, id }
+                if !scope.valid() || scope.connection_id.is_none() || !conversation.starts_with("channel:")
+                || conversation.len() > 512 || token.is_empty() || token.len() > 64
+                || id.is_empty() || id.len() > 256 => Err("Invalid mention"),
             Self::SetChatVisible {
                 server,
                 connection_id,
@@ -482,6 +496,8 @@ enum ChatStatus {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mention: Option<mentions::Mention>,
     id: String,
     conversation: String,
     kind: ChatKind,
@@ -560,6 +576,7 @@ struct UnreadState {
     server: Option<String>,
     channel: Option<String>,
     channel_counts: HashMap<String, u32>,
+    mention_ids: HashMap<String, Vec<String>>,
     private_counts: HashMap<String, u32>,
     ranges: HashMap<String, UnreadRange>,
     visible: Option<(String, String)>,
@@ -578,6 +595,7 @@ impl UnreadState {
             self.visible = None;
             self.channel = None;
             self.channel_counts.clear();
+            self.mention_ids.clear();
         }
         if self.channel != channel {
             if self
@@ -598,6 +616,7 @@ impl UnreadState {
         if !self.channel_counts.is_empty() {
             let channels: HashSet<_> = channels.collect();
             self.ranges.retain(|key, _| !key.starts_with("channel:") || channels.contains(key));
+            self.mention_ids.retain(|key, _| channels.contains(key));
             self.channel_counts.retain(|conversation, _| channels.contains(conversation));
         }
     }
@@ -646,6 +665,9 @@ impl UnreadState {
         match message.kind {
             ChatKind::Server => {}
             ChatKind::Channel => {
+                if message.mention.is_some() {
+                    self.mention_ids.entry(message.conversation.clone()).or_default().push(message.id.clone());
+                }
                 let count = self.channel_counts.entry(message.conversation.clone()).or_default();
                 *count = count.saturating_add(1);
             }
@@ -711,12 +733,15 @@ impl UnreadState {
         self.ranges.remove(conversation);
         if self.channel.as_deref() == Some(conversation.as_str()) {
             self.channel_counts.remove(conversation);
+            self.mention_ids.remove(conversation);
         } else if let Some(uid) = conversation.strip_prefix("client:") {
             self.private_counts.remove(uid);
         }
     }
     fn snapshot(&self) -> Value {
-        json!({"serverId":self.server,"channel":self.channel,"channelCount":self.channel_count(),"channelCounts":self.channel_counts,"privateCounts":self.private_counts,"ranges":self.ranges})
+        let mut snapshot = json!({"serverId":self.server,"channel":self.channel,"channelCount":self.channel_count(),"channelCounts":self.channel_counts,"privateCounts":self.private_counts,"ranges":self.ranges});
+        if !self.mention_ids.is_empty() { snapshot["mentionIds"] = json!(self.mention_ids); }
+        snapshot
     }
 }
 
@@ -1388,6 +1413,7 @@ fn outgoing_message(
         _ => return Err("unsupported_message_target"),
     };
     Ok(ChatMessage {
+        mention: None,
         id: request_id,
         conversation,
         kind,
@@ -1464,6 +1490,7 @@ fn rejected_message(
         _ => unreachable!(),
     };
     Some(ChatMessage {
+        mention: None,
         id: request_id,
         conversation,
         kind,
@@ -1520,6 +1547,7 @@ fn received_message(event: Event, state: &tsclientlib::data::Connection, channel
         _ => return None,
     };
     Some(ChatMessage {
+        mention: if matches!(kind, ChatKind::Channel) { mentions::received(&message, state) } else { None },
         id: received_id(),
         conversation,
         kind,
@@ -1832,6 +1860,7 @@ async fn session(
                         if let Event::PropertyRemoved { old: tsclientlib::events::PropertyValue::Channel(channel), .. } = event {
                             if let Some(conversation) = channel_keys.remove(channel) {
                                 unread.channel_counts.remove(&conversation);
+                                unread.mention_ids.remove(&conversation);
                                 unread.ranges.remove(&conversation);
                             }
                         }
@@ -1930,6 +1959,11 @@ async fn session(
                                         "uid":message.sender_uid,"name":message.sender_name,"text":message.text,
                                         "feedback":feedback,"notify":unread.should_notify(&message)}));
                                 } else if !output_muted && unread.should_notify(&message) { playback.play_sound(sounds::Sound::Message); }
+                                if let Some(kind) = message.mention.filter(|_| unread.should_notify(&message)) {
+                                    out.lock().unwrap().event(json!({"type":"mention_received","server":current_server,
+                                        "connectionId":connection_id,"conversation":message.conversation,"id":message.id,
+                                        "name":message.sender_name,"channel":message.target_name,"mention":kind}));
+                                }
                                 unread.record(&message);
                                 received.push(message);
                             }
@@ -2240,6 +2274,16 @@ async fn session(
                     avatar.observe(avatar_store, out);
                     if subscribed { avatar.check(&mut con, storage.as_deref(), &avatar_tx, &mut operations, out); }
                 },
+                Some(Command::ReadMention { scope, conversation, token, id }) => {
+                    if scope.matches(current_server.as_deref(), connection_id.as_deref()) && unread.app_active
+                        && unread.visible.as_ref().is_some_and(|(key, owner)| key == &conversation && owner == &token) {
+                        if let Some(ids) = unread.mention_ids.get_mut(&conversation) {
+                            ids.retain(|value| value != &id);
+                            if ids.is_empty() { unread.mention_ids.remove(&conversation); }
+                            out.lock().unwrap().set_unread(unread.snapshot());
+                        }
+                    }
+                },
                 Some(Command::SetChatVisible { server, connection_id: expected_connection, conversation, token, visible, viewport }) => {
                     if expected_connection.is_some() && expected_connection != connection_id { continue; }
                     if visible && conversation.starts_with("server-events:") && current_channel(&con).is_none() {
@@ -2401,7 +2445,7 @@ async fn session(
                     }
                     processing.request_id=request_id; processing.requested.noise=mode; processing.request(processor,out);
                 },
-                Some(Command::SendChannelMessage { scope, request_id, channel, conversation, message }) => {
+                Some(Command::SendChannelMessage { scope, request_id, channel, conversation, message, mentions }) => {
                     if !subscribed || !scope.matches(current_server.as_deref(), connection_id.as_deref()) {
                         continue;
                     }
@@ -2415,7 +2459,9 @@ async fn session(
                     let outgoing = if moving {
                         Err("message_wrong_channel")
                     } else {
-                        outgoing_message(&con, &mut channel_keys, request_id.clone(), target, expected, None, message.clone())
+                        con.get_state().map_err(|_| "client_state_unavailable")
+                            .and_then(|state| mentions::encode(&message, &mentions, channel, state))
+                            .and_then(|wire| outgoing_message(&con, &mut channel_keys, request_id.clone(), target, expected, None, wire))
                     };
                     match outgoing {
                         Ok(chat) => submit_chat(&mut con, &chats, &mut operations, target, chat),
@@ -3345,6 +3391,7 @@ mod tests {
     fn unread_counts_only_new_unseen_messages_in_the_current_server_and_channel() {
         fn message(kind: ChatKind, target: &str) -> ChatMessage {
             ChatMessage {
+                mention: None,
                 id: "new".into(),
                 conversation: format!("{}:{target}", match kind {
                     ChatKind::Server => "server",
@@ -3962,8 +4009,8 @@ mod contract_regressions {
                     ..Default::default()
                 }.snapshot());
                 let store = ChatStore { messages: vec![
-                    ChatMessage { id:"fixture-message".into(), conversation:"channel:unverified:00000000-0000-4000-8000-000000000001".into(), kind:ChatKind::Channel, target_id:"unverified:00000000-0000-4000-8000-000000000001".into(), target_name:"Lobby".into(), sender_uid:"uid".into(), sender_name:"Speaker".into(), sender_avatar_hash:String::new(), own:true, text:"contract".into(), timestamp:1, status:ChatStatus::Sent, error:None },
-                    ChatMessage { id:"fixture-server-message".into(), conversation:"server:fixture-server".into(), kind:ChatKind::Server, target_id:"fixture-server".into(), target_name:"Fixture".into(), sender_uid:String::new(), sender_name:"Server".into(), sender_avatar_hash:String::new(), own:false, text:"broadcast".into(), timestamp:2, status:ChatStatus::Received, error:None },
+                    ChatMessage { mention:None, id:"fixture-message".into(), conversation:"channel:unverified:00000000-0000-4000-8000-000000000001".into(), kind:ChatKind::Channel, target_id:"unverified:00000000-0000-4000-8000-000000000001".into(), target_name:"Lobby".into(), sender_uid:"uid".into(), sender_name:"Speaker".into(), sender_avatar_hash:String::new(), own:true, text:"contract".into(), timestamp:1, status:ChatStatus::Sent, error:None },
+                    ChatMessage { mention:None, id:"fixture-server-message".into(), conversation:"server:fixture-server".into(), kind:ChatKind::Server, target_id:"fixture-server".into(), target_name:"Fixture".into(), sender_uid:String::new(), sender_name:"Server".into(), sender_avatar_hash:String::new(), own:false, text:"broadcast".into(), timestamp:2, status:ChatStatus::Received, error:None },
                 ] };
                 let mut state = tests::chat_test_state();
                 out.select_server_events(Some("fixture-server".into()));

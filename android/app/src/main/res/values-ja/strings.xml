@@ -453,4 +453,9 @@
     <string name="poke_denied">このメンバーをつつく権限がありません。</string>
     <string name="chat_actions">チャット操作</string>
     <string name="chat_message_too_long">メッセージが長すぎます。</string>
+    <string name="mention_all_hint">このチャンネルの全員にメンション</string>
+    <string name="mentions">メンション</string>
+    <string name="mention_next">次のメンションに移動</string>
+    <string name="mention_personal">%1$s があなたにメンションしました</string>
+    <string name="mention_everyone">%1$s が全員にメンションしました</string>
 </resources>

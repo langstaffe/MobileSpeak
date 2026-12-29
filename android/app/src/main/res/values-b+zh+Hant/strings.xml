@@ -453,4 +453,9 @@
     <string name="poke_denied">你沒有權限戳一戳此成員。</string>
     <string name="chat_actions">聊天擴充</string>
     <string name="chat_message_too_long">訊息過長。</string>
+    <string name="mention_all_hint">提及頻道內所有人</string>
+    <string name="mentions">提及我的訊息</string>
+    <string name="mention_next">跳到下一則提及</string>
+    <string name="mention_personal">%1$s 提到了你</string>
+    <string name="mention_everyone">%1$s 提到了所有人</string>
 </resources>

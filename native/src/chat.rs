@@ -333,6 +333,7 @@ mod tests {
     use crate::ChatKind;
     fn message(id: &str, status: ChatStatus) -> ChatMessage {
         ChatMessage {
+            mention: None,
             id: id.into(),
             conversation: "channel:id:1".into(),
             kind: ChatKind::Channel,
@@ -527,6 +528,7 @@ mod performance {
             .unwrap();
         let root = std::env::temp_dir().join(crate::received_id());
         let message = |i: usize| ChatMessage {
+            mention: None,
             id: i.to_string(),
             conversation: "channel:id:1".into(),
             kind: ChatKind::Channel,

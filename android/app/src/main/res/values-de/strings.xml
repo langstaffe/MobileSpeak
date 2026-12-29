@@ -454,4 +454,9 @@
     <string name="poke_denied">Du darfst dieses Mitglied nicht anstupsen.</string>
     <string name="chat_actions">Chataktionen</string>
     <string name="chat_message_too_long">Die Nachricht ist zu lang.</string>
+    <string name="mention_all_hint">Alle in diesem Channel erwähnen</string>
+    <string name="mentions">Erwähnungen</string>
+    <string name="mention_next">Zur nächsten Erwähnung</string>
+    <string name="mention_personal">%1$s hat dich erwähnt</string>
+    <string name="mention_everyone">%1$s hat alle erwähnt</string>
 </resources>

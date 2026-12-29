@@ -456,4 +456,9 @@
     <string name="poke_denied">Nie masz uprawnień do zaczepienia tej osoby.</string>
     <string name="chat_actions">Opcje czatu</string>
     <string name="chat_message_too_long">Wiadomość jest zbyt długa.</string>
+    <string name="mention_all_hint">Wspomnij wszystkich na tym kanale</string>
+    <string name="mentions">Wzmianki</string>
+    <string name="mention_next">Przejdź do następnej wzmianki</string>
+    <string name="mention_personal">%1$s wspomina o Tobie</string>
+    <string name="mention_everyone">%1$s wspomina o wszystkich</string>
 </resources>

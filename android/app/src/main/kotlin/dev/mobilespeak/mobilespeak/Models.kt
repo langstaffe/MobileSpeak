@@ -149,6 +149,7 @@ data class ChatMessage(
     val senderUid: String = "",
     val poke: Boolean = false,
     val targetName: String = "",
+    val mention: String? = null,
 )
 
 data class ServerEventRecord(
@@ -186,6 +187,7 @@ data class Unread(
     val privateCounts: Map<String, Int> = emptyMap(),
     val channelCounts: Map<String, Long>? = null,
     val ranges: Map<String, UnreadRange> = emptyMap(),
+    val mentionIds: Map<String, List<String>> = emptyMap(),
 ) {
     fun count(conversation: String): Long = if (conversation.startsWith("client:"))
         privateCounts[conversation.removePrefix("client:")]?.toLong() ?: 0L
@@ -227,12 +229,18 @@ internal fun JSONObject.unread() = Unread(
             UnreadRange(range.getString("first"), range.getString("last"))
         }
     }.orEmpty(),
+    optJSONObject("mentionIds")?.let { mentions ->
+        mentions.keys().asSequence().associateWith { key ->
+            val ids = mentions.getJSONArray(key)
+            List(ids.length(), ids::getString)
+        }
+    }.orEmpty(),
 )
 
 internal fun JSONObject.chatMessage() = ChatMessage(
     getString("id"), getString("conversation"), getString("senderName"), stringOrNull("avatarPath"),
     getBoolean("own"), getString("text"), getLong("timestamp"), getString("status"), stringOrNull("error"), getString("senderUid"),
-    optString("kind") == "poke", optString("targetName"),
+    optString("kind") == "poke", optString("targetName"), stringOrNull("mention"),
 )
 
 data class Bookmark(

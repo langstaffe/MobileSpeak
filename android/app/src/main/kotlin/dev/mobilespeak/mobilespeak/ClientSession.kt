@@ -21,7 +21,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+// TextFieldValue selections and the core bridge both use UTF-16 offsets.
+internal data class DraftMention(val start: Int, val end: Int, val client: Long, val uid: String) {
+    fun payload(): JSONObject = JSONObject().put("start", start).put("end", end).put("client", client).put("uid", uid)
+}
+
 internal class ChatDrafts {
+    private val mentions = mutableMapOf<Pair<String, String>, List<DraftMention>>()
+
+    fun marks(token: String): List<DraftMention> = editor?.takeIf { it.token == token }?.let {
+        mentions[it.server.serverId to it.conversation]
+    }.orEmpty()
+
     data class Editor(val token: String, val server: ServerConnectionTarget, val conversation: String)
 
     private val texts = mutableMapOf<String, MutableMap<String, String>>()
@@ -56,8 +67,23 @@ internal class ChatDrafts {
         texts[it.server.serverId]?.get(it.conversation).orEmpty()
     }
 
-    fun edit(token: String, text: String): Boolean {
+    fun edit(token: String, text: String, adding: DraftMention? = null): Boolean {
         val open = editor?.takeIf { !editorSuspended && it.token == token } ?: return false
+        val key = open.server.serverId to open.conversation
+        if (adding != null || key in mentions) {
+            val old = saved(open)
+            val prefix = old.commonPrefixWith(text).length
+            val suffix = old.commonSuffixWith(text).length.coerceAtMost(minOf(old.length, text.length) - prefix)
+            val delta = text.length - old.length
+            val updated = mentions[key].orEmpty().mapNotNull { mark ->
+                when {
+                    mark.end <= prefix -> mark
+                    mark.start >= old.length - suffix -> mark.copy(start = mark.start + delta, end = mark.end + delta)
+                    else -> null
+                }
+            } + listOfNotNull(adding)
+            if (updated.isEmpty()) mentions.remove(key) else mentions[key] = updated.sortedBy { it.start }
+        }
         if (text.isEmpty()) texts[open.server.serverId]?.remove(open.conversation)
         else texts.getOrPut(open.server.serverId) { mutableMapOf() }[open.conversation] = text
         return true
@@ -68,7 +94,7 @@ internal class ChatDrafts {
     }
 
     fun disconnect() {
-        lastServer?.let { texts.remove(it.serverId) }
+        lastServer?.let { server -> texts.remove(server.serverId); mentions.keys.removeAll { it.first == server.serverId } }
         lastServer = null
         editor = null
     }
@@ -481,10 +507,11 @@ internal object ClientSession {
     }
 
 
-    private fun sendChannelMessage(channel: Channel, text: String, target: ServerConnectionTarget) =
+    private fun sendChannelMessage(channel: Channel, text: String, target: ServerConnectionTarget, marks: List<DraftMention>) =
         send(JSONObject().put("type", "send_channel_message")
             .put("server", target.serverId).put("connectionId", target.connectionId).put("request_id", UUID.randomUUID().toString())
-            .put("channel", channel.id).put("conversation", channel.conversation).put("message", text))
+            .put("channel", channel.id).put("conversation", channel.conversation).put("message", text)
+            .put("mentions", org.json.JSONArray(marks.map { it.payload() })))
 
     private fun sendPrivateMessage(member: Member, text: String, target: ServerConnectionTarget): Boolean {
         val uid = member.uid ?: return false.also { fail(LocalizedMessage(R.string.error_user_identity_unavailable)) }
@@ -502,7 +529,13 @@ internal object ClientSession {
         if (editor.server == state.value.snapshot.serverConnectionTarget) chatDrafts.saved(editor) else ""
     }
 
-    fun editChatDraft(token: String, text: String): Boolean = synchronized(chatDrafts) { chatDrafts.edit(token, text) }
+    fun editChatDraft(token: String, text: String, adding: DraftMention? = null): Boolean =
+        synchronized(chatDrafts) { chatDrafts.edit(token, text, adding) }
+    fun chatMentions(token: String) = synchronized(chatDrafts) { chatDrafts.marks(token) }
+    fun readMention(connection: ServerConnectionTarget, conversation: String, token: String, id: String) {
+        send(JSONObject().put("type", "read_mention").put("server", connection.serverId)
+            .put("connectionId", connection.connectionId).put("conversation", conversation).put("token", token).put("id", id))
+    }
     fun closeChatDraft(token: String) = synchronized(chatDrafts) { chatDrafts.close(token) }
 
     fun sendChatDraft(editor: ChatDrafts.Editor): Boolean = synchronized(chatDrafts) {
@@ -510,7 +543,7 @@ internal object ClientSession {
         val snapshot = state.value.snapshot
         if (snapshot.serverConnectionTarget != editor.server || text.isBlank() || text.toByteArray().size > 8192) return false
         val sent = if (snapshot.currentChannelConversation == editor.conversation) {
-            snapshot.channels.firstOrNull { it.conversation == editor.conversation }?.let { sendChannelMessage(it, text, editor.server) }
+            snapshot.channels.firstOrNull { it.conversation == editor.conversation }?.let { sendChannelMessage(it, text, editor.server, chatDrafts.marks(editor.token)) }
         } else {
             snapshot.clients.firstOrNull { it.id != snapshot.ownClient && it.conversation == editor.conversation }
                 ?.let { sendPrivateMessage(it, text, editor.server) }
@@ -600,6 +633,7 @@ internal object ClientSession {
             val event = events.getJSONObject(index)
             if (event.has("connectionId") && !connectionGate.accepts(event.stringOrNull("connectionId"))) continue
             when (event.getString("type")) {
+                "mention_received" -> if (!mutableAppActive.value) Mentions.notify(context, event)
                 "poke_received" -> Pokes.receive(context, event, mutableAppActive.value)
                 "poke_result" -> Pokes.result.value = event.getString("request") to event.getString("status")
                 "report_result" -> {

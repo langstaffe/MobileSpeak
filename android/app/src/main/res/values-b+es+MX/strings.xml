@@ -455,4 +455,9 @@
     <string name="poke_denied">No tienes permiso para dar un toque a este miembro.</string>
     <string name="chat_actions">Acciones del chat</string>
     <string name="chat_message_too_long">El mensaje es demasiado largo.</string>
+    <string name="mention_all_hint">Mencionar a todos en este canal</string>
+    <string name="mentions">Menciones</string>
+    <string name="mention_next">Ir a la siguiente mención</string>
+    <string name="mention_personal">%1$s te mencionó</string>
+    <string name="mention_everyone">%1$s mencionó a todos</string>
 </resources>

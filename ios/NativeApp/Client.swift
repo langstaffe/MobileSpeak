@@ -169,7 +169,47 @@ struct Snapshot: Decodable, Equatable {
     }
 }
 
+// Offsets use the same UTF-16 units as UITextView and the bridge.
+struct DraftMention: Equatable {
+    var range: NSRange
+    let client: UInt64
+    let uid: String
+
+    var payload: [String: Any] {
+        ["start": range.location, "end": NSMaxRange(range), "client": client, "uid": uid]
+    }
+
+    static func editing(_ marks: [Self], from old: String, to new: String) -> [Self] {
+        guard !marks.isEmpty else { return [] }
+        let a = Array(old.utf16), b = Array(new.utf16)
+        var prefix = 0, suffix = 0
+        while prefix < min(a.count, b.count), a[prefix] == b[prefix] { prefix += 1 }
+        while suffix < min(a.count, b.count) - prefix,
+              a[a.count - suffix - 1] == b[b.count - suffix - 1] { suffix += 1 }
+        return marks.compactMap { mark in
+            if NSMaxRange(mark.range) <= prefix { return mark }
+            guard mark.range.location >= a.count - suffix else { return nil }
+            var shifted = mark
+            shifted.range.location += b.count - a.count
+            return shifted
+        }
+    }
+}
+
+struct MentionRoute: Equatable {
+    let connection: ServerConnectionTarget
+    let conversation: String
+    let id: String
+}
+
 struct ChatDrafts {
+    private var marks: [String: [String: [DraftMention]]] = [:]
+
+    func mentions(_ token: UUID?) -> [DraftMention] {
+        guard let editor, editor.token == token else { return [] }
+        return marks[editor.server.serverId]?[editor.conversation] ?? []
+    }
+
     private var texts: [String: [String: String]] = [:]
     private var lastServer: ServerConnectionTarget?
     private var suspended = false
@@ -200,8 +240,14 @@ struct ChatDrafts {
         return texts[server.serverId]?[conversation] ?? ""
     }
 
-    @discardableResult mutating func edit(_ text: String, token: UUID) -> Bool {
+    @discardableResult mutating func edit(_ text: String, token: UUID, adding: DraftMention? = nil) -> Bool {
         guard !suspended, let editor, editor.token == token else { return false }
+        var updated = DraftMention.editing(mentions(token), from: saved(editor.conversation, server: editor.server), to: text)
+        if let adding {
+            updated.append(adding)
+            updated.sort { $0.range.location < $1.range.location }
+        }
+        marks[editor.server.serverId, default: [:]][editor.conversation] = updated.isEmpty ? nil : updated
         texts[editor.server.serverId, default: [:]][editor.conversation] = text.isEmpty ? nil : text
         return true
     }
@@ -215,7 +261,7 @@ struct ChatDrafts {
     }
 
     mutating func disconnect() {
-        if let lastServer { texts[lastServer.serverId] = nil }
+        if let lastServer { texts[lastServer.serverId] = nil; marks[lastServer.serverId] = nil }
         lastServer = nil
         editor = nil
     }
@@ -282,6 +328,7 @@ struct NetworkQuality: Decodable, Equatable {
 enum ChatStatus: String, Decodable, Equatable { case received, pending, sent, failed }
 struct ChatMessage: Decodable, Identifiable, Equatable {
     var kind: String? = nil
+    var mention: String? = nil
     let id: String
     let conversation: String
     let targetId: String
@@ -327,6 +374,7 @@ struct UnreadRange: Decodable, Equatable {
 }
 
 struct UnreadSnapshot: Decodable, Equatable {
+    var mentionIds: [String: [String]]?
     var ranges: [String: UnreadRange]?
 
     func count(in conversation: String) -> Int {
@@ -363,7 +411,7 @@ struct UnreadSnapshot: Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case serverId, channel, channelCount, channelCounts, privateCounts, ranges
+        case serverId, channel, channelCount, channelCounts, privateCounts, ranges, mentionIds
     }
 }
 
@@ -456,6 +504,8 @@ private func coreChanged(_ context: Int) {
     }
     @Published var pokeQueue: [PokeNotice] = []
     @Published var pokeRoute: PokeNotice?
+    @Published var mentionRoute: MentionRoute?
+    @Published var mentionJump: MentionRoute?
     @Published var pokeCompletion: (id: String, finish: (String) -> Void)?
     var openPrivateUID: String?
     var chatDrafts = ChatDrafts()
@@ -869,6 +919,8 @@ private func coreChanged(_ context: Int) {
                     do { try saveIdentity(JSONSerialization.data(withJSONObject: identity)) }
                     catch { self.error = localized(error, for: .error) }
                     connectionLogger.info("Connection startup phase=identity_save elapsed_ms=\(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))")
+                } else if event["type"] as? String == "mention_received" {
+                    receiveMention(event)
                 } else if event["type"] as? String == "poke_received" {
                     receivePoke(event)
                 } else if event["type"] as? String == "poke_result",
@@ -1170,11 +1222,11 @@ private func coreChanged(_ context: Int) {
             noiseSuppression = mode; audioProcessingStatus = "switching"; audioProcessingError = nil
         } catch { audioProcessingError = localizedDetail("error_noise_suppression", error: error, for: .audio) }
     }
-    @discardableResult func sendChannelMessage(_ text: String, channel: Channel, target: ServerConnectionTarget) -> Bool {
+    @discardableResult func sendChannelMessage(_ text: String, channel: Channel, target: ServerConnectionTarget, mentions: [DraftMention] = []) -> Bool {
         do {
             try send(["type": "send_channel_message",
                       "server": target.serverId, "connectionId": target.connectionId, "request_id": UUID().uuidString,
-                      "channel": channel.id, "conversation": channel.conversation, "message": text])
+                      "channel": channel.id, "conversation": channel.conversation, "message": text, "mentions": mentions.map(\.payload)])
             return true
         } catch { self.error = localized(error, for: .error); return false }
     }

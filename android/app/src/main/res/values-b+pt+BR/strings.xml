@@ -455,4 +455,9 @@
     <string name="poke_denied">Você não tem permissão para cutucar este membro.</string>
     <string name="chat_actions">Ações do chat</string>
     <string name="chat_message_too_long">A mensagem é muito longa.</string>
+    <string name="mention_all_hint">Mencionar todos neste canal</string>
+    <string name="mentions">Menções</string>
+    <string name="mention_next">Ir para a próxima menção</string>
+    <string name="mention_personal">%1$s mencionou você</string>
+    <string name="mention_everyone">%1$s mencionou todos</string>
 </resources>

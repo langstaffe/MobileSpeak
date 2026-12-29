@@ -453,4 +453,9 @@
     <string name="poke_denied">이 멤버를 찌를 권한이 없습니다.</string>
     <string name="chat_actions">채팅 작업</string>
     <string name="chat_message_too_long">메시지가 너무 깁니다.</string>
+    <string name="mention_all_hint">이 채널의 모든 멤버 멘션</string>
+    <string name="mentions">멘션</string>
+    <string name="mention_next">다음 멘션으로 이동</string>
+    <string name="mention_personal">%1$s 님이 나를 멘션했습니다</string>
+    <string name="mention_everyone">%1$s 님이 모두를 멘션했습니다</string>
 </resources>

@@ -41,37 +41,60 @@ private final class ChatDocument {
     }
 }
 
-struct ChatMessageBody<Plain: View>: View {
+struct ChatMessageBody: View {
     let message: ChatMessage
     let width: CGFloat
-    @ViewBuilder let plain: () -> Plain
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17.0
     @Environment(\.appPalette) private var palette
     @Environment(\.locale) private var locale
 
     var body: some View {
         let blocks = ChatDocument.parse(message.text)
         if blocks.isEmpty {
-            plain()
+            TimedMessage(message: message, width: width).fixedSize()
         } else {
             let date = Date(timeIntervalSince1970: Double(message.timestamp) / 1000)
             let ink = message.own ? palette.onFill : palette.text
-            VStack(alignment: .leading, spacing: 6) {
-                ChatBlocks(blocks: blocks, width: max(1, width - 24), ink: ink)
-                Text(date.formatted(.dateTime.hour(.twoDigits(amPM: .abbreviated)).minute(.twoDigits)))
-                    .font(.caption).foregroundStyle(palette.messageTime(own: message.own))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityLabel(date.formatted(Date.FormatStyle(date: .long, time: .shortened).locale(locale)))
+            Group {
+                if let text = compactText(blocks, ink: ink) {
+                    TimedMessage(styledText: text, message: message, width: width).fixedSize()
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ChatBlocks(blocks: blocks, width: max(1, width - 24), ink: ink)
+                        Text(date.formatted(.dateTime.hour(.twoDigits(amPM: .abbreviated)).minute(.twoDigits)))
+                            .font(.caption).foregroundStyle(palette.messageTime(own: message.own))
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .accessibilityLabel(date.formatted(Date.FormatStyle(date: .long, time: .shortened).locale(locale)))
+                    }
+                    .environment(\.ownChatMessage, message.own)
+                    .foregroundStyle(ink)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .frame(width: width).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .foregroundStyle(ink)
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .frame(width: width).fixedSize(horizontal: false, vertical: true)
-            .background(message.own ? palette.fill : palette.card)
+            .accessibilityHint(message.mention == nil ? "" : L10n.string("mentions"))
             .contentShape(Rectangle())
             .contextMenu {
                 Button(L10n.string("chat_copy_raw")) { UIPasteboard.general.string = message.text }
             }
             .id(message.id)
         }
+    }
+
+    private func compactText(_ blocks: [ChatBlock], ink: Color) -> NSAttributedString? {
+        guard blocks.count == 1, let block = blocks.first, block.kind == "text",
+              block.runs.contains(where: { $0.styles.contains("mention") }),
+              block.runs.allSatisfy({ $0.url.isEmpty && $0.spoiler == 0 &&
+                  ($0.styles.isEmpty || $0.styles == ["mention", "bold"]) }) else { return nil }
+        let result = NSMutableAttributedString()
+        for run in block.runs {
+            let mention = run.styles.contains("mention")
+            result.append(NSAttributedString(string: run.text, attributes: [
+                .font: UIFont.systemFont(ofSize: bodySize, weight: mention ? .bold : .regular),
+                .foregroundColor: UIColor(mention && !message.own ? palette.selectionMark : ink)
+            ]))
+        }
+        return result
     }
 }
 
@@ -167,7 +190,12 @@ private struct ChatBlockView: View {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var ownChatMessage = false
+}
+
 private struct ChatParagraph: UIViewRepresentable {
+    @Environment(\.ownChatMessage) private var ownMessage
     let block: ChatBlock
     let width: CGFloat
     let ink: Color
@@ -227,6 +255,7 @@ private struct ChatParagraph: UIViewRepresentable {
                 font = UIFont(descriptor: descriptor, size: pt)
             }
             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor(ink), .paragraphStyle: paragraph]
+            if s.contains("mention"), !ownMessage { attributes[.foregroundColor] = UIColor(palette.selectionMark) }
             if raised || lowered { attributes[.baselineOffset] = base * (raised ? 0.35 : -0.18) }
             if s.contains("underline") { attributes[.underlineStyle] = 1 }
             if s.contains("strike") { attributes[.strikethroughStyle] = 1 }

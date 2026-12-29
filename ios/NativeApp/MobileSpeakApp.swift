@@ -872,17 +872,18 @@ struct ChannelCard: View {
     let members: [Member]
     let selected: Bool
     let unread: Int
+    var mentioned = false
     var embedded = false
     let onDetails: () -> Void
     let onChat: () -> Void
 
     var body: some View {
-        let unreadLabel = unread > 0 ? L10n.format("chat_unread", unread) : ""
+        let unreadLabel = unread > 0 ? L10n.format("chat_unread", unread) + (mentioned ? ", " + L10n.string("mentions") : "") : ""
         let chatIcon = AppIcon(name: "channel-chat", size: 28).frame(width: 48, height: 48)
             .background(palette.bottom).clipShape(RoundedRectangle(cornerRadius: 10))
             .foregroundStyle(selected ? palette.icon : palette.muted.opacity(0.45))
             .overlay(alignment: .topTrailing) {
-                UnreadBadge(count: unread).offset(x: 5, y: -5).accessibilityHidden(true)
+                UnreadBadge(count: unread, mentioned: mentioned).offset(x: 5, y: -5).accessibilityHidden(true)
             }
 
         ZStack(alignment: .topTrailing) {
@@ -904,7 +905,7 @@ struct ChannelCard: View {
                 .accessibilityValue(selected && !embedded ? "" : unreadLabel)
 
             if embedded {
-                UnreadBadge(count: unread).padding(.top, 12).accessibilityHidden(true)
+                UnreadBadge(count: unread, mentioned: mentioned).padding(.top, 12).accessibilityHidden(true)
             } else if selected {
                 Button(action: onChat) { chatIcon }
                     .accessibilityLabel(L10n.format("channel_chat_open", channel.name))
@@ -1009,12 +1010,13 @@ private struct ChannelMemberPreviewText: UIViewRepresentable {
 struct UnreadBadge: View {
     @Environment(\.appPalette) private var palette
     let count: Int
+    var mentioned = false
     var body: some View {
         if count > 0 {
-            Text(count > 99 ? "99+" : String(count))
+            Text((mentioned ? "@ " : "") + (count > 99 ? "99+" : String(count)))
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, count > 9 ? 5 : 0)
+                .padding(.horizontal, mentioned || count > 9 ? 5 : 0)
                 .frame(minWidth: 18, minHeight: 18)
                 .background(palette.badge, in: Capsule())
                 .allowsHitTesting(false)
@@ -1858,8 +1860,60 @@ final class DrawerNavigationController: UINavigationController, UINavigationCont
     }
 }
 
-// Drive layout on every frame so the glass safe-area inset and the classic stack
-// both move the page, without applying an animation transaction to the page itself.
+// A change in the banner moves the classic scroll frame or changes the glass
+// top inset. Preserve the same content coordinate in either layout.
+private final class HomeBannerOffsets {
+    let lists = NSHashTable<HomeListProbe.View>.weakObjects()
+    var height: CGFloat = 0
+
+    func beginResize() {
+        for list in lists.allObjects {
+            list.anchor = nil
+            guard let scroll = list.idleScroll else { continue }
+            let offset = scroll.contentOffset.y + scroll.adjustedContentInset.top
+            if offset > 0.5 { list.anchor = offset - height }
+        }
+    }
+
+    func resize(to next: CGFloat) {
+        height = next
+        for list in lists.allObjects {
+            guard let anchor = list.anchor else { continue }
+            guard let scroll = list.idleScroll else { list.anchor = nil; continue }
+            // The scroll bounds can still reflect the previous animation frame.
+            // Leave bottom clamping to the list once its new bounds are committed.
+            let y = max(0, anchor + next) - scroll.adjustedContentInset.top
+            if abs(scroll.contentOffset.y - y) > 0.1 {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
+            }
+        }
+    }
+}
+
+private struct HomeListProbe: UIViewRepresentable {
+    let offsets: HomeBannerOffsets
+
+    final class View: UIView {
+        var anchor: CGFloat?
+        var idleScroll: UIScrollView? {
+            guard window != nil else { return nil }
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            guard let scroll = ancestor as? UIScrollView, !scroll.isTracking,
+                  !scroll.isDragging, !scroll.isDecelerating else { return nil }
+            return scroll
+        }
+    }
+
+    func makeUIView(context: Context) -> View {
+        let view = View()
+        offsets.lists.add(view)
+        return view
+    }
+    func updateUIView(_ view: View, context: Context) {}
+}
+
+// Animate only the banner layout. Lists at the top follow the changing height.
 private struct BannerHeight: AnimatableModifier {
     var animatableData: CGFloat
 
@@ -1875,7 +1929,10 @@ private struct HomeErrorBanner: View {
     let onClose: () -> Void
     @State private var height: CGFloat?
 
-    init(message: String?, onClose: @escaping () -> Void) {
+    private let offsets: HomeBannerOffsets?
+
+    init(message: String?, offsets: HomeBannerOffsets? = nil, onClose: @escaping () -> Void) {
+        self.offsets = offsets
         self.message = message
         self.onClose = onClose
         // An error already present at mount uses its intrinsic height immediately.
@@ -1900,10 +1957,16 @@ private struct HomeErrorBanner: View {
             Color.clear
                 .onAppear { height = proxy.size.height }
                 .onChange(of: proxy.size.height) { measured in
+                    offsets?.beginResize()
                     withAnimation(animation) { height = measured }
                 }
         })
         .modifier(BannerHeight(animatableData: height ?? -1))
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { offsets?.height = proxy.size.height }
+                .onChange(of: proxy.size.height) { offsets?.resize(to: $0) }
+        })
         .allowsHitTesting(message != nil)
         .accessibilityHidden(message == nil)
     }
@@ -2079,6 +2142,7 @@ struct HomeView: View {
     @State private var channelMemberListPanning = false
     @State private var channelMemberListHeight: CGFloat = 52
     @State private var viewportHeight: CGFloat = 0
+    @State private var bannerOffsets = HomeBannerOffsets()
     @ViewBuilder private var homeHeader: some View {
         HStack(spacing: 11) {
             if let server = client.state.server, let target = client.state.serverConnectionTarget {
@@ -2129,7 +2193,7 @@ struct HomeView: View {
             .appGlass(palette).padding(.horizontal, palette.glass ? 12 : 0)
             .padding(.vertical, palette.glass ? 6 : 0)
         if !palette.glass { Divider() }
-        if !focused { HomeErrorBanner(message: client.error) { client.error = nil } }
+        if !focused { HomeErrorBanner(message: client.error, offsets: bannerOffsets) { client.error = nil } }
     }
 
     // The raw touch recognizer lives on UIWindow and does not inherit
@@ -2634,6 +2698,21 @@ struct HomeView: View {
         .background(ChannelFilePresentation(client: client, browser: fileBrowser))
         .onChange(of: fileBrowser.presenting) { if $0 { client.endPushToTalk() } }
         .onChange(of: client.channelFiles.open) { if !$0 { navigation.filesChannel = nil } }
+        .onReceive(client.$mentionRoute.compactMap { $0 }.receive(on: RunLoop.main)) { route in
+            guard client.mentionRoute == route else { return }
+            client.mentionRoute = nil
+            guard route.connection == client.state.serverConnectionTarget,
+                  let channel = currentChat, channel.conversation == route.conversation else {
+                client.showError(.key("error_channel_unavailable"))
+                return
+            }
+            navigation.drawerExpanded = false
+            navigation.channelSheet.selected = nil
+            selectTab(0)
+            navigation.privateChatMember = nil
+            navigation.channelChat = channel
+            client.mentionJump = route
+        }
         .onReceive(client.$pokeRoute.compactMap { $0 }.receive(on: RunLoop.main)) { notice in
             guard client.pokeRoute?.id == notice.id else { return }
             client.pokeRoute = nil
@@ -2935,6 +3014,7 @@ struct HomeView: View {
                         .padding(.horizontal, 16)
                 }
             }.padding(.top, PageTitle.inset).padding(.bottom, 16)
+            .background(HomeListProbe(offsets: bannerOffsets).allowsHitTesting(false))
         }.background(palette.background)
     }
     private var welcomeDetail: some View {
@@ -3005,7 +3085,8 @@ struct HomeView: View {
                             .allowsHitTesting(false)
                     } else {
                         ChannelCard(blockedIDs: blockedIDs, channel: channel, members: client.state.clients.filter { $0.channel == channel.id },
-                                    selected: client.currentChannel == channel.id, unread: client.channelUnread(channel), embedded: tablet && split) {
+                                    selected: client.currentChannel == channel.id, unread: client.channelUnread(channel),
+                                    mentioned: client.unread.mentionIds?[channel.conversation]?.isEmpty == false, embedded: tablet && split) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showChannel(channel)
                         } onChat: {
@@ -3025,6 +3106,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, PageTitle.inset).padding(.bottom, PageTitle.inset)
             .modifier(ShrinkingList(count: client.state.channels.count))
+            .background(HomeListProbe(offsets: bannerOffsets).allowsHitTesting(false))
         }
         .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in
             if split { navigation.browse() }
@@ -3116,6 +3198,7 @@ struct HomeView: View {
             }
             .padding(.top, PageTitle.inset).padding(.bottom, 16)
             .modifier(ShrinkingList(count: client.state.clients.count))
+            .background(HomeListProbe(offsets: bannerOffsets).allowsHitTesting(false))
         }
         .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in
             if split { navigation.browse() }
@@ -4663,7 +4746,8 @@ private struct ChatDates {
 }
 
 // Measure the selectable text itself. The clock stays outside its selection range.
-private struct TimedMessage: UIViewRepresentable {
+struct TimedMessage: UIViewRepresentable {
+    var styledText: NSAttributedString? = nil
     let message: ChatMessage
     let width: CGFloat
     @Environment(\.appPalette) private var palette
@@ -4674,10 +4758,13 @@ private struct TimedMessage: UIViewRepresentable {
 
     func updateUIView(_ view: Bubble, context: Context) {
         let date = message.date
-        view.body.textColor = UIColor(message.own ? palette.onFill : palette.text)
+        let body = styledText ?? NSAttributedString(string: message.text, attributes: [
+            .font: UIFont.systemFont(ofSize: bodySize),
+            .foregroundColor: UIColor(message.own ? palette.onFill : palette.text)
+        ])
         view.clock.textColor = UIColor(palette.messageTime(own: message.own))
         view.clock.accessibilityLabel = date.formatted(Date.FormatStyle(date: .long, time: .shortened).locale(context.environment.locale))
-        view.configure(text: message.text, time: date.formatted(.dateTime.hour(.twoDigits(amPM: .abbreviated)).minute(.twoDigits)),
+        view.configure(text: body, time: date.formatted(.dateTime.hour(.twoDigits(amPM: .abbreviated)).minute(.twoDigits)),
                        width: width, bodySize: bodySize, timeSize: timeSize)
     }
 
@@ -4706,13 +4793,12 @@ private struct TimedMessage: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func configure(text: String, time: String, width: CGFloat, bodySize: CGFloat, timeSize: CGFloat) {
-            guard limit != width || body.text != text || clock.text != time ||
-                    body.font?.pointSize != bodySize || clock.font.pointSize != timeSize else { return }
+        func configure(text: NSAttributedString, time: String, width: CGFloat, bodySize: CGFloat, timeSize: CGFloat) {
+            let changed = body.attributedText != text
+            guard limit != width || changed || clock.text != time || clock.font.pointSize != timeSize else { return }
             limit = width
-            if body.text != text { body.text = text }
+            if changed { body.attributedText = text }
             let font = UIFont.systemFont(ofSize: bodySize)
-            body.font = font
             clock.font = .systemFont(ofSize: timeSize)
             clock.text = time
             let available = max(1, width - 24)
@@ -4725,7 +4811,7 @@ private struct TimedMessage: UIViewRepresentable {
             var range = NSRange()
             let last = layout.numberOfGlyphs > 0
                 ? layout.lineFragmentUsedRect(forGlyphAt: layout.numberOfGlyphs - 1, effectiveRange: &range) : .zero
-            let end = text.last?.isNewline == true ? 0 : ceil(last.maxX)
+            let end = text.string.last?.isNewline == true ? 0 : ceil(last.maxX)
             let needed = end + 8 + stamp.width - 2
             let inline = needed <= available && stamp.height <= ceil(font.lineHeight)
             let contentWidth = max(ceil(used.maxX), inline ? needed : stamp.width)
@@ -4752,6 +4838,7 @@ private struct ChatMeasurement: Equatable {
     let category: ContentSizeCategory
     var height: CGFloat { size.height }
     let atEnd: Bool
+    let pickerVisible: Bool
     let active: Bool
 }
 
@@ -4893,6 +4980,113 @@ struct ChatView: View {
         reduceMotion ? nil : .timingCurve(0.42, 0, 0.58, 1, duration: 0.25)
     }
 
+    @State private var mentionCursor: Int?
+    @State private var marks: [DraftMention] = []
+    @State private var inputHandle = MentionInput()
+
+    private var queryRange: NSRange? {
+        guard channel != nil, activePage, available, let cursor = mentionCursor, cursor > 0,
+              cursor <= text.utf16.count else { return nil }
+        let source = text as NSString
+        let start = source.range(of: "@", options: .backwards, range: NSRange(location: 0, length: cursor))
+        guard start.location != NSNotFound, cursor - start.location <= 129,
+              start.location == 0 || source.substring(with: NSRange(location: start.location - 1, length: 1)).first?.isWhitespace == true,
+              !marks.contains(where: { NSLocationInRange(start.location, $0.range) }) else { return nil }
+        let range = NSRange(location: start.location, length: cursor - start.location)
+        return source.substring(with: range).contains("\n") ? nil : range
+    }
+
+    private func insertMention(_ peer: Member?, range: NSRange) {
+        guard let token = draftToken, range == queryRange, currentDraft(token) == text,
+              let input = inputHandle.view, input.isFirstResponder, input.markedTextRange == nil,
+              input.selectedRange == NSRange(location: NSMaxRange(range), length: 0) else { return }
+        let label = "@" + (peer?.name ?? "everyone")
+        let mark = DraftMention(range: NSRange(location: range.location, length: label.utf16.count),
+                                client: peer?.id ?? 0, uid: peer?.uid ?? "_")
+        let value = (text as NSString).replacingCharacters(in: range, with: label + " ")
+        guard client.chatDrafts.edit(value, token: token, adding: mark) else { return }
+        marks = client.chatDrafts.mentions(token)
+        text = value
+        input.text = value
+        input.selectedRange = NSRange(location: NSMaxRange(mark.range) + 1, length: 0)
+        mentionCursor = nil
+        onInteraction()
+    }
+
+    private struct MentionOptions {
+        let range: NSRange
+        let query: String
+        let everyone: Bool
+        let people: [Member]
+        var count: Int { people.count + (everyone ? 1 : 0) }
+    }
+
+    private var mentionOptions: MentionOptions? {
+        guard let range = queryRange, let channel else { return nil }
+        let query = String((text as NSString).substring(with: range).dropFirst())
+        let everyone = query.isEmpty || "everyone".localizedCaseInsensitiveContains(query)
+        let people = client.state.clients.filter {
+            $0.channel == channel.id && $0.id != client.state.ownClient && $0.uid?.isEmpty == false &&
+            !client.isBlocked($0.uid) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+        }
+        guard everyone || !people.isEmpty else { return nil }
+        return MentionOptions(range: range, query: query, everyone: everyone, people: people)
+    }
+
+    @State private var pickerOnScreen = false
+
+    private func mentionPicker(_ options: MentionOptions?, height: CGFloat) -> some View {
+        let visible = options != nil
+        return ZStack(alignment: .bottom) {
+            if let options {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            if options.everyone { mentionOption(nil, range: options.range) }
+                            ForEach(options.people) { peer in mentionOption(peer, range: options.range) }
+                        }
+                    }
+                    .id(options.query)
+                }
+                .frame(maxWidth: 732)
+                .frame(height: min(mentionRowHeight * CGFloat(options.count), 198, max(0, height - 8)))
+                // A single filtered row can sit directly over another line of text.
+                .background(palette.card.opacity(palette.glass && !reduceTransparency ? 0.58 : 1),
+                            in: RoundedRectangle(cornerRadius: palette.cardRadius))
+                .appGlass(palette, radius: palette.cardRadius)
+                .shadow(color: .black.opacity(palette.glass ? 0 : 0.16), radius: 4, y: 2)
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .onAppear { pickerOnScreen = true }
+                .onDisappear { pickerOnScreen = false }
+                .transition(.scale(scale: 0.94, anchor: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: visible ? 0.15 : 0.12), value: visible)
+        .allowsHitTesting(visible)
+    }
+
+    @ScaledMetric(relativeTo: .body) private var mentionRowHeight: CGFloat = 52
+
+    private func mentionOption(_ peer: Member?, range: NSRange) -> some View {
+        Button { insertMention(peer, range: range) } label: {
+            HStack(spacing: 10) {
+                if let peer {
+                    Avatar(name: peer.name, path: peer.avatarPath, speaking: peer.speaking, size: 30, member: peer)
+                        .accessibilityHidden(true)
+                } else {
+                    AppIcon(name: "members", size: 21).frame(width: 30, height: 30).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: peer?.name ?? "@everyone").font(.body.weight(.semibold)).lineLimit(1)
+                    if peer == nil {
+                        Text(L10n.string("mention_all_hint")).font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 12).frame(height: mentionRowHeight).contentShape(Rectangle())
+        }.buttonStyle(ChatActionsButtonStyle()).foregroundStyle(palette.text)
+    }
+
     private func chatControls(privateAmount: CGFloat) -> some View {
         let editorToken = draftToken
         let showsActions = member != nil && !client.isBlocked(member?.uid)
@@ -4938,10 +5132,12 @@ struct ChatView: View {
                                     guard let editorToken, client.chatDrafts.isOpen(editorToken, conversation: conversation) else { return }
                                     guard client.chatDrafts.edit(value, token: editorToken) else { return }
                                     onInteraction()
+                                    marks = client.chatDrafts.mentions(editorToken)
                                     text = value
                                 }), currentDraft: { currentDraft(editorToken) },
                                 onFocus: { expanded = false; onInteraction() }, reading: reading,
-                                owner: editorToken == nil ? nil : chatToken)
+                                owner: editorToken == nil ? nil : chatToken, mentionInput: channel == nil ? nil : inputHandle,
+                                marks: marks, cursor: $mentionCursor)
                                 .padding(.vertical, member != nil && !palette.glass ? 5 : 0)
                             Button { send(draftToken: editorToken) } label: {
                                 let icon = AppIcon(name: "send", size: 22)
@@ -5053,16 +5249,18 @@ struct ChatView: View {
     private static let headerHeight: CGFloat = 54
 
     @available(iOS 26, *)
-    private func privateHeader(_ member: Member) -> some View {
+    private func chatHeader() -> some View {
         ZStack {
             Group {
-                if palette.glass {
+                if let member, palette.glass {
                     peerTitle(member)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
                         .glassEffect(.regular, in: .capsule)
-                } else {
+                } else if let member {
                     peerTitle(member)
+                } else {
+                    Text(title).font(.headline).lineLimit(1)
                 }
             }
             .accessibilityAddTraits(.isHeader)
@@ -5140,12 +5338,12 @@ struct ChatView: View {
                 movingContent(paneMotion)
             } else if embedded {
                 chatContent
-            } else if #available(iOS 26, *), let member {
+            } else if #available(iOS 26, *) {
                 // Keep the same hidden navigation bar as Home. During interactive
                 // pop the header now travels with the page, including on cancel.
                 chatContent
                     .padding(.top, palette.glass ? 0 : Self.headerHeight)
-                    .overlay(alignment: .top) { privateHeader(member) }
+                    .overlay(alignment: .top) { chatHeader() }
                     .navigationBarHidden(true)
                     .background(ChatPopGestures().allowsHitTesting(false))
             } else {
@@ -5286,7 +5484,7 @@ struct ChatView: View {
         guard layout.active, layout.height > 0, layout.size.width > 0 else { report(false); return }
         guard layout.ready, controlsHeight > 0, let last = layout.lastID else { report(true); return }
         let resized = historyScroll.size != layout.size || historyScroll.category != layout.category
-        if resized || !layout.atEnd || !positioned { report(true) }
+        if layout.pickerVisible || resized || !layout.atEnd || !positioned { report(true) }
         // Wait for the lazy stack, insets and any interactive navigation to settle.
         // A cancelled task must never re-register a page that just disappeared.
         func stillCurrent() -> Bool {
@@ -5295,17 +5493,28 @@ struct ChatView: View {
         }
         if resized { try? await Task.sleep(nanoseconds: 45_000_000) }
         guard stillCurrent(), let scroll = historyScroll.scroll, scroll.window != nil else { return }
+        // A cancelled interactive pop can restore a different keyboard inset.
+        // Never move the reading position against a live navigation gesture.
+        while positioned, stillCurrent(), historyScroll.transitioning {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard stillCurrent(), historyScroll.scroll === scroll else { return }
         let reflow = historyScroll.size.width != layout.size.width || historyScroll.category != layout.category
         let anchor = historyScroll.anchor
         let restore = positioned && reflow && !historyScroll.follow && !historyScroll.busy
         if !positioned {
             openingDivider = layout.range?.first
-            proxy.scrollTo(layout.range?.first ?? last, anchor: layout.range == nil ? .bottom : .top)
+            if let first = layout.range?.first {
+                proxy.scrollTo(first, anchor: .top)
+            } else if !historyScroll.tailVisible(last, height: layout.height) {
+                proxy.scrollTo(chatToken, anchor: .bottom)
+            }
             positioned = true
         } else if restore, let anchor {
             proxy.scrollTo(anchor.id, anchor: .top)
-        } else if resized && historyScroll.follow && layout.range == nil && !historyScroll.busy {
-            proxy.scrollTo(last, anchor: .bottom)
+        } else if resized && historyScroll.follow && layout.range == nil && !historyScroll.busy &&
+                    !historyScroll.isAtBottom(visibleHeight: layout.height) {
+            proxy.scrollTo(chatToken, anchor: .bottom)
         }
         try? await Task.sleep(nanoseconds: 34_000_000)
         guard stillCurrent(), historyScroll.scroll === scroll else { return }
@@ -5313,7 +5522,7 @@ struct ChatView: View {
         historyScroll.size = layout.size
         historyScroll.category = layout.category
         // Do not infer a visible tail from estimated contentSize or an empty list.
-        while stillCurrent(), historyScroll.busy || scroll.window?.rootViewController?.transitionCoordinator != nil {
+        while stillCurrent(), historyScroll.busy || historyScroll.transitioning {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         guard stillCurrent(), historyScroll.scroll === scroll, let window = scroll.window,
@@ -5329,27 +5538,68 @@ struct ChatView: View {
             historyScroll.capture(height: layout.height, end: end)
         }
         reading?.divider = openingDivider
-        historyScroll.atEnd = end
-        atEnd = end
-        report(true, end: end)
+        // An unplaced tail is not proof of unread content or a reason to show
+        // the jump button. Only the measured row can acknowledge a read.
+        historyScroll.atEnd = end || pendingTail
+        atEnd = historyScroll.atEnd
+        // Keep the physical scroll position independent from read acknowledgement.
+        report(true, end: end && !layout.pickerVisible)
+    }
+
+    private func jumpMention(_ id: String, proxy: ScrollViewProxy) {
+        guard activePage, available, let target = openedTarget else { return }
+        onInteraction()
+        proxy.scrollTo(id, anchor: .center)
+        Task { @MainActor in
+            for _ in 0..<12 {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                guard activePage, client.appActive, !pickerOnScreen, target == client.state.serverConnectionTarget,
+                      let scroll = historyScroll.scroll, scroll.window != nil else { return }
+                guard let row = historyScroll.rows.allObjects.first(where: { $0.id == id && $0.isDescendant(of: scroll) }),
+                      row.convert(row.bounds, to: scroll).intersects(scroll.bounds.inset(by: scroll.adjustedContentInset)) else { continue }
+                try? client.send(["type": "read_mention", "server": target.serverId, "connectionId": target.connectionId,
+                                  "conversation": conversation, "token": chatToken.uuidString, "id": id])
+                break
+            }
+        }
+    }
+
+    @ViewBuilder private func historyActions(_ proxy: ScrollViewProxy) -> some View {
+        let ids = client.unread.serverId == client.state.serverId ? client.unread.mentionIds?[conversation] ?? [] : []
+        VStack(alignment: .trailing, spacing: 6) {
+            if let id = ids.first {
+                Button { jumpMention(id, proxy: proxy) } label: {
+                    Text(verbatim: "@ " + String(ids.count)).font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .foregroundStyle(palette.onFill).background(palette.fill, in: Capsule())
+                }.buttonStyle(ChatActionsButtonStyle())
+                    .accessibilityLabel(L10n.string("mention_next")).accessibilityValue(String(ids.count))
+            }
+            jumpButton { proxy.scrollTo(chatToken, anchor: .bottom) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, controlsHeight + 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: ids.isEmpty ? .bottom : .bottomTrailing)
     }
 
     private var history: some View {
         let rows = messages
         let dates = ChatDates(now: now, locale: locale)
         let latest = rows.last
+        let options = mentionOptions
+        let covered = options != nil || pickerOnScreen
         let range = unreadRange
         let ready = range.map { pending in rows.reversed().contains { $0.id == pending.last } } ?? true
         return ScrollViewReader { proxy in
             GeometryReader { viewport in
-                let topInset = !embedded && palette.glass && member != nil ? Self.headerHeight : 0
+                let topInset = !embedded && palette.glass ? Self.headerHeight : 0
                 let visibleHeight = max(0, viewport.size.height - topInset - controlsHeight)
                 let height = bounceHeight ?? visibleHeight
                 // Page margins, avatar and gap, then the opposite gutter.
                 let bubbleWidth = min(560, max(40, viewport.size.width - 28 - 38 - 46))
                 let measurement = ChatMeasurement(target: openedTarget, lastID: latest?.id, range: range, ready: ready,
                     size: CGSize(width: viewport.size.width, height: height), category: category,
-                    atEnd: atEnd, active: activePage && client.appActive && openedTarget == client.state.serverConnectionTarget &&
+                    atEnd: atEnd, pickerVisible: covered, active: activePage && client.appActive && openedTarget == client.state.serverConnectionTarget &&
                         (channel == nil || available))
                 if embedded && rows.isEmpty && range == nil {
                     Text(L10n.string("chat_no_messages")).font(.subheadline).foregroundStyle(palette.muted)
@@ -5365,6 +5615,10 @@ struct ChatView: View {
                     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in now = Date() }
                     .padding(14)
                     .frame(minHeight: height, alignment: .top)
+                    // Align the entire history, including unused space below short
+                    // conversations. Aligning a newly inserted row can pull the
+                    // first message down before the row probe has been laid out.
+                    .id(chatToken)
                     .background {
                         Color.clear.contentShape(Rectangle())
                             .onTapGesture { expanded = false; historyScroll.scroll?.window?.endEditing(false) }
@@ -5385,7 +5639,15 @@ struct ChatView: View {
                     let inserted = previousID != message.id
                     guard (inserted && message.own) || (atEnd && range == nil) else { return }
                     if inserted && message.own { openingDivider = nil }
-                    proxy.scrollTo(message.id, anchor: .bottom)
+                    if !historyScroll.tailVisible(message.id, height: height) {
+                        proxy.scrollTo(chatToken, anchor: .bottom)
+                    }
+                }
+                .task(id: positioned && ready && activePage && !covered ? client.mentionJump : nil) {
+                    guard positioned, ready, activePage, !covered, let route = client.mentionJump, route.connection == openedTarget,
+                          route.conversation == conversation, rows.contains(where: { $0.id == route.id }) else { return }
+                    client.mentionJump = nil
+                    jumpMention(route.id, proxy: proxy)
                 }
                 .task(id: measurement) {
                     await updateViewport(measurement, proxy: proxy)
@@ -5404,12 +5666,13 @@ struct ChatView: View {
                         }
                 }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
-                if positioned && !atEnd, let id = latest?.id {
-                    jumpButton { proxy.scrollTo(id, anchor: .bottom) }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, controlsHeight + 12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                if positioned && !atEnd, latest != nil, !covered {
+                    historyActions(proxy)
                 }
+                // The picker floats above the controls without changing the history insets.
+                mentionPicker(options, height: visibleHeight)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, controlsHeight)
             }
         }
     }
@@ -5458,6 +5721,7 @@ struct ChatView: View {
         guard let saved = client.chatDrafts.open(conversation, token: token, snapshot: snapshot) else { return }
         reading?.opened = true
         draftToken = token
+        marks = client.chatDrafts.mentions(token)
         text = saved
     }
     private var currentMember: Member? {
@@ -5479,12 +5743,15 @@ struct ChatView: View {
         let sent: Bool
         if channel != nil {
             guard let live = client.state.channels.first(where: { $0.conversation == conversation }) else { return }
-            sent = client.sendChannelMessage(value, channel: live, target: openedTarget)
+            let selections = client.chatDrafts.mentions(draftToken)
+            sent = client.sendChannelMessage(selections.isEmpty ? value : draft, channel: live, target: openedTarget, mentions: selections)
         } else {
             sent = currentMember.map { client.sendPrivateMessage(value, member: $0, target: openedTarget) } ?? false
         }
         if sent {
             client.chatDrafts.edit("", token: draftToken)
+            marks = []
+            mentionCursor = nil
             text = ""
         }
     }
@@ -5511,9 +5778,7 @@ struct ChatView: View {
                     if showsSenderName && !message.own && first {
                         Text(message.senderName).font(.caption).foregroundStyle(palette.muted).accessibilityLabel(sender?.accessibilityLabel ?? message.senderName)
                     }
-                    ChatMessageBody(message: message, width: width) {
-                        TimedMessage(message: message, width: width).fixedSize()
-                    }
+                    ChatMessageBody(message: message, width: width)
                         .background(message.own ? palette.fill : palette.card)
                         .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius))
                     if message.own && (message.status == .pending || message.status == .failed) {
@@ -5619,13 +5884,25 @@ private final class ChatHistoryScroll {
     var observation: NSKeyValueObservation?
     var atEnd = true
     weak var scroll: UIScrollView?
+    var transitioning: Bool {
+        // The navigation controller can be nested inside the root hosting controller.
+        var responder: UIResponder? = scroll
+        while let current = responder {
+            if let controller = current as? UIViewController, controller.transitionCoordinator != nil { return true }
+            responder = current.next
+        }
+        return false
+    }
     var busy: Bool {
         guard let scroll else { return false }
         return scroll.isTracking || scroll.isDragging || scroll.isDecelerating
     }
     func isAtBottom(visibleHeight: CGFloat) -> Bool {
         guard let scroll else { return false }
-        // scrollTo(.bottom) aligns the last row, leaving its 14 pt outer padding below it.
+        // Pulling down or dismissing the keyboard can temporarily move even a
+        // one-row history below its origin. That is not a scroll into history.
+        if scroll.contentSize.height <= visibleHeight + 1 { return true }
+        // The final 14 pt of outer padding need not be visible to read the last row.
         let visibleBottom = scroll.contentOffset.y + scroll.adjustedContentInset.top + visibleHeight
         return visibleBottom >= scroll.contentSize.height - 14 - 1
     }
@@ -5717,6 +5994,10 @@ private struct ChatHistoryProbe: UIViewRepresentable {
     }
 }
 
+private final class MentionInput {
+    weak var view: UITextView?
+}
+
 private struct ChatComposer: View {
     @Environment(\.appPalette) private var palette
     let placeholder: String
@@ -5725,6 +6006,9 @@ private struct ChatComposer: View {
     let onFocus: () -> Void
     var reading: ChannelReading?
     let owner: UUID?
+    let mentionInput: MentionInput?
+    let marks: [DraftMention]
+    @Binding var cursor: Int?
     @ScaledMetric(relativeTo: .body) private var fontSize = 17.0
     @State private var height: CGFloat = 34
 
@@ -5733,7 +6017,7 @@ private struct ChatComposer: View {
         let insets = palette.glass ? UIEdgeInsets(top: 11, left: 15, bottom: 11, right: 7)
                                    : UIEdgeInsets(top: 6, left: 7, bottom: 6, right: 7)
         GeometryReader { geometry in
-            ChatTextInput(reading: reading, owner: owner, onFocus: onFocus, currentDraft: currentDraft,
+            ChatTextInput(reading: reading, owner: owner, mentionInput: mentionInput, marks: marks, cursor: $cursor, onFocus: onFocus, currentDraft: currentDraft,
                           text: $text, height: $height, placeholder: placeholder, fontSize: fontSize, insets: insets)
                 .frame(width: geometry.size.width, height: geometry.size.height)
         }
@@ -5754,6 +6038,9 @@ private struct ChatComposer: View {
 private struct ChatTextInput: UIViewRepresentable {
     var reading: ChannelReading?
     let owner: UUID?
+    let mentionInput: MentionInput?
+    let marks: [DraftMention]
+    @Binding var cursor: Int?
     let onFocus: () -> Void
     let currentDraft: () -> String?
     @Environment(\.appPalette) private var palette
@@ -5799,6 +6086,18 @@ private struct ChatTextInput: UIViewRepresentable {
         // UIKit edits. The registered draft already contains the newest text.
         let content = currentDraft() ?? text
         if input.text != content { input.text = content }
+        if let mentionInput {
+            mentionInput.view = input
+            coordinator.cursor = $cursor
+            coordinator.marks = marks
+            if input.markedTextRange == nil {
+                let all = NSRange(location: 0, length: input.textStorage.length)
+                input.textStorage.addAttribute(.foregroundColor, value: UIColor(palette.text), range: all)
+                for mark in marks where NSMaxRange(mark.range) <= all.length {
+                    input.textStorage.addAttribute(.foregroundColor, value: UIColor(palette.selectionMark), range: mark.range)
+                }
+            }
+        }
         // Wait for draft registration. A delayed restore from the outgoing
         // host must never steal focus or write into the next conversation.
         if attached, let owner, let reading, reading.owner == owner, reading.editing {
@@ -5825,6 +6124,26 @@ private struct ChatTextInput: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var text: Binding<String>?
+        var cursor: Binding<Int?>?
+        var marks: [DraftMention] = []
+        private func updateCursor(_ input: UITextView) {
+            guard cursor != nil else { return }
+            DispatchQueue.main.async { [weak self, weak input] in
+                guard let self, let input, self.ownsEditor else { return }
+                self.cursor?.wrappedValue = input.isFirstResponder && input.selectedRange.length == 0 &&
+                    input.markedTextRange == nil ? input.selectedRange.location : nil
+            }
+        }
+
+        func textView(_ input: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard ownsEditor, text.isEmpty, input.markedTextRange == nil, input.selectedRange.length == 0,
+                  let mark = marks.first(where: { NSMaxRange($0.range) == NSMaxRange(range) && range.location >= $0.range.location }),
+                  NSMaxRange(mark.range) <= input.textStorage.length else { return true }
+            input.textStorage.replaceCharacters(in: mark.range, with: "")
+            input.selectedRange = NSRange(location: mark.range.location, length: 0)
+            textViewDidChange(input)
+            return false
+        }
 
         var onFocus: (() -> Void)?
         weak var reading: ChannelReading?
@@ -5833,15 +6152,18 @@ private struct ChatTextInput: UIViewRepresentable {
         func textViewDidBeginEditing(_ textView: UITextView) {
             guard ownsEditor else { return }
             reading?.editing = true
+            updateCursor(textView)
             onFocus?()
         }
-        func textViewDidEndEditing(_ textView: UITextView) { if ownsEditor { reading?.editing = false } }
+        func textViewDidEndEditing(_ textView: UITextView) { if ownsEditor { reading?.editing = false; updateCursor(textView) } }
         func textViewDidChangeSelection(_ textView: UITextView) {
+            updateCursor(textView)
             if ownsEditor && textView.isFirstResponder { reading?.selection = textView.selectedRange }
         }
         func textViewDidChange(_ textView: UITextView) {
             guard ownsEditor else { return }
             text?.wrappedValue = textView.text
+            updateCursor(textView)
             (textView as? Input)?.reportHeight()
         }
     }
@@ -6513,8 +6835,16 @@ private final class PokeNotifications: NSObject, UNUserNotificationCenterDelegat
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let data = response.notification.request.content.userInfo
-        guard let server = data["server"] as? String, let connection = data["connectionId"] as? String,
-              let uid = data["uid"] as? String else { completionHandler(); return }
+        guard let server = data["server"] as? String, let connection = data["connectionId"] as? String else { completionHandler(); return }
+        if let conversation = data["conversation"] as? String, let id = data["id"] as? String {
+            Task { @MainActor in
+                Client.shared.mentionRoute = MentionRoute(connection: .init(serverId: server, connectionId: connection),
+                                                         conversation: conversation, id: id)
+                completionHandler()
+            }
+            return
+        }
+        guard let uid = data["uid"] as? String else { completionHandler(); return }
         Task { @MainActor in
             Client.shared.pokeRoute = PokeNotice(connection: .init(serverId: server, connectionId: connection),
                                                 uid: uid, name: "", text: "")
@@ -6524,6 +6854,18 @@ private final class PokeNotifications: NSObject, UNUserNotificationCenterDelegat
 }
 
 extension Client {
+    func receiveMention(_ event: [String: Any]) {
+        guard UIApplication.shared.applicationState == .background,
+              let server = event["server"] as? String, let connection = event["connectionId"] as? String,
+              let conversation = event["conversation"] as? String, let id = event["id"] as? String,
+              let name = event["name"] as? String, let channel = event["channel"] as? String else { return }
+        let content = UNMutableNotificationContent()
+        content.title = L10n.format(event["mention"] as? String == "everyone" ? "mention_everyone" : "mention_personal", name)
+        content.body = channel
+        content.userInfo = ["server": server, "connectionId": connection, "conversation": conversation, "id": id]
+        UNUserNotificationCenter.current().add(.init(identifier: "mention-\(connection)-\(conversation)", content: content, trigger: nil))
+    }
+
     func receivePoke(_ event: [String: Any]) {
         guard let uid = event["uid"] as? String, let name = event["name"] as? String,
               let server = event["server"] as? String, let connection = event["connectionId"] as? String else { return }

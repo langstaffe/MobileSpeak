@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -81,8 +82,14 @@ internal fun ChatMessageBody(message: ChatMessage, dates: ChatDates) {
     key(message.id) {
         var menu by remember { mutableStateOf(false) }
         Box {
-            Column(Modifier.fillMaxWidth().clip(colors.cardShape).background(if (message.own) colors.fill else colors.card)
-                .semantics { onLongClick(label) { menu = true; true } }
+            val mentioned = message.mention != null
+            val hint = stringResource(R.string.mentions)
+            val bubble = Modifier.clip(colors.cardShape)
+                .background(if (message.own) colors.fill else colors.card)
+                .semantics {
+                    if (mentioned) stateDescription = hint
+                    onLongClick(label) { menu = true; true }
+                }
                 .pointerInput(Unit) {
                     // Let text selection, child buttons and scrolling win the gesture.
                     awaitEachGesture {
@@ -90,8 +97,24 @@ internal fun ChatMessageBody(message: ChatMessage, dates: ChatDates) {
                         if (awaitLongPressOrCancellation(down.id) != null) menu = true
                     }
                 }
-                .padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ChatBlocks(document, ink)
+            val runs = document.singleOrNull()?.takeIf { it.kind == "text" }?.runs
+            if (runs != null && runs.any { "mention" in it.styles } && runs.all {
+                    it.url.isEmpty() && it.spoiler == 0 && (it.styles.isEmpty() || it.styles.toSet() == setOf("mention", "bold"))
+                }) {
+                val text = buildAnnotatedString {
+                    for (run in runs) {
+                        if ("mention" in run.styles) {
+                            withStyle(SpanStyle(color = if (message.own) ink else colors.selectionMark,
+                                fontWeight = FontWeight.Bold)) { append(run.text) }
+                        } else append(run.text)
+                    }
+                }
+                TimedMessage(message, dates, text, bubble)
+            } else Column(bubble.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                CompositionLocalProvider(LocalOwnMessage provides message.own) {
+                    ChatBlocks(document, ink)
+                }
                 Text(dates.time(message.timestamp), Modifier.align(Alignment.End)
                     .clearAndSetSemantics { contentDescription = dates.description(message.timestamp) },
                     style = AppTypography.caption, color = colors.messageTime(message.own))
@@ -102,6 +125,8 @@ internal fun ChatMessageBody(message: ChatMessage, dates: ChatDates) {
         }
     }
 }
+
+private val LocalOwnMessage = staticCompositionLocalOf { false }
 
 @Composable
 private fun ChatBlocks(blocks: List<Block>, ink: Color, align: TextAlign = TextAlign.Left) {
@@ -184,6 +209,7 @@ private fun ChatParagraph(block: Block, ink: Color, align: TextAlign) {
     var failed by remember { mutableStateOf<String?>(null) }
     val heading = block.meta.toIntOrNull() ?: 0
     val size = listOf(17, 26, 23, 21, 19, 18, 17)[heading.coerceIn(0, 6)]
+    val mentionColor = if (LocalOwnMessage.current) ink else colors.selectionMark
     val text = buildAnnotatedString {
         val hidden = mutableSetOf<Int>()
         val links = TextLinkStyles(style = SpanStyle(color = ink, textDecoration = TextDecoration.Underline),
@@ -206,6 +232,7 @@ private fun ChatParagraph(block: Block, ink: Color, align: TextAlign) {
                 if ("strike" in s) add(TextDecoration.LineThrough)
             }
             withStyle(SpanStyle(
+                color = if ("mention" in s) mentionColor else Color.Unspecified,
                 fontWeight = if ("bold" in s) FontWeight.Bold else null,
                 fontStyle = if ("italic" in s) FontStyle.Italic else null,
                 fontFamily = if ("mono" in s) FontFamily.Monospace else null,

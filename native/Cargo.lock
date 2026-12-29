@@ -1382,6 +1382,7 @@ dependencies = [
  "md-5",
  "ndk-context",
  "nnnoiseless",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rubato",

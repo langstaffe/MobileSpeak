@@ -29,6 +29,8 @@ impl Block {
 #[derive(Default, Clone, Serialize)]
 struct Run {
     text: String,
+    #[serde(skip)]
+    target: Option<String>,
     styles: Vec<&'static str>,
     url: String,
     spoiler: usize,
@@ -88,10 +90,12 @@ fn compatibility(source: &str, options: &Options) -> String {
     });
     static ITEM: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^ {0,3}(?:>|(?:[-+*]|[0-9]{1,9}[.)])\s)").unwrap());
-    static LITERAL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\[code\]([^`\n]+?)\[/code\]|`+[^`\n]*`+|\\.").unwrap());
+    static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\[code\]([^`\n]+?)\[/code\]|`+[^`\n]*`+|\\.|<@([1-9][0-9]{0,4}|[A-Za-z0-9+/]{27}=|_)\|([^<>\r\n]{1,256})>").unwrap()
+    });
     // Consult the parser for block boundaries, including fences in lists and quotes.
-    if !source.contains("[/")
+    if !source.contains("<@")
+        && !source.contains("[/")
         && !source.contains("![")
         && !source.lines().any(|line| ITEM.is_match(line))
     {
@@ -166,7 +170,10 @@ fn compatibility(source: &str, options: &Options) -> String {
             result.push('\n');
         }
         after_item = item;
-        if !line.contains('[') || line.starts_with("    ") || line.starts_with('\t') {
+        if (!line.contains('[') && !line.contains("<@"))
+            || line.starts_with("    ")
+            || line.starts_with('\t')
+        {
             result.push_str(line);
             continue;
         }
@@ -178,6 +185,26 @@ fn compatibility(source: &str, options: &Options) -> String {
                 result.push('`');
                 result.push_str(code.as_str());
                 result.push('`');
+            } else if let (Some(id), Some(name)) = (literal.get(2), literal.get(3)) {
+                let id = id.as_str();
+                if (id == "_" && name.as_str() != "everyone")
+                    || (id.len() <= 5 && id != "_" && id.parse::<u16>().is_err())
+                {
+                    result.push_str(span.as_str());
+                } else {
+                    // Protect punctuation in nicknames from Markdown and BBCode.
+                    result.push('\u{e000}');
+                    result.push_str(id);
+                    result.push(':');
+                    for ch in name.as_str().chars() {
+                        if ch.is_ascii_punctuation() {
+                            result.push_str(&format!("&#{};", ch as u32));
+                        } else {
+                            result.push(ch);
+                        }
+                    }
+                    result.push('\u{e001}');
+                }
             } else {
                 result.push_str(span.as_str())
             }
@@ -251,6 +278,39 @@ fn highlight(code: &str, lang: &str) -> Vec<Run> {
 
 fn inline<'a>(node: &'a AstNode<'a>, mut run: Run, block: &mut Block, spoilers: &mut usize) {
     match &node.data.borrow().value {
+        V::Text(t) if t.contains('\u{e000}') => {
+            static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"\x{e000}([^:\x{e000}]+):([^\x{e001}]+)\x{e001}").unwrap()
+            });
+            let mut offset = 0;
+            for c in TOKEN.captures_iter(t) {
+                let span = c.get(0).unwrap();
+                if offset < span.start() {
+                    block.runs.push(Run {
+                        text: t[offset..span.start()].into(),
+                        ..run.clone()
+                    });
+                }
+                let mut mark = run.clone();
+                mark.target = Some(c[1].to_string());
+                mark.styles.extend(["mention", "bold"]);
+                let name = if c[1].len() == 28 {
+                    percent_encoding::percent_decode_str(&c[2])
+                        .decode_utf8_lossy()
+                        .into_owned()
+                } else {
+                    c[2].replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&#39;", "'")
+                        .replace("&amp;", "&")
+                };
+                mark.text = format!("@{}", name.replace(char::is_control, " "));
+                block.runs.push(mark);
+                offset = span.end();
+            }
+            run.text = t[offset..].to_string();
+        }
         V::Text(t) => run.text = t.to_string(),
         V::HtmlInline(t) => run.text = t.clone(),
         V::ShortCode(t) => run.text = t.emoji.clone(),
@@ -408,7 +468,7 @@ fn block<'a>(node: &'a AstNode<'a>, ordinal: usize) -> Block {
     b
 }
 
-fn render(text: &str) -> Option<Vec<u8>> {
+fn document(text: &str) -> Option<Block> {
     if text.len() > MAX_SOURCE || text.is_empty() {
         return None;
     }
@@ -416,6 +476,14 @@ fn render(text: &str) -> Option<Vec<u8>> {
         && !text.contains("    ")
         && !text.contains('\t')
     {
+        return None;
+    }
+    // Reserve delimiters solely for the projection. Reject ambiguous input
+    // instead of interpreting injected delimiters or entities as mentions.
+    static RESERVED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[\x{e000}\x{e001}]|&#(?:0*5734[45]|x0*e00[01]);").unwrap()
+    });
+    if RESERVED.is_match(text) {
         return None;
     }
     let mut opts = Options::default();
@@ -488,6 +556,25 @@ fn render(text: &str) -> Option<Vec<u8>> {
             return None;
         }
     }
+    Some(doc)
+}
+
+pub fn mention_targets(text: &str) -> Vec<String> {
+    fn collect(b: Block, out: &mut Vec<String>) {
+        out.extend(b.runs.into_iter().filter_map(|run| run.target));
+        for child in b.children {
+            collect(child, out);
+        }
+    }
+    let mut targets = Vec::new();
+    if let Ok(Some(doc)) = std::panic::catch_unwind(|| document(text)) {
+        collect(doc, &mut targets);
+    }
+    targets
+}
+
+fn render(text: &str) -> Option<Vec<u8>> {
+    let doc = document(text)?;
     let bytes = serde_json::to_vec(&doc.children).ok()?;
     (bytes.len() <= 512 * 1024).then_some(bytes)
 }

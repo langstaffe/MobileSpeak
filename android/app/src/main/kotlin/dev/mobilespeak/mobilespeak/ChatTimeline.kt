@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -79,14 +80,18 @@ internal fun rememberChatDates(): ChatDates {
 private class BodyLayout { var result: TextLayoutResult? = null }
 
 @Composable
-internal fun TimedMessage(message: ChatMessage, dates: ChatDates) {
+internal fun TimedMessage(
+    message: ChatMessage, dates: ChatDates,
+    text: AnnotatedString = AnnotatedString(message.text),
+    modifier: Modifier = Modifier.clip(palette.cardShape).background(if (message.own) palette.fill else palette.card),
+) {
     val colors = palette
     val bodyLayout = remember { BodyLayout() }
     Layout(
-        modifier = Modifier.clip(colors.cardShape).background(if (message.own) colors.fill else colors.card),
+        modifier = modifier,
         content = {
             SelectionContainer {
-                Text(message.text, style = AppTypography.body, color = if (message.own) colors.onFill else colors.text,
+                Text(text, style = AppTypography.body, color = if (message.own) colors.onFill else colors.text,
                     onTextLayout = { bodyLayout.result = it })
             }
             Text(dates.time(message.timestamp), style = AppTypography.caption, color = colors.messageTime(message.own),

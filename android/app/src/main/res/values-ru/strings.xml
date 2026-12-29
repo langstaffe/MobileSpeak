@@ -456,4 +456,9 @@
     <string name="poke_denied">У вас нет прав толкать этого участника.</string>
     <string name="chat_actions">Действия чата</string>
     <string name="chat_message_too_long">Сообщение слишком длинное.</string>
+    <string name="mention_all_hint">Упомянуть всех в этом канале</string>
+    <string name="mentions">Упоминания</string>
+    <string name="mention_next">К следующему упоминанию</string>
+    <string name="mention_personal">%1$s упоминает вас</string>
+    <string name="mention_everyone">%1$s упоминает всех</string>
 </resources>
