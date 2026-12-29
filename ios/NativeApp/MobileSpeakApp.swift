@@ -34,7 +34,6 @@ struct AppIcon: View {
         case "send": return "arrow.up"
         case "arrow-down": return "arrow.down"
         case "panel-left": return "sidebar.leading"
-        case "panel-right": return "sidebar.trailing"
         case "mic-on": return "mic.fill"
         case "mic-off": return "mic.slash.fill"
         case "speaker-on": return "speaker.wave.2.fill"
@@ -140,10 +139,14 @@ struct NetworkQualityPanel: View {
     var language: AppLanguage = AppLanguage.resolve(L10n.language)
     @ScaledMetric(relativeTo: .body) private var valueSize: CGFloat = 16
     @ScaledMetric(relativeTo: .caption) private var labelSize: CGFloat = 12
-    @State private var width: CGFloat = 0
+    let panelWidth: CGFloat
 
-    private let numbersWidth: CGFloat = 123
-    private var stacked: Bool { width < numbersWidth + 116 || valueSize > 16 }
+    // The 30 bars need 60 pt regardless of text size. Only the tick labels scale.
+    private var numbersWidth: CGFloat { ceil(123 * max(1, valueSize / 16, labelSize / 12)) }
+    private var axisSize: CGFloat { min(labelSize, 16) }
+    private var stacked: Bool {
+        panelWidth - 24 < numbersWidth + 60 + ceil(56 * max(1, axisSize / 12))
+    }
     private var numbers: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.string("network_latency")).font(.system(size: labelSize))
@@ -160,7 +163,7 @@ struct NetworkQualityPanel: View {
     }
     var chart: some View {
         Canvas { context, size in
-            let font = Font.system(size: min(labelSize, 16)).monospacedDigit()
+            let font = Font.system(size: axisSize).monospacedDigit()
             let upper = context.resolve(Text(quality.axisText + " " + L10n.millisecondsUnit).font(font).foregroundColor(palette.muted))
             let middle = context.resolve(Text(quality.midAxisText + " " + L10n.millisecondsUnit).font(font).foregroundColor(palette.muted))
             let upperSize = upper.measure(in: size)
@@ -224,9 +227,8 @@ struct NetworkQualityPanel: View {
         }.padding(.horizontal, 12).padding(.vertical, 12)
             .environment(\.locale, language.locale)
             .background(GeometryReader { proxy in
-                Color.clear.onAppear { width = proxy.size.width - 24 }.onChange(of: proxy.size.width) { width = $0 - 24 }
-                    .preference(key: NetworkPanelHeightKey.self,
-                        value: width > 0 && abs(width - (proxy.size.width - 24)) < 0.5 ? proxy.size.height : 0)
+                Color.clear.preference(key: NetworkPanelHeightKey.self,
+                                       value: panelWidth > 24 ? proxy.size.height : 0)
             })
             .accessibilityIdentifier("network-quality")
     }
@@ -824,7 +826,8 @@ private struct ChannelPresentation<Panel: View>: ViewModifier {
         let visible = docked && channel != nil
         let native = Binding<Channel?>(get: { docked ? nil : channel }, set: { if !docked { channel = $0 } })
         content
-            .allowsHitTesting(!visible)
+            // The full-window scrim intercepts touches. Changing hit testing on
+            // the entire backing hierarchy also changes UIKit safe-area propagation.
             .accessibilityHidden(visible)
             .sheet(item: native, onDismiss: onDismiss, content: panel)
             .overlay {
@@ -2083,6 +2086,7 @@ struct HomeNavigation {
     var filesChannel: String?
 
     mutating func leaveTools() {
+        userVolumesOpen = false
         serverEventsTarget = nil
         filesChannel = nil
     }
@@ -2143,9 +2147,8 @@ struct HomeView: View {
     @State private var readings = ConversationReadings()
     @State private var settingsScroll = PaneScrollPositions()
     @State private var eventPositions = PaneScrollPositions()
+    @State private var volumePositions = PaneScrollPositions()
     @StateObject private var fileBrowser = ChannelFileBrowser()
-    @AppStorage("mobilespeak.channelMembersSidebarHidden") private var membersHidden = true
-    @State private var memberPositions = PaneScrollPositions()
     @State private var sidebarOpening = false
     @State private var disconnectAfter: TimeInterval = 0
     @State private var navigation: HomeNavigation
@@ -2160,6 +2163,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sizeCategory) private var sizeCategory
     @State private var networkPanelHeight: CGFloat = 0
+    @State private var toolCardsHeight: CGFloat = 0
     @State private var drawerBlocksClick = false
     @State private var drawerWasSplit = false
     @State private var showConnect = false
@@ -2198,7 +2202,7 @@ struct HomeView: View {
                 Button {
                     guard !focused, target == client.state.serverConnectionTarget else { return }
                     navigation.drawerExpanded = false
-                    navigation.filesChannel = nil
+                    navigation.leaveTools()
                     navigation.serverEventsTarget = target
                 } label: {
                     HStack(spacing: 11) {
@@ -2249,6 +2253,10 @@ struct HomeView: View {
             .appGlass(palette).padding(.horizontal, palette.glass ? 12 : 0)
             .padding(.vertical, palette.glass ? (landscape ? 2 : 6) : 0)
         if !palette.glass { Divider() }
+        if !landscape && !tablet { homeBanner }
+    }
+
+    @ViewBuilder private var homeBanner: some View {
         if !focused { HomeErrorBanner(message: client.error, offsets: bannerOffsets) { client.error = nil } }
     }
 
@@ -2256,7 +2264,7 @@ struct HomeView: View {
     // SwiftUI hit testing while the sidebar slides into place.
     private var homePTTActive: Bool {
         (animatesTalk || (!sidebarOpening && !focused)) && !modalPresented && !compactSettings && !settingsModal &&
-            (split || showingFiles || (navigation.serverEventsTarget == nil &&
+            (split || showingFiles || showingVolumes || (navigation.serverEventsTarget == nil &&
                 !navigation.privateSelected && navigation.channelChat == nil))
     }
 
@@ -2284,7 +2292,7 @@ struct HomeView: View {
         if #available(iOS 26, *), palette.glass {
             GlassTabs(selection: Binding(get: { navigation.tab }, set: selectTab), locale: language.locale,
                       channels: client.channelUnreadTotal, members: client.privateUnreadTotal, sidebar: split || inlineTalk)
-                .frame(height: 64).padding(.top, landscape ? 12 : 18)
+                .frame(height: GlassTabs.height).padding(.top, landscape ? 12 : 18)
         } else {
             // On short screens the PTT permission prompt can wrap and squeeze the drawer below 44 pt.
             let compactPTT = viewportHeight < 600 && sizeCategory.isAccessibilityCategory && client.speech.mode == .pushToTalk
@@ -2336,6 +2344,11 @@ struct HomeView: View {
                     ZStack(alignment: .bottom) {
                         // Lists draw under the glass and can scroll clear of both the header and PTT.
                         homePages
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                if landscape || tablet {
+                                    homeBanner.padding(.top, landscape && client.error != nil ? (palette.glass ? 4 : 8) : 0)
+                                }
+                            }
                             .padding(.bottom, palette.glass ? 0 : VoiceDrawerController.headerHeight)
                             .safeAreaInset(edge: .bottom, spacing: 0) {
                                 if palette.glass {
@@ -2356,8 +2369,11 @@ struct HomeView: View {
                                     .allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }
-                        voiceDrawer(availableHeight: viewport.size.height,
+                        // Glass already includes vertical padding below its server pill.
+                        let gap: CGFloat = landscape || tablet ? (palette.glass ? (landscape ? 6 : 2) : 8) : 0
+                        voiceDrawer(availableHeight: max(0, viewport.size.height - gap),
                                     footerHeight: palette.glass ? max(0, space.size.height - viewport.size.height) : 0)
+                            .padding(.top, gap)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -2426,21 +2442,16 @@ struct HomeView: View {
         guard let id = client.currentChannel, client.state.serverConnectionTarget != nil else { return nil }
         return client.state.channels.first { $0.id == id }
     }
-    // The list follows the server-confirmed voice channel, never the
-    // selected tree row, an in-flight join, or a retained retry snapshot.
-    private var membersChannel: Channel? {
-        guard navigation.tab == 0, privatePeer == nil, !toolActive,
-              navigation.connection == client.state.serverConnectionTarget,
-              windowLayout.current?.displayed(channelHome: true, members: true) == .triple else { return nil }
-        return currentChat
-    }
     private var showingFiles: Bool {
         guard let source = navigation.filesChannel, source == currentChat?.conversation,
               navigation.connection == client.state.serverConnectionTarget,
               client.channelFiles.open, let target = client.channelFileTarget else { return false }
         return target.channel == client.currentChannel && target.connection == navigation.connection
     }
-    private var toolActive: Bool { navigation.serverEventsTarget != nil || showingFiles }
+    private var showingVolumes: Bool {
+        navigation.userVolumesOpen && client.connected && navigation.connection == client.state.serverConnectionTarget
+    }
+    private var toolActive: Bool { navigation.serverEventsTarget != nil || showingFiles || showingVolumes }
     private var modalPresented: Bool {
         navigation.channelSheet.active || rootChannelCreation != nil || lockedChannel != nil ||
         memberReport != nil || showConnect || fileBrowser.presenting
@@ -2449,7 +2460,7 @@ struct HomeView: View {
     private func openFiles() {
         guard let channel = currentChat, navigation.connection == client.state.serverConnectionTarget,
               client.openChannelFiles() else { return }
-        navigation.serverEventsTarget = nil
+        navigation.leaveTools()
         navigation.filesChannel = channel.conversation
         if split { navigation.drawerExpanded = false }
     }
@@ -2491,12 +2502,13 @@ struct HomeView: View {
         guard navigation.connection == client.state.serverConnectionTarget,
               let peer = client.state.privateChatPeer(matching: member), let id = peer.conversation else { return }
         navigation.channelSheet.cancelAfterDismissal()
+        let fromChat = !toolActive && navigation.tab != 2
         navigation.leaveTools()
         navigation.channelChat = nil
         navigation.privateSelected = true
         navigation.privateSource = navigation.tab
         if privatePeer?.conversation == id { return }
-        if usesPaneLayout && split { paneMotion.capture(to: id, fromPrivate: privatePeer != nil) }
+        if fromChat && usesPaneLayout && split { paneMotion.capture(to: id, fromPrivate: privatePeer != nil) }
         readings[id].editing = false
         readings[id].actions = false
         navigation.privateChatMember = peer
@@ -2557,21 +2569,6 @@ struct HomeView: View {
         }
     }
 
-    private var membersButton: some View {
-        Button {
-            guard let channel = membersChannel else { return }
-            navigation.channelChat = channel
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) { membersHidden.toggle() }
-        } label: {
-            AppIcon(name: "panel-right", size: 24)
-                .foregroundStyle(membersHidden ? palette.text : palette.selectionMark)
-                .frame(width: 48, height: 48).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-            .accessibilityLabel(L10n.string(membersHidden ? "members_panel_open" : "members_panel_close"))
-            .accessibilityValue(L10n.string(membersHidden ? "voice_drawer_collapsed" : "voice_drawer_expanded"))
-            .accessibilityAddTraits(membersHidden ? [] : .isSelected)
-    }
-
     private var settingsTitle: String {
         switch navigation.settings {
         case .appearance: return L10n.string("settings_appearance")
@@ -2591,7 +2588,6 @@ struct HomeView: View {
     }
 
     private var paneTitleTransition: AnyTransition {
-        guard paneChatID != nil else { return .identity }
         let fade: AnyTransition = reduceMotion ? .opacity :
             .opacity.combined(with: .offset(x: privatePeer == nil ? -12 : 12))
         return .asymmetric(insertion: fade.animation(.easeOut(duration: 0.13).delay(0.085)),
@@ -2599,19 +2595,18 @@ struct HomeView: View {
     }
 
     private var paneHeader: some View {
-        let hasMembers = membersChannel != nil
         let files = showingFiles
         let fileTarget = client.channelFileTarget
         let events = navigation.serverEventsTarget
         let settings = navigation.tab == 2 && !toolActive
-        let inset: CGFloat = hasMembers ? 114 : 66
+        let inset: CGFloat = 66
         return ZStack {
             Group {
                 if settings {
                     Text(settingsTitle).font(.headline).lineLimit(1).padding(.horizontal, inset)
                         .accessibilityAddTraits(.isHeader)
-                } else if files || events != nil {
-                    Text(L10n.string(files ? "files_title" : "server_events_title"))
+                } else if showingVolumes || files || events != nil {
+                    Text(L10n.string(showingVolumes ? "volume_title" : files ? "files_title" : "server_events_title"))
                         .font(.headline).lineLimit(1)
                         .padding(.horizontal, usesPaneLayout ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
                 } else if let peer = privatePeer {
@@ -2619,17 +2614,18 @@ struct HomeView: View {
                         .padding(.horizontal, usesPaneLayout ? inset : focused ? 168 : 114).accessibilityAddTraits(.isHeader)
                 } else {
                     Text(currentChat?.name ?? "").font(.headline).lineLimit(1)
-                        .padding(.horizontal, usesPaneLayout ? inset : focused ? (hasMembers ? 216 : 168) : (hasMembers ? 66 : 58))
+                        .padding(.horizontal, usesPaneLayout ? inset : focused ? 168 : 58)
                         .accessibilityAddTraits(.isHeader)
                 }
             }
-            .id(paneChatID)
+            .id(paneChatID ?? paneRoute.name)
             .transition(paneTitleTransition)
             HStack(spacing: 0) {
                 if !usesPaneLayout { sidebarButton }
                 if settingsChild || (!settings && (toolActive || privatePeer != nil)) {
                     Button {
                         if settingsChild { navigation.aboutPath.removeLast() }
+                        else if showingVolumes { navigation.userVolumesOpen = false }
                         else if files { fileBrowser.back(client, target: fileTarget) }
                         else if let events, navigation.serverEventsTarget == events { navigation.serverEventsTarget = nil }
                         else if !toolActive { returnToChannel() }
@@ -2644,7 +2640,6 @@ struct HomeView: View {
                 Spacer(minLength: 0)
                 if usesPaneLayout { sidebarButton }
                 else if focused { compactVoice }
-                if hasMembers { membersButton }
             }.padding(.horizontal, 14)
                 .padding(.leading, focused && windowLayout.windowed ? 52 : 0)
         }
@@ -2669,8 +2664,7 @@ struct HomeView: View {
 
     private func panes(_ proxy: GeometryProxy) -> some View {
         let layout = windowLayout.current
-        let memberSource = membersHidden ? nil : membersChannel
-        let width = (memberSource == nil ? layout?.sidebarWidth : layout?.tripleSidebarWidth) ?? 320
+        let width = layout?.sidebarWidth ?? 320
         let welcome = !split && !client.connected && !client.busy && navigation.tab != 2 && windowLayout.current?.supportsTwo == true
         return HStack(spacing: 0) {
             homeLayout(bottomInset: proxy.safeAreaInsets.bottom)
@@ -2687,24 +2681,22 @@ struct HomeView: View {
                 }
             if split {
                 palette.border.frame(width: focused ? 0 : 1)
-                if navigation.tab == 2 && !toolActive {
-                    settingsPane
-                } else if welcomePane {
-                    welcomeDetail
-                } else {
-                    chatPane
-                    if let memberSource, let layout {
-                        HStack(spacing: 0) {
-                            palette.border.frame(width: 1)
-                            channelMembersPane(memberSource)
-                                .frame(width: layout.membersWidth)
-                                .id(ChannelPageID(server: navigation.connection, conversation: memberSource.conversation))
-                        }
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
-                }
+                if welcomePane { welcomeDetail }
+                else { chatPane }
             }
         }.frame(maxWidth: .infinity)
+    }
+
+    // Chat-to-chat motion is handled by ChatView. All tools share one level
+    // above the current chat or settings page, regardless of folder depth.
+    private var paneRoute: PaneRoute {
+        if navigation.serverEventsTarget != nil { return PaneRoute("events", tool: true) }
+        if showingVolumes { return PaneRoute("volumes", tool: true) }
+        if showingFiles {
+            let folders = client.channelFiles.path.split(separator: "/").count
+            return PaneRoute("files", tool: true, depth: folders + (fileBrowser.showingInfo ? 1 : 0))
+        }
+        return PaneRoute(navigation.tab == 2 ? navigation.settings.rawValue : "chat")
     }
 
     private var chatPane: some View {
@@ -2717,12 +2709,25 @@ struct HomeView: View {
                 if !palette.glass { Divider() }
             } else {
                 paneHeader
-                    .animation(paneChatID == nil ? nil : .easeOut(duration: 0.2), value: paneChatID)
+                    .animation(.easeOut(duration: 0.2), value: paneChatID ?? paneRoute.name)
                 if !palette.glass { Divider() }
                 if focused { HomeErrorBanner(message: client.error) { client.error = nil } }
             }
-            if let target = navigation.serverEventsTarget {
+            paneBody
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(PaneChange(route: paneRoute))
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var paneBody: some View {
+        VStack(spacing: 0) {
+            if navigation.tab == 2 && !toolActive {
+                settingsPane
+            } else if let target = navigation.serverEventsTarget {
                 ServerEventsView(client: client, target: target, embedded: true, positions: eventPositions)
+                    .frame(maxWidth: 760)
+            } else if showingVolumes {
+                UserVolumesDrawer(client: client, positions: volumePositions, embedded: true, onBack: { navigation.userVolumesOpen = false })
                     .frame(maxWidth: 760)
             } else if showingFiles {
                 ChannelFilesDrawer(client: client, browser: fileBrowser, embedded: true)
@@ -2744,11 +2749,6 @@ struct HomeView: View {
 
     private var settingsPane: some View {
         VStack(spacing: 0) {
-            if usesPaneLayout {
-                paneHeader
-                if !palette.glass { Divider() }
-            }
-            if focused { HomeErrorBanner(message: client.error) { client.error = nil } }
             NavigationView {
                 settingsDetail(embedded: true)
             }.navigationViewStyle(.stack).id(navigation.settings)
@@ -2889,9 +2889,9 @@ struct HomeView: View {
         .onAppear { drawerWasSplit = split }
         .onChange(of: split) { wide in
             drawerWasSplit = wide
-            if showingFiles { navigation.drawerExpanded = !wide }
+            if showingFiles || showingVolumes { navigation.drawerExpanded = !wide }
             if wide && focused { selectVisibleContent() }
-            if !wide && !showingFiles && (navigation.channelChat != nil || navigation.privateSelected) { client.endPushToTalk() }
+            if !wide && !showingFiles && !showingVolumes && (navigation.channelChat != nil || navigation.privateSelected) { client.endPushToTalk() }
         }
         .onChange(of: client.state.currentChannelConversation) { current in
             if navigation.filesChannel != current { navigation.filesChannel = nil }
@@ -2906,7 +2906,6 @@ struct HomeView: View {
             // drawer can survive an automatic retry of the same connection.
             if navigation.reconcile(client.state) {
                 readings = ConversationReadings()
-                memberPositions = PaneScrollPositions()
                 drawerBlocksClick = false
                 channelPrivateChatTransition.clear()
             }
@@ -3321,69 +3320,19 @@ struct HomeView: View {
             if split { navigation.browse() }
         }, including: split ? .all : .subviews)
     }
-    private func channelMembersPane(_ channel: Channel) -> some View {
-        let list = client.state.clients.filter { $0.channel == channel.id }
-        let source = channel.conversation
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(L10n.string("channel_members_title")).font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Text(list.count.formatted()).font(.subheadline).monospacedDigit()
-                    .foregroundStyle(palette.muted).fixedSize()
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L10n.string("channel_members_title"))
-            .accessibilityValue(L10n.channelMembers(count: list.count))
-            .accessibilityAddTraits(.isHeader)
-            .padding(.horizontal, 16).padding(.vertical, 4)
-            .frame(minHeight: palette.glass ? 52 : 64)
-            .appGlass(palette).padding(.horizontal, palette.glass ? 12 : 0)
-            .padding(.vertical, palette.glass ? 6 : 0)
-            if !palette.glass { Divider() }
-            ScrollView {
-                LazyVStack(spacing: palette.glass ? 6 : 16) {
-                    ForEach(list) { member in
-                        listMemberRow(member, sourceChannel: source)
-                    }
-                }
-                .padding(.vertical, 16)
-                .modifier(ShrinkingList(count: list.count))
-                .background {
-                    PaneScrollAnchor(positions: memberPositions, key: source)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
-            .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in
-                if navigation.channelChat == nil && membersChannel?.conversation == source {
-                    navigation.channelChat = currentChat
-                }
-            })
-        }
-        .frame(maxHeight: .infinity)
-        .background(palette.background)
-    }
-
-    @ViewBuilder private func listMemberRow(_ member: Member, sourceChannel: String? = nil) -> some View {
+    @ViewBuilder private func listMemberRow(_ member: Member) -> some View {
         if member.id == client.state.ownClient {
             memberRow(member, isSelf: true).memberSurface(palette).padding(.horizontal, 16)
         } else {
             let row = memberRow(member, showUnread: member.conversation != nil)
                 .memberSurface(palette)
-                .modifier(MemberActions(client: client, member: member, report: $memberReport, sourceChannel: sourceChannel))
+                .modifier(MemberActions(client: client, member: member, report: $memberReport, sourceChannel: nil))
             Group {
                 if member.conversation != nil {
                     let owner = client.state.serverConnectionTarget
                     Button {
                         guard owner == client.state.serverConnectionTarget else { return }
-                        if let sourceChannel {
-                            guard let owner, !membersHidden, membersChannel?.conversation == sourceChannel else { return }
-                            let target = MemberTarget(connection: owner, member: member, sourceChannel: sourceChannel)
-                            guard let peer = target.liveMember(in: client.state) else { return }
-                            selectPrivate(peer)
-                        } else {
-                            selectPrivate(member)
-                        }
+                        selectPrivate(member)
                     } label: { row }.buttonStyle(.plain)
                 } else { row }
             }
@@ -3604,10 +3553,11 @@ struct HomeView: View {
         .onChange(of: settingsModal) { if $0 { navigation.settingsSelected = false } }
     }
     private func voiceDrawer(availableHeight: CGFloat, footerHeight: CGFloat) -> some View {
-        let travel = Self.drawerTravel(availableHeight: availableHeight, tablet: tablet)
+        let travel = Self.drawerTravel(availableHeight: availableHeight, tablet: tablet,
+                                      landscape: landscape, tools: networkPanelHeight + toolCardsHeight)
         // Move the browser and its drawer together in the first resized frame.
         // Later user drags over a main-pane browser still use the normal spring.
-        let transferring = showingFiles && drawerWasSplit != split
+        let transferring = (showingFiles || showingVolumes) && drawerWasSplit != split
         let expanded = transferring ? !split : navigation.drawerExpanded
         // Compact tools live inside the drawer. Render its current directory
         // as soon as the core opens it, without selecting a wide destination.
@@ -3635,10 +3585,10 @@ struct HomeView: View {
                     .accessibilityValue(L10n.string(expanded && client.connected ? "voice_drawer_expanded" : "voice_drawer_collapsed"))
                 }
                 DrawerNavigationHost(
-                    page: !client.connected ? .home : navigation.userVolumesOpen ? .volumes : files ? .files : .home,
+                    page: !client.connected || split ? .home : navigation.userVolumesOpen ? .volumes : files ? .files : .home,
                     home: drawerPage(drawerTools),
                     detail: drawerPage(Group {
-                        if navigation.userVolumesOpen { UserVolumesDrawer(client: client, presentation: client.state, short: travel < 220, onBack: { navigation.userVolumesOpen = false }) }
+                        if !split && navigation.userVolumesOpen { UserVolumesDrawer(client: client, presentation: client.state, positions: volumePositions, short: travel < 220, onBack: { navigation.userVolumesOpen = false }) }
                         else if !split {
                             ChannelFilesDrawer(client: client, presentation: client.channelFiles,
                                                presentationError: client.channelFilesLocalError, browser: fileBrowser)
@@ -3669,17 +3619,20 @@ struct HomeView: View {
     }
     private var drawerTools: some View {
         GeometryReader { viewport in
+            let networkPanel = NetworkQualityPanel(quality: client.state.networkQuality ?? NetworkQuality(),
+                                                   panelWidth: viewport.size.width)
+                .fixedSize(horizontal: false, vertical: true)
             Group {
                 if networkPanelHeight > 0 && viewport.size.height - networkPanelHeight < 96 {
                     ScrollView {
                         VStack(spacing: 0) {
-                            NetworkQualityPanel(quality: client.state.networkQuality ?? NetworkQuality()).fixedSize(horizontal: false, vertical: true)
+                            networkPanel
                             drawerToolCards
                         }
                     }
                 } else {
                     VStack(spacing: 0) {
-                        NetworkQualityPanel(quality: client.state.networkQuality ?? NetworkQuality()).fixedSize(horizontal: false, vertical: true)
+                        networkPanel
                         ScrollView { drawerToolCards }
                     }
                 }
@@ -3692,7 +3645,13 @@ struct HomeView: View {
     private var drawerToolCards: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L10n.string("volume_tools")).font(.caption).foregroundStyle(palette.muted)
-            Button { navigation.userVolumesOpen = true } label: {
+            Button {
+                guard client.connected, navigation.connection == client.state.serverConnectionTarget else { return }
+                if !navigation.userVolumesOpen { volumePositions = PaneScrollPositions() }
+                navigation.leaveTools()
+                navigation.userVolumesOpen = true
+                if split { navigation.drawerExpanded = false }
+            } label: {
                 HStack(spacing: 14) {
                     AppIcon(name: "speaker-on", scaledSize: 26).foregroundStyle(palette.accent)
                     Text(L10n.string("volume_title")).foregroundStyle(palette.icon).frame(maxWidth: .infinity, alignment: .leading)
@@ -3713,12 +3672,18 @@ struct HomeView: View {
             }.buttonStyle(.plain).disabled(!client.connected || client.state.ownClient == nil)
             .accessibilityIdentifier("channel-files-tool")
         }.padding(16).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .background(GeometryReader { proxy in
+                Color.clear.onAppear { toolCardsHeight = proxy.size.height }
+                    .onChange(of: proxy.size.height) { toolCardsHeight = $0 }
+            })
     }
     private func setDrawerExpanded(_ expanded: Bool) {
         guard client.connected, expanded != navigation.drawerExpanded else { return }
         UISelectionFeedbackGenerator().selectionChanged()
         navigation.drawerExpanded = expanded
-        if !split && !navigation.userVolumesOpen {
+        if !split && navigation.userVolumesOpen {
+            if !expanded { navigation.userVolumesOpen = false }
+        } else if !split {
             if expanded && client.channelFiles.open && navigation.serverEventsTarget == nil {
                 navigation.filesChannel = currentChat?.conversation
             } else if !expanded {
@@ -3726,9 +3691,11 @@ struct HomeView: View {
             }
         }
     }
-    static func drawerTravel(availableHeight: CGFloat, tablet: Bool = false) -> CGFloat {
+    static func drawerTravel(availableHeight: CGFloat, tablet: Bool = false, landscape: Bool = false, tools: CGFloat = 0) -> CGFloat {
         let headerHeight = VoiceDrawerController.headerHeight
-        if tablet { return max(0, availableHeight / 2 - headerHeight) }
+        let limit = max(0, availableHeight - headerHeight)
+        if landscape { return limit }
+        if tablet { return min(limit, max(availableHeight / 2 - headerHeight, ceil(tools))) }
         // Reserve a usable scroll area below the header, including native container insets.
         return max(0, min(availableHeight, max(availableHeight * 7 / 10, headerHeight + 48)) - headerHeight)
     }
@@ -5028,6 +4995,72 @@ private struct ChatPeerTitle: View {
         // Discard even if navigation is immediately interrupted by a reflow.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak image] in
             if let image { self?.clear(image) }
+        }
+    }
+}
+
+private struct PaneRoute: Equatable {
+    let name: String
+    let tool: Bool
+    let depth: Int
+
+    init(_ name: String, tool: Bool = false, depth: Int = 0) {
+        self.name = name
+        self.tool = tool
+        self.depth = depth
+    }
+
+    func direction(from old: Self) -> Int {
+        if tool != old.tool { return tool ? 1 : -1 }
+        return name == old.name ? (depth - old.depth).signum() : 0
+    }
+}
+
+// Capture only the departing pixels. The editor, sliders and read observers
+// belong exclusively to the live route, including during a quick reversal.
+private struct PaneChange: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appPalette) private var palette
+    @StateObject private var motion = ChatPaneMotion()
+    @State private var previous: PaneRoute?
+    @State private var direction = 0
+    @State private var arrived = true
+    let route: PaneRoute
+
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let image = motion.departure?.image
+            let start: CGFloat = direction > 0 ? 1 : direction < 0 ? -0.22 : 0
+            ZStack {
+                content.background(palette.background)
+                    .offset(x: arrived ? 0 : width * start)
+                    .zIndex(direction > 0 ? 1 : 0)
+                if let image {
+                    ChatPaneStill(image: image).id(ObjectIdentifier(image))
+                        .frame(width: width, height: proxy.size.height)
+                        .offset(x: arrived ? width * (direction < 0 ? 1 : direction > 0 ? -0.22 : 0) : 0)
+                        .opacity(arrived ? (direction == 0 ? 0 : direction > 0 ? 0.65 : 1) : 1)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .clipped()
+            .overlay(ChatPaneViewport(motion: motion).allowsHitTesting(false))
+            .onAppear { previous = route }
+            .onChange(of: route) { next in
+                defer { previous = next }
+                guard let previous else { return }
+                motion.capture(to: next.name, fromPrivate: false)
+                direction = reduceMotion ? 0 : next.direction(from: previous)
+                arrived = motion.departure == nil
+            }
+            .task(id: image.map(ObjectIdentifier.init)) {
+                guard let image else { return }
+                let duration = direction == 0 ? 0.18 : direction > 0 ? 0.32 : 0.28
+                withAnimation(.timingCurve(0.2, 0, 0, 1, duration: duration)) { arrived = true }
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                motion.clear(image)
+            }
         }
     }
 }
@@ -6624,7 +6657,9 @@ struct UserVolumesDrawer: View {
     @Environment(\.appPalette) private var palette
     @ObservedObject var client: Client
     var presentation: Snapshot? = nil
+    var positions: PaneScrollPositions? = nil
     var short = false
+    var embedded = false
     var onBack: () -> Void
     @State private var pinnedMembers: [Member]?
     @State private var dragging: Set<String> = []
@@ -6633,6 +6668,15 @@ struct UserVolumesDrawer: View {
     @ScaledMetric(relativeTo: .caption) private var chromeSize: CGFloat = 12
     private var snapshot: Snapshot { presentation ?? client.state }
     @ViewBuilder private var header: some View {
+        if embedded {
+            Text(snapshot.server ?? "").font(.headline).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        } else {
+            drawerHeader
+        }
+        Divider().overlay(palette.border)
+    }
+    private var drawerHeader: some View {
         HStack(spacing: 4) {
             Button(action: onBack) {
                 HStack(spacing: 2) { AppIcon(name: "chevron-right", size: 18).scaleEffect(x: -1, y: 1); Text(L10n.string("action_back")) }
@@ -6644,7 +6688,6 @@ struct UserVolumesDrawer: View {
             }.frame(maxWidth: .infinity)
             Color.clear.frame(width: 64, height: 44).accessibilityHidden(true)
         }.font(.system(size: min(actionSize, 20))).padding(.horizontal, 8)
-        Divider().overlay(palette.border)
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -6673,6 +6716,9 @@ struct UserVolumesDrawer: View {
                 .padding(.top, members.isEmpty ? 0 : 12)
                 // Only the displayed rows count. A pending refresh must not replace an active slider.
                 .modifier(ShrinkingList(count: members.count, paused: !dragging.isEmpty))
+                .background {
+                    if let positions { PaneScrollAnchor(positions: positions, key: "volumes") }
+                }
             }.accessibilityIdentifier("user-volumes-list")
         }.accessibilityIdentifier("user-volumes-page")
             .onChange(of: snapshot.serverConnectionTarget) { _ in

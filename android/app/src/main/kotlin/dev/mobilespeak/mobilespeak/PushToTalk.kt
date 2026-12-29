@@ -68,9 +68,9 @@ internal class TalkMotion(private val sidebar: State<Float>) {
     }.alpha(0f)
 
     @Composable
-    fun Overlay(ui: SessionUiState, area: WindowLayout.PairArea, members: Float, sides: WindowInsets) {
+    fun Overlay(ui: SessionUiState, area: WindowLayout.PairArea, sides: WindowInsets) {
         val reveal = sidebar.value
-        val full = area.bounds.width - (area.bounds.right - area.chat.right) * members
+        val full = area.bounds.width
         val width = full + (area.left.width - full) * reveal
         Box(Modifier.windowInsetsPadding(sides).onPlaced { originY = it.positionInRoot().y }
             .offset { IntOffset(0, (chatY + (homeY - chatY) * reveal - originY).roundToInt()) }

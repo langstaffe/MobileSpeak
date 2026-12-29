@@ -218,8 +218,30 @@ struct GlassTabs: UIViewRepresentable {
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator($selection) }
-    func makeUIView(context: Context) -> UITabBar {
+    // Keep the tab bar inside a stable UIKit hierarchy. SwiftUI can then
+    // change the host's modal interaction state without resizing the bar.
+    private final class PadTabHost: UIView {
         let bar = UITabBar()
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            addSubview(bar)
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+                bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+                bar.topAnchor.constraint(equalTo: topAnchor),
+                bar.heightAnchor.constraint(equalToConstant: GlassTabs.height)
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+
+    static let height: CGFloat = 64
+
+    func makeUIView(context: Context) -> UIView {
+        let host = UIDevice.current.userInterfaceIdiom == .pad ? PadTabHost(frame: .zero) : nil
+        let bar: UITabBar = host?.bar ?? UITabBar()
         bar.delegate = context.coordinator
         let titleFont = UIFont.systemFont(ofSize: 12, weight: .bold)
         bar.items = ["number", "person.2.fill", "gearshape.fill"].enumerated().map {
@@ -228,9 +250,11 @@ struct GlassTabs: UIViewRepresentable {
             item.setTitleTextAttributes([.font: titleFont], for: .selected)
             return item
         }
+        if let host { return host }
         return bar
     }
-    func updateUIView(_ bar: UITabBar, context: Context) {
+    func updateUIView(_ view: UIView, context: Context) {
+        guard let bar = (view as? PadTabHost)?.bar ?? (view as? UITabBar) else { return }
         context.coordinator.selection = $selection
         // The enclosing iPad window can be regular while this bar has only
         // 300 pt. Use UIKit's stacked layout without changing the other pane.
@@ -241,7 +265,8 @@ struct GlassTabs: UIViewRepresentable {
         } else if bar.traitOverrides.contains(UITraitHorizontalSizeClass.self) {
             bar.traitOverrides.remove(UITraitHorizontalSizeClass.self)
         }
-        bar.tintColor = UIColor(palette.accent)
+        let tint = UIColor(palette.accent)
+        if bar.tintColor != tint { bar.tintColor = tint }
         for item in bar.items ?? [] {
             let title = L10n.string(["tab_channels", "tab_members", "tab_settings"][item.tag])
             let count = [channels, members, 0][item.tag]

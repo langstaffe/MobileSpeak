@@ -282,10 +282,13 @@ private enum class DrawerPage { Home, Volumes, Files }
     browser: ChannelFileBrowser? = null,
     split: Boolean = false, expandedHeightPx: Float = Float.POSITIVE_INFINITY,
     onFiles: () -> Unit = { ClientSession.openChannelFiles() },
+    onVolumes: () -> Unit = ClientSession::openUserVolumes,
+    volumeScroll: LazyListState? = null,
+    onToolsHeight: (Int) -> Unit = {},
 ) {
     val page = when {
         ui.snapshot.status != "connected" -> DrawerPage.Home
-        ui.userVolumesOpen -> DrawerPage.Volumes
+        !split && ui.userVolumesOpen -> DrawerPage.Volumes
         !split && ui.channelFiles.open -> DrawerPage.Files
         else -> DrawerPage.Home
     }
@@ -293,6 +296,10 @@ private enum class DrawerPage { Home, Volumes, Files }
     val transitioning = navigation.isRunning || navigation.currentState != page
     val homeScroll = rememberScrollState()
     var networkHeight by remember { mutableIntStateOf(0) }
+    var cardsHeight by remember { mutableIntStateOf(0) }
+    LaunchedEffect(networkHeight, cardsHeight) {
+        if (networkHeight > 0 && cardsHeight > 0) onToolsHeight(networkHeight + cardsHeight)
+    }
     BackHandler(enabled = transitioning) { /* A second back must not collapse the drawer during a pop. */ }
     navigation.AnimatedContent(
         modifier = Modifier.fillMaxSize().clipToBounds().background(palette.bottom)
@@ -314,7 +321,7 @@ private enum class DrawerPage { Home, Volumes, Files }
         )) {
             when (target) {
                 DrawerPage.Volumes -> UserVolumesDrawer(contentUi, header, active,
-                    with(LocalDensity.current) { expandedHeightPx < 220.dp.toPx() })
+                    with(LocalDensity.current) { expandedHeightPx < 220.dp.toPx() }, scroll = volumeScroll)
                 DrawerPage.Files -> if (!split) {
                     // Only the file page needs a document picker in a standalone drawer.
                     // The home host supplies its single browser across window changes.
@@ -338,11 +345,11 @@ private enum class DrawerPage { Home, Volumes, Files }
                                 else network)
                             CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1.4f))) {
                                 Column((if (scrollAll) Modifier else Modifier.height(toolsHeight).verticalScroll(homeScroll))
-                                    .testTag("drawer-tools-list").padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    .testTag("drawer-tools-list").onSizeChanged { cardsHeight = it.height }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     val enabled = ui.snapshot.status == "connected" && ui.snapshot.ownClient != null
                                     DrawerTool(stringResource(R.string.volume_tools), stringResource(R.string.volume_title),
                                         UiIcons.Speaker, enabled, "user-volumes-tool") {
-                                        if (active && !transitioning) ClientSession.openUserVolumes()
+                                        if (active && !transitioning) onVolumes()
                                     }
                                     DrawerTool(stringResource(R.string.files_tools), stringResource(R.string.files_title),
                                         UiIcons.Folder, enabled, "channel-files-tool", stringResource(R.string.files_subtitle)) {
@@ -766,11 +773,14 @@ private val Member.volumeRowId get() = volumeToken ?: "client:$id"
 
 @Composable internal fun UserVolumesDrawer(
     ui: SessionUiState, headerModifier: Modifier = Modifier, active: Boolean = true, short: Boolean = false,
+    embedded: Boolean = false, scroll: LazyListState? = null,
 ) {
-    BackHandler(enabled = active) { ClientSession.closeUserVolumes() }
+    BackHandler(enabled = active && !embedded) { ClientSession.closeUserVolumes() }
     Column(Modifier.fillMaxSize().testTag("user-volumes-page")) {
         val title: @Composable () -> Unit = {
-            DrawerPageHeader(stringResource(R.string.volume_title), ui.snapshot.server.orEmpty(), { if (active) ClientSession.closeUserVolumes() })
+            if (embedded) Text(ui.snapshot.server.orEmpty(), Modifier.fillMaxWidth().padding(16.dp),
+                style = AppTypography.headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            else DrawerPageHeader(stringResource(R.string.volume_title), ui.snapshot.server.orEmpty(), { if (active) ClientSession.closeUserVolumes() })
             HorizontalDivider(color = palette.border)
         }
         if (short) Spacer(headerModifier.height(0.dp))
@@ -783,6 +793,7 @@ private val Member.volumeRowId get() = volumeToken ?: "client:$id"
         val online = if (pinnedMembers == null) null else live.mapTo(mutableSetOf()) { it.volumeRowId }
         val inset = if (members.isEmpty()) 0.dp else 12.dp
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("user-volumes-list"),
+            state = scroll ?: androidx.compose.foundation.lazy.rememberLazyListState(),
             contentPadding = PaddingValues(top = if (short) 0.dp else inset)) {
             if (short) item { title(); Spacer(Modifier.height(inset)) }
             if (members.isEmpty()) item { Text(stringResource(R.string.volume_empty), Modifier.fillMaxWidth().padding(24.dp), color = palette.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }

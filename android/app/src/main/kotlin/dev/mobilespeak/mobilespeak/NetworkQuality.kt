@@ -45,9 +45,14 @@ internal fun NetworkGrade?.packetLossColor(p: AppPalette = Palette): Color = whe
 internal fun NetworkQualityPanel(quality: NetworkQuality, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
     val style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
-    val numberWidth = 123.dp
+    // Use resolved sp sizes so non-linear font scaling is reflected in both columns.
+    val columnScale = with(density) { maxOf(1f, 16.sp.toDp().value / 16, 12.sp.toDp().value / 12) }
+    val numberWidth = kotlin.math.ceil(123 * columnScale).dp
+    // Keep two dp per sample. Only the axis labels scale, capped at 16 dp.
+    val axisScale = with(density) { 12.sp.toDp().value.coerceIn(12f, 16f) / 12 }
+    val chartWidth = 60.dp + kotlin.math.ceil(56 * axisScale).dp
     BoxWithConstraints(modifier.fillMaxWidth().padding(12.dp)) {
-        if (maxWidth < numberWidth + 116.dp || density.fontScale > 1f) {
+        if (maxWidth < numberWidth + chartWidth) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NetworkNumbers(quality, style, Modifier.fillMaxWidth())
                 NetworkChart(quality, Modifier.fillMaxWidth().height(64.dp))

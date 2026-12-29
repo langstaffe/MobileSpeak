@@ -3,7 +3,7 @@ import UIKit
 
 // Capacity describes the window, independently of the user's navigation or panel choices.
 struct WindowLayout: Equatable {
-    enum Columns { case single, double, triple }
+    enum Columns { case single, double }
     let size: CGSize
     let insets: UIEdgeInsets
     let content: CGRect
@@ -11,32 +11,18 @@ struct WindowLayout: Equatable {
     let capacity: Columns
     let compactLandscape: Bool
     // Capacity alone never opens a page.
-    func displayed(channelHome: Bool = false, members: Bool = false) -> Columns {
+    func displayed(channelHome: Bool = false) -> Columns {
         guard channelHome, supportsTwo, fontScale < 1.5 else { return .single }
-        return members && supportsThree ? .triple : .double
-    }
-    private var standardSidebarWidth: CGFloat {
-        let minimum = 300 + 160 * max(0, fontScale - 1)
-        return min(390, max(minimum, (300 + (content.width - 744) * 0.14).rounded()))
+        return .double
     }
     var sidebarWidth: CGFloat {
-        guard supportsTwo, size.height > size.width else { return standardSidebarWidth }
-        let minimum = 300 + 160 * max(0, fontScale - 1)
-        return max(minimum, (content.width - 1) * 0.45)
-    }
-    // Keep 360 + 160e for the conversation even at the lower edge of
-    // the hysteresis band. Both sidebars have an upper bound on wide screens.
-    var membersWidth: CGFloat {
-        let minimum = 280 + 140 * max(0, fontScale - 1)
-        return min(350, max(minimum, (280 + (content.width - 986) * 0.10).rounded()))
-    }
-    var tripleSidebarWidth: CGFloat {
-        let main = 360 + 160 * max(0, fontScale - 1)
-        return min(standardSidebarWidth, max(0, content.width - main - membersWidth - 2))
+        let extra = 160 * max(0, fontScale - 1)
+        let width = content.width - 1
+        let main = (compactLandscape ? 320 : 360) + extra
+        return min(402, max(300 + extra, min(width * 0.45, width - main)))
     }
     var compact: Bool { capacity == .single }
     var supportsTwo: Bool { capacity != .single }
-    var supportsThree: Bool { capacity == .triple }
 
     init(size: CGSize, insets: UIEdgeInsets, fontScale: CGFloat, previous: Columns = .single, phone: Bool = false) {
         compactLandscape = phone && size.width > size.height
@@ -51,13 +37,9 @@ struct WindowLayout: Equatable {
         // In a short phone window budget for a 300 pt list, 320 pt chat,
         // one divider and a single row of controls in each pane.
         let pair = (compactLandscape ? 621 : 681) + 320 * extra
-        let triple = pair + 1 + 280 + 140 * extra
         let height = (compactLandscape ? 280 : 388) + 128 * extra
-        if !compactLandscape, content.width >= triple + (previous == .triple ? 0 : 24),
-           content.height >= height + (previous == .triple ? 0 : 16) {
-            capacity = .triple
-        } else if content.width >= pair + (previous == .single ? 24 : 0),
-                  content.height >= height + (previous == .single ? 16 : 0) {
+        if content.width >= pair + (previous == .single ? 24 : 0),
+           content.height >= height + (previous == .single ? 16 : 0) {
             capacity = .double
         } else {
             capacity = .single

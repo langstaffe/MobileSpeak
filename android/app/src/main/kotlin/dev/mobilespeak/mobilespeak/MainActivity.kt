@@ -69,6 +69,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -320,6 +322,7 @@ internal class HomeNavigation {
     val serverEvents = mutableStateOf<ServerConnectionTarget?>(null)
     var filesChannel by mutableStateOf<String?>(null)
     fun leaveTools() {
+        if (ClientSession.state.value.userVolumesOpen) ClientSession.closeUserVolumes()
         serverEvents.value = null
         filesChannel = null
     }
@@ -422,7 +425,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     val prefs = remember(context) { context.getSharedPreferences("mobilespeak.settings", 0) }
     var preferredHidden by remember { mutableStateOf(prefs.getBoolean("channelSidebarHidden", false)) }
     val owner = if (ui.snapshot.retrying(routes.connection)) routes.connection else ui.snapshot.serverConnectionTarget
-    var membersHidden by remember { mutableStateOf(prefs.getBoolean("channelMembersSidebarHidden", true)) }
     val tablet = window?.largeWindow == true
     val landscape = window?.compactLandscape == true
     // The same form is opened by the list in portrait and the toolbar in landscape.
@@ -439,17 +441,20 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     val split = pair != null
     val currentChannelConversation = ui.snapshot.currentChannelConversation
     val browser = rememberChannelFileBrowser(ui)
+    val volumeScroll = retain(owner, ui.userVolumesOpen) { LazyListState() }
     val eventScroll = retain(ui.snapshot.connectionId, ui.serverEventLog.serverId) { LazyListState() }
     val showingFiles = routes.filesChannel != null && routes.filesChannel == currentChannelConversation &&
         ui.channelFiles.open && browser.target != null && browser.target.connection == owner &&
         owner != null && owner == routes.connection && connected
-    val toolActive = serverEvents != null || showingFiles
+    val showingVolumes = ui.userVolumesOpen && connected && owner != null && owner == routes.connection
+    val toolActive = serverEvents != null || showingFiles || showingVolumes
     val settingsPage = settings.compactPage(split, tab == 2 && !toolActive)
     val settingsPane = split && tab == 2 && !toolActive
     val setDrawerExpanded: (Boolean) -> Unit = { expanded ->
         if (connected && expanded != drawerExpanded) {
             drawerHaptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
             drawerExpanded = expanded
+            if (!split && ui.userVolumesOpen && !expanded) ClientSession.closeUserVolumes()
             if (!split && !ui.userVolumesOpen) {
                 routes.filesChannel = currentChannelConversation.takeIf { expanded && ui.channelFiles.open && serverEvents == null }
             }
@@ -458,16 +463,26 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     val openFiles = {
         if (currentChannelConversation != null && owner != null && routes.connection == owner &&
             ClientSession.state.value.snapshot.serverConnectionTarget == owner && ClientSession.openChannelFiles()) {
-            serverEvents = null
+            routes.leaveTools()
             routes.filesChannel = currentChannelConversation
             if (split) drawerExpanded = false
         }
     }
-    val closeTool: () -> Unit = {
-        if (serverEvents != null) serverEvents = null else if (showingFiles) browser.back()
+    val openVolumes = {
+        if (connected && owner != null && routes.connection == owner && owner == ClientSession.state.value.snapshot.serverConnectionTarget) {
+            serverEvents = null
+            routes.filesChannel = null
+            ClientSession.openUserVolumes()
+            if (split) drawerExpanded = false
+        }
     }
-    LaunchedEffect(split, showingFiles) {
-        if (showingFiles) drawerExpanded = !split
+    val closeTool: () -> Unit = {
+        if (showingVolumes) ClientSession.closeUserVolumes()
+        else if (serverEvents != null) serverEvents = null
+        else if (showingFiles) browser.back()
+    }
+    LaunchedEffect(split, showingFiles, showingVolumes) {
+        if (showingFiles || showingVolumes) drawerExpanded = !split
     }
     LaunchedEffect(ui.channelFiles.open, currentChannelConversation) {
         if (!ui.channelFiles.open || routes.filesChannel != currentChannelConversation) routes.filesChannel = null
@@ -484,19 +499,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     fun readingFor(target: ChatTarget) = readings.getOrPut(target.conversation) { ChatReading() }
     val peerTarget = chat?.takeIf { it.validIn(ui.snapshot) }
     val conversation = peerTarget ?: channelTarget
-    // Keep the preference across reflow. Only a current, confirmed voice
-    // channel may supply the extra list. A retry has no actionable snapshot.
-    val membersChannel = channel.takeIf {
-        tab == 0 && peerTarget == null && live != null && !toolActive &&
-            routes.connection == owner && ui.snapshot.serverConnectionTarget == owner
-    }
-    val triple = remember(window, membersChannel != null) {
-        window?.panes(membersChannel != null, withMembers = true)?.takeIf { it.members != null }
-    }
-    val expansion by animateFloatAsState(if (membersHidden) 0f else 1f, tween(240), label = "Channel members")
-    val memberFraction = if (window?.folds?.isNotEmpty() == true) (if (membersHidden) 0f else 1f) else expansion
-    val area = triple?.takeIf { memberFraction > 0f } ?: pair
-    val memberScroll = retain(owner) { mutableMapOf<String, LazyListState>() }
+    val area = pair
     val memberDialogs = retain(owner) { MemberDialogs() }
     val memberModal = memberDialogs.poke != null || memberDialogs.report != null
     // Keep the same chat host while typing. Temporary focus never writes the panel preference.
@@ -521,11 +524,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         }
         prefs.edit().putBoolean("channelSidebarHidden", hide).apply()
     }
-    val toggleMembers: (() -> Unit)? = if (triple == null) null else ({
-        routes.chatSelected = true
-        membersHidden = !membersHidden
-        prefs.edit().putBoolean("channelMembersSidebarHidden", membersHidden).apply()
-    })
     val compactChat = if (!split && tab != 2 && routes.chatSelected && selectedChannel == null && !creatingChannel &&
         settingsPage == null && !toolActive && routes.connection == owner && (peerTarget != null || !replaced))
         conversation else null
@@ -724,7 +722,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 Header(ui, create) { target ->
                                     if (!navigation.isRunning && target == ClientSession.state.value.snapshot.serverConnectionTarget) {
                                         drawerExpanded = false
-                                        routes.filesChannel = null
+                                        routes.leaveTools()
                                         serverEvents = target
                                     }
                                 }
@@ -751,69 +749,88 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 }
                             },
                         ) { padding ->
-                            Column(Modifier.padding(padding).fillMaxSize()) {
-                                val bannerOffsets = remember { HomeBannerOffsets() }
-                                Box(Modifier.onSizeChanged { bannerOffsets.resize(it.height) }) {
-                                    HomeErrorBanner(ui.error, ClientSession::clearError)
-                                }
-                                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                                    // Let scrolling content show through the rounded corners. Reserve the
-                                    // same space at the end of the scroll range, independent of expansion.
-                                    Box(Modifier.fillMaxSize().padding(bottom = palette.voiceDrawerHeaderHeight - palette.drawerOverlap)) {
-                                        CompositionLocalProvider(LocalHomeBannerOffsets provides bannerOffsets) {
-                                            tabState.SaveableStateProvider(tabPageKey) { when {
-                                                tab == 2 -> SettingsScreen(ui, requestPermissions, onPage = { routes.leaveTools(); settings.select(it) },
-                                                    onModal = { settingsModal = it }, current = settings.page.takeIf { settingsPane },
-                                                    onBrowse = { settings.detail = false })
-                                                connecting && !welcomePane -> BusyScreen(ui.snapshot.status)
-                                                ui.snapshot.status != "connected" -> BookmarkScreen(
-                                                    ui,
-                                                    onAdd = { showNewBookmark = true },
-                                                    onEdit = { editingBookmark = it },
-                                                    onDelete = { deletingBookmark = it },
-                                                    listOnly = welcomePane, busy = connecting,
-                                                    pendingId = connectingId,
-                                                    onConnect = {
-                                                        if (welcomePane) connectingId = it.id
-                                                        ClientSession.connect(it)
-                                                        requestPermissions()
-                                                    },
-                                                )
-                                                tab == 0 -> ChannelScreen(
-                                                    ui, embedded = usesPaneLayout && split,
-                                                    onSelect = {
-                                                        if (!navigation.isRunning) {
-                                                            routes.chatSelected = false
-                                                            selectedChannel = it
-                                                        }
-                                                    },
-                                                    onChat = {
-                                                        if (!navigation.isRunning && live?.conversation == it.conversation) {
-                                                            routes.leaveTools()
-                                                            chat = null
-                                                            routes.chatSelected = true
-                                                        }
-                                                    },
-                                                    onBrowse = { routes.chatSelected = false },
-                                                    createChannel = createChannel,
-                                                )
-                                                else -> MemberScreen(ui, onBrowse = { routes.chatSelected = false },
-                                                    dialogs = memberDialogs) { openPrivateChat(it) }
-                                            } }
+                            BoxWithConstraints(Modifier.padding(padding).fillMaxSize().clipToBounds()) {
+                                Column(Modifier.fillMaxSize()) {
+                                    val bannerOffsets = remember { HomeBannerOffsets() }
+                                    val bannerGap = if (landscape && ui.error != null) 8.dp else 0.dp
+                                    Box(Modifier.onSizeChanged { bannerOffsets.resize(it.height) }.padding(top = bannerGap)) {
+                                        HomeErrorBanner(ui.error, ClientSession::clearError)
+                                    }
+                                    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                                        // Let scrolling content show through the rounded corners. Reserve the
+                                        // same space at the end of the scroll range, independent of expansion.
+                                        Box(Modifier.fillMaxSize().padding(bottom = palette.voiceDrawerHeaderHeight - palette.drawerOverlap)) {
+                                            CompositionLocalProvider(LocalHomeBannerOffsets provides bannerOffsets) {
+                                                tabState.SaveableStateProvider(tabPageKey) { when {
+                                                    tab == 2 -> SettingsScreen(ui, requestPermissions, onPage = { routes.leaveTools(); settings.select(it) },
+                                                        onModal = { settingsModal = it }, current = settings.page.takeIf { settingsPane },
+                                                        onBrowse = { settings.detail = false })
+                                                    connecting && !welcomePane -> BusyScreen(ui.snapshot.status)
+                                                    ui.snapshot.status != "connected" -> BookmarkScreen(
+                                                        ui,
+                                                        onAdd = { showNewBookmark = true },
+                                                        onEdit = { editingBookmark = it },
+                                                        onDelete = { deletingBookmark = it },
+                                                        listOnly = welcomePane, busy = connecting,
+                                                        pendingId = connectingId,
+                                                        onConnect = {
+                                                            if (welcomePane) connectingId = it.id
+                                                            ClientSession.connect(it)
+                                                            requestPermissions()
+                                                        },
+                                                    )
+                                                    tab == 0 -> ChannelScreen(
+                                                        ui, embedded = usesPaneLayout && split,
+                                                        onSelect = {
+                                                            if (!navigation.isRunning) {
+                                                                routes.chatSelected = false
+                                                                selectedChannel = it
+                                                            }
+                                                        },
+                                                        onChat = {
+                                                            if (!navigation.isRunning && live?.conversation == it.conversation) {
+                                                                routes.leaveTools()
+                                                                chat = null
+                                                                routes.chatSelected = true
+                                                            }
+                                                        },
+                                                        onBrowse = { routes.chatSelected = false },
+                                                        createChannel = createChannel,
+                                                    )
+                                                    else -> MemberScreen(ui, onBrowse = { routes.chatSelected = false },
+                                                        dialogs = memberDialogs) { openPrivateChat(it) }
+                                                } }
+                                            }
                                         }
                                     }
-                                    VoiceDrawer(ui, requestPermissions, drawerExpanded, setDrawerExpanded, maxHeight, maxWidth,
-                                        Modifier.align(Alignment.BottomCenter), browser, split, openFiles)
                                 }
+                                val gap = if (landscape || window?.tabletDrawer == true) 8.dp else 0.dp
+                                VoiceDrawer(ui, requestPermissions, drawerExpanded, setDrawerExpanded,
+                                    (maxHeight - gap).coerceAtLeast(0.dp), maxWidth,
+                                    Modifier.align(Alignment.BottomCenter), browser, split, openFiles, openVolumes, volumeScroll)
                             }
                         }
                     }
                     if (area != null) {
                         val gap = (area.chat.left - area.left.right).coerceAtLeast(1f)
                         Spacer(Modifier.width((gap * fraction).dp).fillMaxHeight().background(palette.border))
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                        val route = when {
+                            serverEvents != null -> PaneRoute("events", tool = true)
+                            showingVolumes -> PaneRoute("volumes", tool = true)
+                            showingFiles -> PaneRoute("files", tool = true,
+                                depth = ui.channelFiles.path.split('/').count { it.isNotEmpty() } +
+                                    if (browser.selection.info.value != null) 1 else 0)
+                            settingsPane && settings.page == "about" && settings.reading != null ->
+                                PaneRoute("about", depth = 1 + (if (settings.showingOthers) 1 else 0) +
+                                    (if (settings.selected != null) 1 else 0))
+                            settingsPane -> PaneRoute(settings.page)
+                            welcomePane -> PaneRoute("welcome")
+                            else -> PaneRoute("chat")
+                        }
+                        Box(Modifier.weight(1f).fillMaxHeight().then(paneChange(route))) {
                             val titleBar: @Composable () -> Unit = {
                                 val title = when {
+                                    showingVolumes -> stringResource(R.string.volume_title)
                                     showingFiles -> stringResource(R.string.files_title)
                                     serverEvents != null -> stringResource(R.string.server_events_title)
                                     else -> conversation?.title.orEmpty()
@@ -822,8 +839,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 ChannelPaneHeader(title, hidden, { chooseSidebar(!hidden) },
                                     member, ui.snapshot.onlineMember(member?.uid),
                                     if (toolActive) closeTool else closeChat.takeIf { member != null },
-                                    animateChat = usesPaneLayout && !toolActive, settings = tab == 2, keyboardFocus = keyboardFocus,
-                                    membersHidden = membersHidden, toggleMembers = toggleMembers) {
+                                    animateChat = usesPaneLayout && !toolActive, settings = tab == 2, keyboardFocus = keyboardFocus) {
                                     IconButton(onClick = { chooseSidebar(false); setDrawerExpanded(true) }) {
                                         Icon(UiIcons.Wave, stringResource(R.string.voice_drawer_expand), Modifier.size(22.dp))
                                     }
@@ -859,7 +875,9 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                     horizontalAlignment = Alignment.CenterHorizontally) {
                                     header()
                                     Box(Modifier.weight(1f).widthIn(max = if (showingFiles) 840.dp else 760.dp)) {
-                                        if (showingFiles) {
+                                        if (showingVolumes) {
+                                            UserVolumesDrawer(ui, active = !navigation.isRunning, embedded = true, scroll = volumeScroll)
+                                        } else if (showingFiles) {
                                             ChannelFilesDrawer(ui, active = !navigation.isRunning, browser = browser, embedded = true)
                                         } else serverEvents?.let { events ->
                                             ServerEventsScreen(events, ui, active = !navigation.isRunning,
@@ -921,34 +939,9 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 }
                             }
                         }
-                        val memberArea = area.members
-                        if (membersChannel != null && memberArea != null && owner != null) {
-                            val source = membersChannel.conversation
-                            val divider = (memberArea.left - area.chat.right).coerceAtLeast(1f)
-                            Spacer(Modifier.width((divider * memberFraction).dp).fillMaxHeight().background(palette.border))
-                            val moving = memberFraction < 1f || membersHidden
-                            Box(Modifier.width((memberArea.width * memberFraction).dp).clipToBounds()
-                                .wrapContentWidth(Alignment.Start, unbounded = true).width(memberArea.width.dp)
-                                .then(if (moving) Modifier.clearAndSetSemantics {}.pointerInput(Unit) {
-                                    awaitPointerEventScope {
-                                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                                    }
-                                } else Modifier)) {
-                                key(owner, source) {
-                                    ChannelMembersPane(ui, membersChannel, memberScroll.getOrPut(source) { LazyListState() },
-                                        onBrowse = { routes.chatSelected = true },
-                                        onPoke = { memberDialogs.poke = it }, onReport = { memberDialogs.report = it }) { member ->
-                                        val liveMember = MemberTarget(owner, member, source).liveMember(ClientSession.state.value.snapshot)
-                                        if (tab == 0 && !membersHidden && chat == null && liveMember != null) {
-                                            openPrivateChat(liveMember, owner)
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
-                if (motion != null && area != null) motion.Overlay(ui, area, memberFraction, safeSides)
+                if (motion != null && area != null) motion.Overlay(ui, area, safeSides)
             }
             if (target.key == "home" && channelOverlay) {
                 // Keep the backdrop in one window throughout the handoff.
@@ -1774,39 +1767,19 @@ internal fun MemberScreen(
     }
     val actions = dialogs ?: retain(ui.snapshot.serverConnectionTarget) { MemberDialogs() }
     if (dialogs == null) actions.Show(ui)
-    MemberList(ui, ui.snapshot.clients, members, null, { actions.poke = it }, { actions.report = it }, onChat)
-}
-
-@Composable
-private fun ChannelMembersPane(
-    ui: SessionUiState, channel: Channel, scroll: LazyListState, onBrowse: () -> Unit,
-    onPoke: (MemberTarget) -> Unit, onReport: (MemberTarget) -> Unit, onChat: (Member) -> Unit,
-) {
-    val list = remember(ui.snapshot.clients, channel.id) { ui.snapshot.clients.filter { it.channel == channel.id } }
-    val summary = pluralStringResource(R.plurals.channel_members_summary, list.size, list.size)
-    Column(Modifier.fillMaxSize().background(palette.background).safeDrawingPadding().trackPane(onBrowse)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 4.dp)
-            .semantics(mergeDescendants = true) { heading(); stateDescription = summary },
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.channel_members_title), Modifier.weight(1f), style = AppTypography.headline)
-            Text(list.size.toString(), Modifier.clearAndSetSemantics {}, style = AppTypography.subheadline, color = palette.muted)
-        }
-        HorizontalDivider(color = palette.border, thickness = headerDividerThickness)
-        MemberList(ui, list, scroll, channel.conversation, onPoke, onReport, onChat)
-    }
+    MemberList(ui, ui.snapshot.clients, members, { actions.poke = it }, { actions.report = it }, onChat)
 }
 
 @Composable
 private fun MemberList(
-    ui: SessionUiState, list: List<Member>, members: LazyListState, sourceChannel: String?,
+    ui: SessionUiState, list: List<Member>, members: LazyListState,
     onPoke: (MemberTarget) -> Unit, onReport: (MemberTarget) -> Unit, onChat: (Member) -> Unit,
 ) {
     val landscape = LocalWindowLayout.current?.compactLandscape == true
-    val padding = if (sourceChannel == null) PaddingValues(top = pageTitleInset, bottom = 16.dp + palette.drawerOverlap)
-        else PaddingValues(vertical = 16.dp)
+    val padding = PaddingValues(top = pageTitleInset, bottom = 16.dp + palette.drawerOverlap)
     LazyColumn(Modifier.fillMaxSize(), state = members, contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(if (palette.material) ListItemDefaults.SegmentedGap else if (landscape) 6.dp else 16.dp)) {
-        if (sourceChannel == null) item { PageTitle(stringResource(R.string.tab_members), Modifier.padding(horizontal = pageTitleInset)) }
+        item { PageTitle(stringResource(R.string.tab_members), Modifier.padding(horizontal = pageTitleInset)) }
         itemsIndexed(list, key = { _, member -> member.id }) { index, member ->
             val isSelf = member.id == ui.snapshot.ownClient
             MemberRow(member, ui,
@@ -1815,7 +1788,7 @@ private fun MemberList(
                         .background(palette.card).padding(horizontal = 12.dp, vertical = 5.dp)
                     else Modifier),
                 unread = if (isSelf) 0 else ui.unread.privateCounts[member.uid] ?: 0,
-                isSelf = isSelf, onPoke = onPoke, onReport = onReport, sourceChannel = sourceChannel,
+                isSelf = isSelf, onPoke = onPoke, onReport = onReport,
                 onChat = if (isSelf) null else ({ onChat(member) }))
         }
     }
@@ -1833,7 +1806,6 @@ internal fun BlockedAvatar(size: Int, accessible: Boolean = false) {
 private fun MemberRow(
     member: Member, ui: SessionUiState, modifier: Modifier = Modifier, unread: Int = 0, isSelf: Boolean = false,
     onPoke: (MemberTarget) -> Unit, onReport: ((MemberTarget) -> Unit)?, onChat: (() -> Unit)? = null,
-    sourceChannel: String? = null,
 ) {
     val badges = member.badges.filter { it.iconPath != null }.take(4)
     val group = member.channelGroupIcon?.takeIf { it.iconPath != null || it.iconId in listOf(100L, 300L) }
@@ -1841,7 +1813,7 @@ private fun MemberRow(
     val connection = ui.snapshot.serverConnectionTarget
     val blocked = member.id != ui.snapshot.ownClient && ui.isBlocked(member.uid)
     val eligible = member.id != ui.snapshot.ownClient && onReport != null && connection != null
-    var menu by remember(connection, sourceChannel, member.volumeToken, member.id, member.uid, member.databaseId, blocked, eligible) { mutableStateOf(false) }
+    var menu by remember(connection, member.volumeToken, member.id, member.uid, member.databaseId, blocked, eligible) { mutableStateOf(false) }
     val interaction = when {
         eligible -> Modifier.combinedClickable(interactionSource = null, indication = RowPressFeedback,
             role = Role.Button, onLongClick = { menu = true },
@@ -1852,7 +1824,7 @@ private fun MemberRow(
     }
     Box(modifier) {
         if (menu && connection != null) {
-            val target = MemberTarget(connection, member, sourceChannel)
+            val target = MemberTarget(connection, member)
             fun valid(): Boolean {
                 val live = ClientSession.state.value
                 return target.matches(live.snapshot) && live.isBlocked(member.uid) == blocked
@@ -2158,17 +2130,18 @@ internal fun VoiceDrawer(
     availableHeight: Dp, availableWidth: Dp, modifier: Modifier = Modifier,
     browser: ChannelFileBrowser? = null, split: Boolean = false,
     onFiles: () -> Unit = { ClientSession.openChannelFiles() },
+    onVolumes: () -> Unit = ClientSession::openUserVolumes,
+    volumeScroll: LazyListState? = null,
 ) {
     val density = LocalDensity.current
     val connected = ui.snapshot.status == "connected"
     val headerHeight = palette.voiceDrawerHeaderHeight
     val headerPx = with(density) { headerHeight.toPx() }
     val window = LocalWindowLayout.current
+    var toolsHeight by remember { mutableIntStateOf(0) }
     val travel = with(density) {
-        val total = availableHeight.toPx()
-        val normal = voiceDrawerTravel(total, headerPx, window?.largeWindow == true)
-        // In a short left pane leave at least one scrollable row of tools.
-        if (window?.compactLandscape == true) maxOf(normal, minOf(48.dp.toPx(), total - headerPx)) else normal
+        voiceDrawerTravel(availableHeight.toPx(), headerPx, window?.tabletDrawer == true,
+            window?.compactLandscape == true, toolsHeight.toFloat())
     }
     val limit = with(density) { minOf(16.dp.toPx(), (availableHeight.toPx() - headerPx - travel).coerceAtLeast(0f)) }
     val touchSlop = LocalViewConfiguration.current.touchSlop
@@ -2192,7 +2165,7 @@ internal fun VoiceDrawer(
     val drawerMotion = if (palette.material) MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
         else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow,
             visibilityThreshold = with(density) { .5.dp.toPx() })
-    LaunchedEffect(session, expanded, held, settleRequest) {
+    LaunchedEffect(session, expanded, held, settleRequest, travel) {
         if (configuredSession !== session) {
             val resized = configuredGeometry !== geometry
             val initial = configuredGeometry == null
@@ -2227,9 +2200,13 @@ internal fun VoiceDrawer(
             }
         }
     }
+    // Natural tool height can arrive while a finger is down. Freeze the
+    // current drag range, then pick up the latest anchors on the next press.
+    val anchors by rememberUpdatedState(travel to limit)
     val drag = Modifier.pointerInput(session) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val (travel, limit) = anchors
             // Measure through the file toolbar divider; content below it keeps its own scrolling.
             if (!connected || travel == 0f || (down.position.y >= headerPx + filesHeaderHeight)) return@awaitEachGesture
             val closingOnPress = currentAutomaticClose
@@ -2312,15 +2289,24 @@ internal fun VoiceDrawer(
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 if (visibleOffset > 0f) {
                     ChannelFileTools(ui, Modifier.onSizeChanged { filesHeaderHeight = it.height }, browser,
-                        split, travel, onFiles)
+                        split, travel, onFiles, onVolumes, volumeScroll) { toolsHeight = it }
                 }
             }
         }
     }
 }
 
-internal fun voiceDrawerTravel(availableHeight: Float, collapsedHeight: Float, tablet: Boolean = false): Float =
-    ((if (tablet) availableHeight / 2 else availableHeight * 7f / 10f) - collapsedHeight).coerceAtLeast(0f)
+internal fun voiceDrawerTravel(
+    availableHeight: Float, collapsedHeight: Float, tablet: Boolean = false,
+    landscape: Boolean = false, tools: Float = 0f,
+): Float {
+    val limit = (availableHeight - collapsedHeight).coerceAtLeast(0f)
+    return when {
+        landscape -> limit
+        tablet -> maxOf(availableHeight / 2 - collapsedHeight, tools).coerceIn(0f, limit)
+        else -> (availableHeight * .7f - collapsedHeight).coerceAtLeast(0f)
+    }
+}
 
 internal fun voiceDrawerShouldExpand(height: Float, travel: Float, velocity: Float): Boolean =
     travel > 0f && height.coerceIn(0f, travel) - velocity * .2f > travel / 2f
@@ -2559,17 +2545,15 @@ private fun Modifier.trackPane(onTouch: () -> Unit): Modifier {
 
 @Composable
 private fun PanelButton(
-    hidden: Boolean, left: Boolean, settings: Boolean, toggle: () -> Unit,
+    hidden: Boolean, settings: Boolean, toggle: () -> Unit,
 ) {
     val panelState = stringResource(if (hidden) R.string.voice_drawer_collapsed else R.string.voice_drawer_expanded)
     val label = when {
-        !left -> if (hidden) R.string.members_panel_open else R.string.members_panel_close
         settings -> if (hidden) R.string.settings_panel_open else R.string.settings_panel_close
         hidden -> R.string.channel_panel_open
         else -> R.string.channel_panel_close
     }
     val icon = when {
-        !left -> if (hidden) UiIcons.RightPanelOpen else UiIcons.RightPanelClose
         hidden -> UiIcons.LeftPanelOpen
         else -> UiIcons.LeftPanelClose
     }
@@ -2590,7 +2574,6 @@ private fun PanelButton(
 private fun ChannelPaneHeader(
     title: String, hidden: Boolean, toggle: () -> Unit, member: Member?, livePeer: Member?, back: (() -> Unit)?,
     animateChat: Boolean = false, settings: Boolean = false, hasVoice: Boolean = true, keyboardFocus: Boolean = false,
-    membersHidden: Boolean = true, toggleMembers: (() -> Unit)? = null,
     controls: @Composable RowScope.() -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
@@ -2601,18 +2584,17 @@ private fun ChannelPaneHeader(
             !paneLayout && showBack -> 100.dp
             else -> 52.dp
         }
-        val trailing = if (toggleMembers != null) 52.dp else 0.dp
         // A focused conversation can still be bounded by a fold. Move the
         // voice shortcuts below the title instead of squeezing tap targets.
         val voice = !paneLayout && hidden && hasVoice
-        val stacked = voice && maxWidth - leading - trailing < 280.dp
-        val end = trailing + if (paneLayout) 52.dp else if (voice && !stacked) 160.dp else 0.dp
+        val stacked = voice && maxWidth - leading < 280.dp
+        val end = if (paneLayout) 52.dp else if (voice && !stacked) 160.dp else 0.dp
         val symmetric = maxOf(leading, end)
         val center = paneLayout || maxWidth >= symmetric * 2 + 120.dp
         Column {
             Box(Modifier.fillMaxWidth().heightIn(min = if (keyboardFocus) 48.dp else homeHeaderHeight)) {
                 Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
-                    if (!paneLayout) PanelButton(hidden, true, settings, toggle)
+                    if (!paneLayout) PanelButton(hidden, settings, toggle)
                     val backButton: @Composable () -> Unit = {
                         Box(Modifier.size(48.dp)
                             .clickable(enabled = back != null, interactionSource = null, indication = ToolbarPressFeedback,
@@ -2649,14 +2631,97 @@ private fun ChannelPaneHeader(
                 } else heading(member, livePeer, title, inset)
                 Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                     if (voice && !stacked) controls()
-                    if (paneLayout) PanelButton(hidden, true, settings, toggle)
-                    if (toggleMembers != null) PanelButton(membersHidden, false, false, toggleMembers)
+                    if (paneLayout) PanelButton(hidden, settings, toggle)
                 }
             }
             if (stacked) Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically, content = controls)
         }
     }
     HorizontalDivider(color = palette.border, thickness = headerDividerThickness)
+}
+
+private data class PaneRoute(val name: String, val tool: Boolean = false, val depth: Int = 0) {
+    fun directionFrom(old: PaneRoute): Int = when {
+        tool != old.tool -> if (tool) 1 else -1
+        name == old.name -> depth.compareTo(old.depth)
+        else -> 0
+    }
+}
+
+// Swap recording layers at navigation boundaries. Only the new route owns
+// composition, input, read receipts and accessibility during the animation.
+@Composable
+private fun paneChange(route: PaneRoute): Modifier {
+    val first = rememberGraphicsLayer()
+    val second = rememberGraphicsLayer()
+    var last by remember { mutableStateOf(route) }
+    var lastLayer by remember { mutableStateOf(first) }
+    val old = remember(route) { last }
+    val current = remember(route) { if (lastLayer === first) second else first }
+    val outgoing = if (current === first) second else first
+    val direction = route.directionFrom(old)
+    val progress = remember(route) { Animatable(if (route == old) 1f else 0f) }
+    SideEffect {
+        last = route
+        lastLayer = current
+    }
+    LaunchedEffect(progress) {
+        if (progress.value < 1f) {
+            val duration = if (direction == 0) 180 else if (direction > 0) 320 else 280
+            progress.animateTo(1f, tween(duration, easing = CubicBezierEasing(.2f, 0f, 0f, 1f)))
+        }
+    }
+    val top = WindowInsets.statusBars.getTop(LocalDensity.current)
+    val header = homeHeaderHeight + headerDividerThickness
+    val background = palette.background
+    return Modifier.clipToBounds().drawWithContent {
+        current.alpha = 1f
+        current.record {
+            drawRect(background)
+            this@drawWithContent.drawContent()
+        }
+        val fraction = progress.value
+        if (fraction >= 1f || current.size != outgoing.size) {
+            drawLayer(current)
+            return@drawWithContent
+        }
+        val edge = (top + header.toPx()).coerceAtMost(size.height)
+        // Keep the sidebar toggle fixed. Fade the old heading out before
+        // revealing the new one, without changing the body's layer alpha.
+        val toggleStart = (size.width - 66.dp.toPx()).coerceAtLeast(0f)
+        clipRect(left = toggleStart, bottom = edge) { drawLayer(current) }
+        clipRect(right = toggleStart, bottom = edge) {
+            if (old.name == route.name) drawLayer(current)
+            else {
+                val leaving = fraction < .45f
+                val fade = if (leaving) fraction / .45f else (1f - fraction) / .55f
+                translate(left = 12.dp.toPx() * direction * fade * (if (leaving) -1 else 1)) {
+                    drawLayer(if (leaving) outgoing else current)
+                }
+                drawRect(background, alpha = fade)
+            }
+        }
+        clipRect(top = edge) {
+            val width = size.width
+            when {
+                direction > 0 -> {
+                    outgoing.alpha = 1f - .35f * fraction
+                    translate(left = -.22f * width * fraction) { drawLayer(outgoing) }
+                    translate(left = width * (1f - fraction)) { drawLayer(current) }
+                }
+                direction < 0 -> {
+                    outgoing.alpha = 1f
+                    translate(left = -.22f * width * (1f - fraction)) { drawLayer(current) }
+                    translate(left = width * fraction) { drawLayer(outgoing) }
+                }
+                else -> {
+                    drawLayer(current)
+                    outgoing.alpha = 1f - fraction
+                    drawLayer(outgoing)
+                }
+            }
+        }
+    }
 }
 
 internal class PaneChatFrame(val list: LazyListState, val history: Modifier, val privateAmount: Float)

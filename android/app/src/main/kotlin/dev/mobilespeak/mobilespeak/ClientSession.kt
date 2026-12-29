@@ -742,7 +742,8 @@ internal object ClientSession {
                     snapshot = nextSnapshot,
                     soundPending = envelope.optBoolean("soundPending", false),
                     receiveAgc = envelope.optJSONObject("receiveAudio")?.optBoolean("agc", true) ?: latest.receiveAgc,
-                    userVolumesOpen = latest.userVolumesOpen && nextSnapshot.status == "connected",
+                    userVolumesOpen = latest.userVolumesOpen && nextSnapshot.status == "connected" &&
+                        nextSnapshot.serverConnectionTarget == latest.snapshot.serverConnectionTarget,
                     channelFiles = envelope.optJSONObject("channelFiles")?.channelFiles() ?: latest.channelFiles,
                     messages = chats ?: latest.messages,
                     serverEventLog = serverEvents ?: latest.serverEventLog,

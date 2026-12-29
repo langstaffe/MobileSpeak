@@ -454,6 +454,7 @@ private struct ChannelFileAction: Identifiable {
 // selection, system presentations and directory offsets belong to HomeView.
 @MainActor final class ChannelFileBrowser: ObservableObject {
     let positions = PaneScrollPositions()
+    var showingInfo: Bool { info != nil }
     @Published fileprivate var info: ChannelFileEntry?
     @Published fileprivate var choosing = false
     fileprivate var uploadTarget: ChannelFileTarget?
