@@ -9,6 +9,7 @@ struct WindowLayout: Equatable {
     let content: CGRect
     let fontScale: CGFloat
     let capacity: Columns
+    let compactLandscape: Bool
     // Capacity alone never opens a page.
     func displayed(channelHome: Bool = false, members: Bool = false) -> Columns {
         guard channelHome, supportsTwo, fontScale < 1.5 else { return .single }
@@ -37,7 +38,8 @@ struct WindowLayout: Equatable {
     var supportsTwo: Bool { capacity != .single }
     var supportsThree: Bool { capacity == .triple }
 
-    init(size: CGSize, insets: UIEdgeInsets, fontScale: CGFloat, previous: Columns = .single) {
+    init(size: CGSize, insets: UIEdgeInsets, fontScale: CGFloat, previous: Columns = .single, phone: Bool = false) {
+        compactLandscape = phone && size.width > size.height
         self.size = size
         self.insets = insets
         self.fontScale = fontScale
@@ -46,10 +48,12 @@ struct WindowLayout: Equatable {
                          height: max(0, size.height - insets.top - insets.bottom))
         // Reserve more room for text without scaling down controls at small type sizes.
         let extra = max(0, fontScale - 1)
-        let pair = 320 + 1 + 360 + 320 * extra
+        // In a short phone window budget for a 300 pt list, 320 pt chat,
+        // one divider and a single row of controls in each pane.
+        let pair = (compactLandscape ? 621 : 681) + 320 * extra
         let triple = pair + 1 + 280 + 140 * extra
-        let height = 388 + 128 * extra
-        if content.width >= triple + (previous == .triple ? 0 : 24),
+        let height = (compactLandscape ? 280 : 388) + 128 * extra
+        if !compactLandscape, content.width >= triple + (previous == .triple ? 0 : 24),
            content.height >= height + (previous == .triple ? 0 : 16) {
             capacity = .triple
         } else if content.width >= pair + (previous == .single ? 24 : 0),
@@ -69,7 +73,8 @@ final class WindowLayoutStore: ObservableObject {
     func measure(size: CGSize, insets: UIEdgeInsets, fontScale: CGFloat) {
         guard size.width > 0, size.height > 0 else { return }
         let next = WindowLayout(size: size, insets: insets, fontScale: fontScale,
-                                previous: current?.capacity ?? .single)
+                                previous: current?.capacity ?? .single,
+                                phone: UIDevice.current.userInterfaceIdiom == .phone)
         if next != current { current = next }
     }
 }

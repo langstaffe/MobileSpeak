@@ -80,6 +80,9 @@ internal class TalkMotion(private val sidebar: State<Float>) {
     }
 }
 
+internal val SessionUiState.needsTalkPermission: Boolean
+    get() = !microphonePermission && snapshot.status == "connected" && !microphoneMuted && !deafened
+
 @Composable
 internal fun PushToTalkBar(
     ui: SessionUiState,
@@ -92,7 +95,9 @@ internal fun PushToTalkBar(
 ) {
     if (ui.speech.mode != "push_to_talk") return
     val bar = motion?.bar(home) ?: Modifier
-    Column(bar.fillMaxWidth().background(palette.bottom).padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 8.dp),
+    val landscape = LocalWindowLayout.current?.compactLandscape == true
+    Column(bar.fillMaxWidth().background(palette.bottom).padding(horizontal = 20.dp)
+        .padding(top = if (landscape) 4.dp else 12.dp, bottom = if (landscape) 4.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 4.dp else 8.dp)) {
         if (showTarget) {
@@ -102,11 +107,21 @@ internal fun PushToTalkBar(
                 else stringResource(R.string.voice_target_unavailable), fontSize = 13.sp, lineHeight = 16.sp,
                 color = palette.muted, textAlign = TextAlign.Start, modifier = Modifier.fillMaxWidth())
         }
-        if (motion == null) PushToTalkButton(ui, active, onTransmit = onTransmit)
-        else Box(motion.slot(home)) { PushToTalkButton(ui, active, interactive = false) }
-        if (!ui.microphonePermission && ui.snapshot.status == "connected" && !ui.microphoneMuted && !ui.deafened) TextButton(enabled = active && motion == null, onClick = requestPermission,
-            modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text(stringResource(R.string.voice_grant_microphone), fontSize = 13.sp, textAlign = TextAlign.Center)
+        val permission: @Composable () -> Unit = {
+            TextButton(enabled = active && motion == null, onClick = requestPermission,
+                modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(stringResource(R.string.voice_grant_microphone), fontSize = 13.sp, textAlign = TextAlign.Center)
+            }
+        }
+        if (landscape && ui.needsTalkPermission) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.width(64.dp)) { PushToTalkButton(ui, active = false, iconOnly = true) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { permission() }
+            }
+        } else {
+            if (motion == null) PushToTalkButton(ui, active, onTransmit = onTransmit)
+            else Box(motion.slot(home)) { PushToTalkButton(ui, active, interactive = false) }
+            if (ui.needsTalkPermission) permission()
         }
     }
 }
@@ -116,6 +131,7 @@ internal fun PushToTalkButton(
     ui: SessionUiState,
     active: Boolean = true,
     interactive: Boolean = true,
+    iconOnly: Boolean = false,
     onTransmit: (Boolean, String) -> Unit = ClientSession::pushToTalk,
 ) {
     val enabled = active && ui.speech.available && ui.microphonePermission && !ui.microphoneMuted && !ui.deafened && ui.audioProcessingStatus != "switching"
@@ -198,7 +214,8 @@ internal fun PushToTalkButton(
                 }
             } finally { stop() }
         }
-    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(RoundedCornerShape(radius)).background(background)
+    val minimumHeight = if (LocalWindowLayout.current?.compactLandscape == true) 58.dp else 70.dp
+    Row(Modifier.fillMaxWidth().heightIn(min = minimumHeight).clip(RoundedCornerShape(radius)).background(background)
         .drawWithContent { drawContent(); if (shade > 0f) drawRect(overlay.copy(alpha = shade)) }
         .then(input).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -207,8 +224,10 @@ internal fun PushToTalkButton(
         } else {
             Icon(if (palette.material && ui.speech.transmitting) UiIcons.Wave else UiIcons.Mic, null, Modifier.size(20.dp), tint = foreground)
         }
-        Spacer(Modifier.width(10.dp))
-        Text(visibleTitle, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
-            color = foreground, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
+        if (!iconOnly) {
+            Spacer(Modifier.width(10.dp))
+            Text(visibleTitle, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                color = foreground, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics {})
+        }
     }
 }

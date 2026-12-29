@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import androidx.window.layout.WindowMetricsCalculator
 
 internal enum class Columns { Single, Double, Triple }
 
@@ -27,6 +28,7 @@ internal data class WindowLayout(
     val folds: List<Fold>,
     val regions: List<Rect>,
     val capacity: Columns,
+    val compactLandscape: Boolean = false,
 ) {
     // Retain the actual pair, not just a count. A hinge may leave neither
     // region large enough for both columns on its own.
@@ -40,9 +42,9 @@ internal data class WindowLayout(
     fun panes(channelHome: Boolean, withMembers: Boolean = false): PairArea? {
         if (!channelHome || !supportsTwo || fontScale >= 1.5f) return null
         val extra = (fontScale - 1f).coerceAtLeast(0f)
-        val row = regions.filter { it.height >= 388 + 128 * extra }.sortedBy { it.left }
+        val row = regions.filter { it.height >= minimumHeight(compactLandscape, extra) }.sortedBy { it.left }
         val minimum = 300 + 160 * extra
-        val main = 360 + 160 * extra
+        val main = mainWidth(compactLandscape, extra)
         if (withMembers && supportsThree) {
             val triple = row.groupBy { it.top to it.bottom }.values.mapNotNull {
                 tripleArea(it, minimum, main, 280 + 140 * extra)
@@ -51,7 +53,7 @@ internal data class WindowLayout(
         }
         return row.mapNotNull { region ->
             if (region.width < minimum) return@mapNotNull null
-            if (region.width >= 681 + 320 * extra) {
+            if (region.width >= listWidth(compactLandscape, extra) + 1 + main) {
                 val width = if (largeWindow && bounds.height > bounds.width) {
                     maxOf(minimum, (region.width - 1) * .45f)
                 } else (300 + (region.width - 744) * .14f).roundToInt().toFloat().coerceIn(minimum, 390f)
@@ -112,12 +114,21 @@ internal data class WindowLayout(
         bottom = (if (area.bottom < content.bottom) bounds.bottom - area.bottom else 0f).dp,
     )
     val largeWindow get() = minOf(bounds.width, bounds.height) >= 600f
+    val usesPaneLayout get() = largeWindow || compactLandscape
     val compact get() = capacity == Columns.Single
     val supportsTwo get() = capacity != Columns.Single
     val supportsThree get() = capacity == Columns.Triple
 
     companion object {
-        fun measure(bounds: Rect, content: Rect, fontScale: Float, folds: List<Fold>, previous: Columns): WindowLayout {
+        private fun listWidth(short: Boolean, extra: Float) = (if (short) 300 else 320) + 160 * extra
+        private fun mainWidth(short: Boolean, extra: Float) = (if (short) 320 else 360) + 160 * extra
+        private fun minimumHeight(short: Boolean, extra: Float) = (if (short) 280 else 388) + 128 * extra
+
+        fun measure(
+            bounds: Rect, content: Rect, fontScale: Float, folds: List<Fold>, previous: Columns,
+            phone: Boolean = false,
+        ): WindowLayout {
+            val compactLandscape = phone && bounds.width > bounds.height && folds.isEmpty()
             val regions = folds.fold(listOf(content)) { parts, fold ->
                 val cut = fold.bounds
                 parts.flatMap { rect ->
@@ -140,10 +151,10 @@ internal data class WindowLayout(
                 }
             }.ifEmpty { listOf(Rect.Zero) }
             val extra = (fontScale - 1f).coerceAtLeast(0f)
-            val left = 320 + 160 * extra
-            val main = 360 + 160 * extra
+            val left = listWidth(compactLandscape, extra)
+            val main = mainWidth(compactLandscape, extra)
             val right = 280 + 140 * extra
-            val height = 388 + 128 * extra
+            val height = minimumHeight(compactLandscape, extra)
             // A pane must fit wholly on one side of a separating feature.
             fun fits(columns: Columns): Boolean {
                 val entering = previous < columns
@@ -164,11 +175,11 @@ internal data class WindowLayout(
                 }
             }
             val capacity = when {
-                fits(Columns.Triple) -> Columns.Triple
+                !compactLandscape && fits(Columns.Triple) -> Columns.Triple
                 fits(Columns.Double) -> Columns.Double
                 else -> Columns.Single
             }
-            return WindowLayout(bounds, content, fontScale, folds, regions, capacity)
+            return WindowLayout(bounds, content, fontScale, folds, regions, capacity, compactLandscape)
         }
     }
 }
@@ -201,7 +212,15 @@ internal fun WindowLayoutProvider(content: @Composable () -> Unit) {
         }.orEmpty()
     }
     val previous = retain { mutableStateOf(Columns.Single) }
-    val layout = WindowLayout.measure(bounds, safe, density.fontScale, folds, previous.value)
+    // A short freeform tablet window must keep the tablet thresholds. Only
+    // use the display's maximum bounds to identify phones, never to size panes.
+    val phone = remember(activity, size, density.density) {
+        activity != null && bounds.width > bounds.height && bounds.height < 600f &&
+            WindowMetricsCalculator.getOrCreate().computeMaximumWindowMetrics(activity).bounds.let {
+                minOf(it.width(), it.height()) / density.density < 600f
+            }
+    }
+    val layout = WindowLayout.measure(bounds, safe, density.fontScale, folds, previous.value, phone)
     SideEffect {
         if (!safe.isEmpty && info != null) previous.value = layout.capacity
     }
