@@ -7,9 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
-import android.view.View
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +26,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.AnimationState
@@ -65,7 +64,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -104,9 +102,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -138,9 +133,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -164,9 +157,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.round
-import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -177,11 +167,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
-import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -292,32 +280,12 @@ class MainActivity : AppCompatActivity() {
     }
 }
 
-private val ChannelDetailScrim = Color.Black.copy(alpha = .55f)
-
-internal data class ChannelSheetFrame(val image: ImageBitmap, val topLeft: IntOffset)
-
-private data class ChannelChatSource(val sheet: ChannelSheetFrame?, val scrimAlpha: Float)
-
-private suspend fun View.awaitChannelSourceFrame() {
-    withFrameNanos { }
-    if (Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated) {
-        suspendCancellableCoroutine { continuation ->
-            val observer = viewTreeObserver
-            val committed = Runnable { continuation.resume(Unit) }
-            observer.registerFrameCommitCallback(committed)
-            continuation.invokeOnCancellation { post { observer.unregisterFrameCommitCallback(committed) } }
-            invalidate()
-        }
-    } else withFrameNanos { }
-}
-
 // One instance per activity retention scope. Never retain a View, Activity, gesture or callback.
 internal class HomeNavigation {
     val drawerExpanded = mutableStateOf(false)
     val editingBookmark = mutableStateOf<Bookmark?>(null)
     val showNewBookmark = mutableStateOf(false)
     val deletingBookmark = mutableStateOf<Bookmark?>(null)
-    val selectedChannel = mutableStateOf<Channel?>(null)
     // Explicit compact destination, independent of an automatically visible chat.
     var chatSelected by mutableStateOf(false)
     var lastChannel by mutableStateOf<ChatTarget?>(null)
@@ -344,7 +312,6 @@ internal class HomeNavigation {
             lastChannel = null
             chatSelected = false
             drawerExpanded.value = false
-            selectedChannel.value = null
         }
         return changed
     }
@@ -389,13 +356,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     var editingBookmark by routes.editingBookmark
     var showNewBookmark by routes.showNewBookmark
     var deletingBookmark by routes.deletingBookmark
-    var selectedChannel by routes.selectedChannel
-    val channelSheet = if (selectedChannel != null) rememberSheetMotion() else null
-    var channelChatSource by remember(ui.snapshot.serverConnectionTarget) { mutableStateOf<ChannelChatSource?>(null) }
-    var pageOrigin by remember { mutableStateOf(IntOffset.Zero) }
     val homeView = LocalView.current
-    val activityWindow = LocalActivity.current?.window
-    val channelOverlay = selectedChannel != null || channelChatSource != null
     val window = LocalWindowLayout.current
     var chat by routes.privateChat
     val settings = rememberSaveable(saver = SettingsNavigation.Saver) { SettingsNavigation() }
@@ -414,30 +375,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     var creatingChannel by createChannel
     val usesPaneLayout = window?.usesPaneLayout == true
     val pair = window?.panes(usesPaneLayout || owner != null || tab == 2)
-    val paneDetail = landscape && pair != null
-    var detailLocked by remember(channelSheet) { mutableStateOf(false) }
-    if (activityWindow != null && channelOverlay && !paneDetail) {
-        // Keep the scrim and the outgoing card in the same viewport as the system bars.
-        @Suppress("DEPRECATION")
-        DisposableEffect(activityWindow) {
-            val statusColor = activityWindow.statusBarColor
-            val statusContrast = Build.VERSION.SDK_INT >= 29 && activityWindow.isStatusBarContrastEnforced
-            if (Build.VERSION.SDK_INT < 35) {
-                activityWindow.statusBarColor = android.graphics.Color.TRANSPARENT
-            }
-            if (Build.VERSION.SDK_INT >= 29) {
-                activityWindow.isStatusBarContrastEnforced = false
-            }
-            onDispose {
-                if (Build.VERSION.SDK_INT < 35) {
-                    activityWindow.statusBarColor = statusColor
-                }
-                if (Build.VERSION.SDK_INT >= 29) {
-                    activityWindow.isStatusBarContrastEnforced = statusContrast
-                }
-            }
-        }
-    }
     val welcomePane = usesPaneLayout && pair != null && owner == null && !connected && serverEvents == null && tab != 2
     val connecting = ui.snapshot.status in setOf("connecting", "reconnecting")
     var connectingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -507,16 +444,13 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     val conversation = peerTarget ?: channelTarget
     val area = pair
     val memberDialogs = retain(owner) { MemberDialogs() }
+    var channelModal by remember { mutableStateOf(false) }
     val memberModal = memberDialogs.poke != null || memberDialogs.report != null
+    val homeModal = memberModal || channelModal
     // Keep the same chat host while typing. Temporary focus never writes the panel preference.
     val keyboardFocus = landscape && split && conversation != null && !welcomePane && !toolActive && !settingsPane &&
-        !memberModal && !detailModal && !channelOverlay && !creatingChannel && WindowInsets.isImeVisible
-    val inlineDetail = paneDetail && selectedChannel != null
-    // Opening details over an existing tool is allowed. Only a new destination closes them.
-    LaunchedEffect(tab, toolActive) {
-        if (inlineDetail && !detailLocked && (tab != 0 || toolActive)) channelSheet?.dismiss()
-    }
-    val hideSidebar = preferredHidden && !welcomePane && !(landscape && creatingChannel) && !inlineDetail
+        !homeModal && !detailModal && !creatingChannel && WindowInsets.isImeVisible
+    val hideSidebar = preferredHidden && !welcomePane && !(landscape && creatingChannel)
     val hidden = hideSidebar || keyboardFocus
     val focused = split && hidden
     val focusManager = LocalFocusManager.current
@@ -535,7 +469,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         }
         prefs.edit().putBoolean("channelSidebarHidden", hide).apply()
     }
-    val compactChat = if (!split && tab != 2 && routes.chatSelected && selectedChannel == null && !creatingChannel &&
+    val compactChat = if (!split && tab != 2 && routes.chatSelected && !creatingChannel &&
         settingsPage == null && !toolActive && routes.connection == owner && (peerTarget != null || !replaced))
         conversation else null
     val page = PageTarget(compactChat, settingsPage, serverEvents.takeUnless { split }, split)
@@ -549,7 +483,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
             routes.chatSelected = split
             focusManager.clearFocus()
             keyboard?.hide()
-            channelChatSource = null
             chat = null
         }
     }
@@ -589,13 +522,12 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
 
     val privatePane = split && tab != 2 && peerTarget != null && !toolActive
     memberDialogs.Show(ui)
-    LaunchedEffect(memberModal) { if (memberModal) ClientSession.cancelPushToTalk() }
-    BackHandler(enabled = privatePane || (settingsPane && focused) || navigation.isRunning || settingsPage != null || page.chat != null || toolActive || selectedChannel != null || editingBookmark != null || showNewBookmark || drawerExpanded) {
+    LaunchedEffect(homeModal) { if (homeModal) ClientSession.cancelPushToTalk() }
+    BackHandler(enabled = privatePane || (settingsPane && focused) || navigation.isRunning || settingsPage != null || page.chat != null || toolActive || editingBookmark != null || showNewBookmark || drawerExpanded) {
         when {
             settingsPage != null -> settings.detail = false
             page.chat != null -> closeChat()
             navigation.isRunning -> Unit
-            selectedChannel != null -> channelSheet?.dismiss()
             editingBookmark != null -> editingBookmark = null
             showNewBookmark -> showNewBookmark = false
             drawerExpanded -> setDrawerExpanded(false)
@@ -605,16 +537,12 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         }
     }
 
-    LaunchedEffect(navigation.currentState, page) {
-        if (navigation.currentState == page || split) channelChatSource = null
-    }
     LaunchedEffect(ui.snapshot.status, ui.snapshot.connectionId, ui.snapshot.serverConnectionTarget, currentChannelConversation, chat, focused) {
         routes.reconcile(ui.snapshot)
         if (!retry) routes.lastChannel = live
         if (chat == null && !split && (replaced || (connected && live == null))) routes.chatSelected = false
         if (focused && !toolActive && tab != 2 && conversation != null) routes.chatSelected = true
         if (chat?.validIn(ui.snapshot) == false) chat = null
-        if (!connected) selectedChannel = null
     }
 
     LaunchedEffect(settingsPane, focused, settingsModal) {
@@ -636,7 +564,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
     }
     navigation.AnimatedContent(
         modifier = Modifier.fillMaxSize().windowInsetsPadding(exclusion).background(palette.background)
-            .onGloballyPositioned { pageOrigin = it.positionOnScreen().round() }
             .pointerInput(navigation.isRunning) {
                 if (navigation.isRunning) awaitPointerEventScope {
                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
@@ -662,7 +589,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
             } else if (target.chat != null) {
                 if (!split && target.chat.draftServer == owner &&
                     (target.chat.channel == null || target.chat.conversation == channelTarget?.conversation)) {
-                    ChatScreen(target.chat, ui, active = page.chat == target.chat && !navigation.isRunning && !memberModal && !channelOverlay,
+                    ChatScreen(target.chat, ui, active = page.chat == target.chat && !navigation.isRunning && !homeModal,
                         channelReading = readingFor(target.chat),
                         onBack = closeChat, requestPermissions = requestPushToTalkPermission)
                 }
@@ -745,18 +672,17 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                 val inlineTalk = landscape && !split && ui.speech.mode == "push_to_talk" && window.content.width >= 560f
                                 HomeBottomBar(Modifier.background(palette.bottom).windowInsetsPadding(navigationInsets), inlineTalk, talk = {
                                     if (!focused || motion != null) PushToTalkBar(ui, requestPushToTalkPermission, motion = motion, home = true,
-                                        active = page.key == "home" && !navigation.isRunning && !settingsModal && !detailModal && !memberModal && !browser.presenting && !creatingChannel &&
-                                            editingBookmark == null && !showNewBookmark && deletingBookmark == null && (selectedChannel == null || inlineDetail && !detailLocked))
+                                        active = page.key == "home" && !navigation.isRunning && !settingsModal && !detailModal && !homeModal && !browser.presenting && !creatingChannel &&
+                                            editingBookmark == null && !showNewBookmark && deletingBookmark == null)
                                 }) {
                                     NavigationItem(stringResource(R.string.tab_channels), UiIcons.Number, tab == 0,
                                         minOf(ui.unread.channelUnreadTotal(ui.snapshot), 100L).toInt()) { routes.leaveTools(); routes.chatSelected = false; tab = 0 }
                                     NavigationItem(stringResource(R.string.tab_members), UiIcons.People, tab == 1, ui.unread.privateUnreadTotal(ui.snapshot)) {
-                                        if (!inlineDetail || !detailLocked) {
-                                            routes.leaveTools(); routes.chatSelected = false; tab = 1
-                                        }
+                                        routes.leaveTools()
+                                        routes.chatSelected = false
+                                        tab = 1
                                     }
                                     NavigationItem(stringResource(R.string.tab_settings), UiIcons.Gear, tab == 2, 0) {
-                                        if (inlineDetail && detailLocked) return@NavigationItem
                                         routes.leaveTools()
                                         routes.chatSelected = false
                                         if (!split) settings.detail = false
@@ -796,17 +722,9 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                                         },
                                                     )
                                                     tab == 0 -> ChannelScreen(
-                                                        ui, embedded = usesPaneLayout && split,
-                                                        onSelect = {
-                                                            if (!navigation.isRunning) {
-                                                                routes.chatSelected = false
-                                                                if (inlineDetail && selectedChannel?.conversation == it.conversation) {
-                                                                    if (!detailLocked) channelSheet?.dismiss()
-                                                                } else if (!inlineDetail || (!detailLocked && channelSheet?.closing != true)) {
-                                                                    selectedChannel = it
-                                                                }
-                                                            }
-                                                        },
+                                                        ui, dialogs = memberDialogs,
+                                                        onModal = { channelModal = it },
+                                                        onPrivateChat = { member, connection -> openPrivateChat(member, connection) },
                                                         onChat = {
                                                             if (!navigation.isRunning && live?.conversation == it.conversation) {
                                                                 routes.leaveTools()
@@ -847,8 +765,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                             welcomePane -> PaneRoute("welcome")
                             else -> PaneRoute("chat")
                         }
-                        Box(Modifier.weight(1f).fillMaxHeight().then(paneChange(route))
-                            .then(if (inlineDetail) Modifier.clearAndSetSemantics {} else Modifier)) {
+                        Box(Modifier.weight(1f).fillMaxHeight().then(paneChange(route))) {
                             val titleBar: @Composable () -> Unit = {
                                 val title = when {
                                     showingVolumes -> stringResource(R.string.volume_title)
@@ -907,7 +824,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                     }
                                     if (focused) Box(Modifier.widthIn(max = 760.dp)) {
                                         PushToTalkBar(ui, requestPushToTalkPermission,
-                                            active = !navigation.isRunning && !memberModal && !channelOverlay &&
+                                            active = !navigation.isRunning && !homeModal &&
                                                 !creatingChannel && !browser.presenting && !settingsModal && !detailModal)
                                     }
                                 }
@@ -937,7 +854,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                                     }
                                 }
                             } else if (conversation != null && page.key == "home") {
-                                val chatActive = !toolActive && !memberModal && !channelOverlay &&
+                                val chatActive = !toolActive && !homeModal &&
                                     !creatingChannel && !navigation.isRunning && !retry
                                 if (usesPaneLayout) key(conversation.draftServer) {
                                     Column(Modifier.fillMaxSize().background(palette.background)
@@ -964,21 +881,13 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }
                 if (motion != null && area != null) motion.Overlay(ui, area, safeSides)
             }
-            if (target.key == "home" && channelOverlay && !inlineDetail) {
-                // Keep the backdrop in one window throughout the handoff.
-                Canvas(Modifier.matchParentSize()) {
-                    val source = channelChatSource
-                    drawRect(ChannelDetailScrim, alpha = source?.scrimAlpha ?: channelSheet?.progress ?: 0f)
-                    source?.sheet?.let { drawImage(it.image, (it.topLeft - pageOrigin).toOffset()) }
-                }
-            }
         }
     }
 
     LaunchedEffect(homeView) {
         Pokes.haptics.collect { homeView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY) }
     }
-    if (selectedChannel == null) PokeBanner(ui, if (privatePane && serverEvents == null) peerTarget.conversation else page.chat?.conversation)
+    PokeBanner(ui, if (privatePane && serverEvents == null) peerTarget.conversation else page.chat?.conversation)
     val pokeRoute by Pokes.route.collectAsStateWithLifecycle()
     val pokeContext = LocalContext.current
     val mentionRoute by Mentions.route.collectAsStateWithLifecycle()
@@ -987,7 +896,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         if (navigation.isRunning) return@LaunchedEffect
         Mentions.route.compareAndSet(route, null)
         if (route.connection == ui.snapshot.serverConnectionTarget && live?.conversation == route.conversation) {
-            selectedChannel = null
             routes.leaveTools()
             drawerExpanded = false
             tab = 0
@@ -1002,7 +910,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
         Pokes.route.compareAndSet(notice, null)
         val peer = ui.snapshot.onlineMember(notice.uid)
         if (notice.connection == ui.snapshot.serverConnectionTarget && peer != null && !ui.isBlocked(notice.uid)) {
-            selectedChannel = null
             routes.leaveTools()
             drawerExpanded = false
             if (tab == 2) tab = 1
@@ -1012,7 +919,7 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
 
     val showingAbout = settings.reading == null && !toolActive &&
         (settingsPage == "about" || (settingsPane && settings.page == "about"))
-    UpdatePrompt(suitable = !toolActive && !settingsModal && !detailModal && !memberModal && page.chat == null && !navigation.isRunning && editingBookmark == null && !showNewBookmark && deletingBookmark == null && selectedChannel == null && (tab != 2 || showingAbout), manualSuitable = showingAbout)
+    UpdatePrompt(suitable = !toolActive && !settingsModal && !detailModal && !homeModal && page.chat == null && !navigation.isRunning && editingBookmark == null && !showNewBookmark && deletingBookmark == null && (tab != 2 || showingAbout), manualSuitable = showingAbout)
 
     if (showNewBookmark || editingBookmark != null) {
         val existing = editingBookmark
@@ -1040,34 +947,6 @@ internal fun MobileSpeakApp(requestPermissions: () -> Unit, openAbout: Boolean =
                 }) { Text(stringResource(R.string.action_delete)) }
             },
             dismissButton = { TextButton(onClick = { deletingBookmark = null }) { Text(stringResource(R.string.action_cancel)) } },
-        )
-    }
-    val selected = selectedChannel
-    if (selected != null && channelSheet != null && connected && routes.connection == ui.snapshot.serverConnectionTarget) {
-        ChannelDialog(
-            selected,
-            ui,
-            onDismiss = { selectedChannel = null },
-            onPrivateChat = { member, connection, frame ->
-                if (selectedChannel === selected && split) {
-                    if (ClientSession.state.value.snapshot.channels.any { it.conversation == selected.conversation } &&
-                        openPrivateChat(member, connection)) selectedChannel = null
-                } else if (selectedChannel === selected) {
-                    channelChatSource = ChannelChatSource(frame, channelSheet.progress)
-                    try {
-                        // Render the same sheet in Home before removing the dialog window.
-                        homeView.awaitChannelSourceFrame()
-                        if (selectedChannel === selected &&
-                            ClientSession.state.value.snapshot.channels.any { it.conversation == selected.conversation } &&
-                            openPrivateChat(member, connection)) selectedChannel = null
-                    } finally {
-                        if (selectedChannel != null || split) channelChatSource = null
-                    }
-                }
-            },
-            homeSheet = channelSheet,
-            paneStart = if (paneDetail && pair != null) (pair.chat.left - pair.left.left).dp else null,
-            onLock = { detailLocked = it },
         )
     }
 }
@@ -1359,8 +1238,9 @@ private fun PageTitle(title: String, modifier: Modifier = Modifier) {
 
 @Composable
 internal fun ChannelScreen(
-    ui: SessionUiState, onSelect: (Channel) -> Unit, onChat: (Channel) -> Unit,
-    onBrowse: () -> Unit = {}, embedded: Boolean = false,
+    ui: SessionUiState, dialogs: MemberDialogs, onChat: (Channel) -> Unit,
+    onPrivateChat: (Member, ServerConnectionTarget) -> Boolean, onModal: (Boolean) -> Unit,
+    onBrowse: () -> Unit = {},
     createChannel: MutableState<Boolean> = retain(ui.snapshot.serverConnectionTarget) { mutableStateOf(false) },
 ) {
     val haptic = LocalHapticFeedback.current
@@ -1374,12 +1254,48 @@ internal fun ChannelScreen(
         }
     }
     val tree = remember(ui.snapshot.channels) { orderedChannels(ui.snapshot.channels) }
-    val blockedIDs = remember(ui.snapshot.clients, ui.snapshot.ownClient, ui.snapshot.serverId, ui.blocked) {
-        ui.snapshot.clients.filter { it.id != ui.snapshot.ownClient && ui.isBlocked(it.uid) }.mapTo(mutableSetOf()) { it.id }
-    }
+    var expandedChannel by rememberSaveable(target?.connectionId) { mutableStateOf<String?>(null) }
+    var lastLocated by rememberSaveable { mutableStateOf<String?>(null) }
+    var passwordSelection by retain(target) { mutableStateOf<ChannelEditSelection?>(null) }
+    var editing by retain(target) { mutableStateOf<ChannelEditSelection?>(null) }
+    var creatingChild by retain(target) { mutableStateOf<ChannelEditSelection?>(null) }
+    var moving by retain(target) { mutableStateOf<ChannelEditSelection?>(null) }
+    var deleting by retain(target) { mutableStateOf<ChannelEditSelection?>(null) }
+    var deleteRequest by retain(target) { mutableStateOf<String?>(null) }
+    var deleteError by retain(target) { mutableStateOf<ChannelCommandResult?>(null) }
     var creating by createChannel
     var saving by retain(target) { mutableStateOf(false) }
-    var lastLocated by rememberSaveable { mutableStateOf<String?>(null) }
+    val modal = passwordSelection != null || editing != null || creatingChild != null ||
+        moving != null || deleting != null || deleteError != null
+    DisposableEffect(modal) {
+        onModal(modal)
+        onDispose { onModal(false) }
+    }
+
+    fun joinChannel(selection: ChannelEditSelection, password: String? = null) {
+        val snapshot = ClientSession.state.value.snapshot
+        val live = snapshot.matchingChannel(selection) ?: return
+        if (snapshot.currentChannelConversation == live.conversation || deleteRequest != null) return
+        if (expandedChannel != live.conversation) expandedChannel = null
+        if (live.password && password == null) {
+            passwordSelection = selection
+        } else {
+            ClientSession.join(live, password.orEmpty())
+        }
+    }
+
+    val deleteResult = ui.channelCommandResults["delete"]
+    LaunchedEffect(deleteResult) {
+        if (deleteResult != null && deleteResult.requestId == deleteRequest) {
+            deleteRequest = null
+            if (deleteResult.error != null) deleteError = deleteResult
+        }
+    }
+    LaunchedEffect(target, ui.snapshot.channels) {
+        if (expandedChannel != null && ui.snapshot.channels.none { it.conversation == expandedChannel }) {
+            expandedChannel = null
+        }
+    }
     val created = ui.channelCommandResults["create"]
     LaunchedEffect(created, tree) {
         if (created?.connectionId == target?.connectionId && created != null && created.error == null &&
@@ -1430,14 +1346,14 @@ internal fun ChannelScreen(
         itemsIndexed(tree, key = { _, item -> item.first.conversation }) { index, (channel, depth) ->
             val spacer = channelSpacer(channel)
             val selected = channel.id == ownChannel
-            val members = ui.snapshot.clients.filter { it.channel == channel.id }
+            val expanded = channel.conversation == expandedChannel
             val material = palette.material
             val shape = if (material) {
                 // Both sides of a shared edge round together when either row is current.
                 val outer = palette.cardRadius
                 fun edgeRadius(at: Int): Dp {
                     val (other, otherDepth) = tree.getOrNull(at) ?: return outer
-                    return if (selected || other.id == ownChannel || depth != otherDepth ||
+                    return if (selected || expanded || other.id == ownChannel || other.conversation == expandedChannel || depth != otherDepth ||
                         channel.parent != other.parent || spacer != null || channelSpacer(other) != null) outer else 4.dp
                 }
                 val motion = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
@@ -1457,50 +1373,136 @@ internal fun ChannelScreen(
                 val mentioned = !ui.unread.mentionIds[channel.conversation].isNullOrEmpty()
                 val unreadLabel = if (unread > 0) stringResource(R.string.chat_unread, unread) +
                     (if (mentioned) ", " + stringResource(R.string.mentions) else "") else null
-                val showsChat = !embedded && (selected || unread > 0)
+                val selection = target?.let { ChannelEditSelection(channel, it) }
                 val outline = if (material) Modifier else Modifier.border(if (selected) 2.dp else 1.dp,
                     if (selected) palette.accent else palette.border, shape)
-                Box(card.then(outline).padding(horizontal = 10.dp, vertical = if (landscape) 3.dp else if (material) 8.dp else 10.dp).padding(start = 4.dp)) {
-                    Column(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = RowPressFeedback) {
-                        haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                        onSelect(channel)
-                    }.semantics {
-                        if ((embedded || !selected) && unreadLabel != null) stateDescription = unreadLabel
-                    }, verticalArrangement = Arrangement.spacedBy(if (landscape) 2.dp else 8.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(end = if (showsChat) 56.dp else if (embedded && unread > 0) (if (mentioned) 52.dp else 36.dp) else 0.dp).heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                            if (material) {
-                                Box(Modifier.size(38.dp).background(
-                                    if (selected) palette.fill else palette.colors.secondaryContainer,
-                                    if (selected) MaterialTheme.shapes.medium else CircleShape),
-                                    contentAlignment = Alignment.Center) {
-                                    ChannelIcon(channel, 22, if (selected) palette.onFill else palette.colors.onSecondaryContainer)
-                                }
-                            } else ChannelIcon(channel)
-                            Text(channel.name, color = if (selected && material) palette.onSelected else palette.text,
-                                style = AppTypography.channel,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        ChannelMemberPreview(members, Modifier.padding(start = if (material) 49.dp else 30.dp), blockedIDs)
-                    }
-                    if (embedded && unread > 0) {
-                        UnreadBadge(minOf(unread, 100L).toInt(), Modifier.align(Alignment.TopEnd)
-                            .padding(top = 12.dp).clearAndSetSemantics {}, mentioned)
-                    } else if (showsChat) {
-                        val chatAction = if (selected) Modifier.clickable(interactionSource = null, indication = ToolbarPressFeedback) {
-                            onChat(channel)
-                        }.semantics {
-                            if (unreadLabel != null) stateDescription = unreadLabel
-                        } else Modifier
-                        Box(Modifier.align(Alignment.TopEnd).size(48.dp).then(chatAction)) {
-                            Box(Modifier.fillMaxSize().background(if (material && selected) palette.fill else palette.bottom,
-                                if (material) CircleShape else RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                                Icon(UiIcons.Chat, if (selected) stringResource(R.string.channel_chat_open, channel.name) else null,
-                                    Modifier.size(if (material) 24.dp else 28.dp),
-                                    tint = if (!selected) palette.muted.copy(alpha = .45f) else if (material) palette.onFill else palette.icon)
+                val join: () -> Unit = { if (selection != null) joinChannel(selection) }
+                val space = if (landscape) 4.dp else 8.dp
+                Column(card.then(outline).animateContentSize()
+                    .padding(horizontal = 10.dp, vertical = if (landscape) 3.dp else if (material) 8.dp else 10.dp)
+                    .padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(space)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val expandAction = stringResource(if (expanded) R.string.chat_collapse else R.string.chat_expand)
+                        val expandedLabel = stringResource(if (expanded) R.string.voice_drawer_expanded else R.string.voice_drawer_collapsed)
+                        val passwordLabel = if (channel.password) stringResource(R.string.channel_password) else null
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp)
+                            .combinedClickable(interactionSource = null, indication = RowPressFeedback,
+                                role = Role.Button, onClickLabel = expandAction, onDoubleClick = join,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    onBrowse()
+                                    expandedChannel = if (expanded) null else channel.conversation
+                                }).semantics {
+                                stateDescription = listOfNotNull(expandedLabel, passwordLabel, if (selected) null else unreadLabel)
+                                    .joinToString(", ")
+                            }, verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "Channel arrow")
+                            val tint = if (selected && material) palette.onFill else if (material) palette.colors.onSecondaryContainer else palette.text
+                            val arrow = Modifier.size(if (material) 38.dp else 21.dp)
+                            Box(if (material) arrow.background(
+                                if (selected) palette.fill else palette.colors.secondaryContainer,
+                                if (selected) MaterialTheme.shapes.medium else CircleShape) else arrow,
+                                contentAlignment = Alignment.Center) {
+                                Icon(UiIcons.ChevronRight, null, Modifier.size(21.dp).graphicsLayer { rotationZ = rotation }, tint = tint)
                             }
-                            UnreadBadge(minOf(unread, 100L).toInt(), Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp)
-                                .clearAndSetSemantics {}, mentioned)
+                            if (channel.password || channel.iconPath != null) {
+                                ChannelIcon(channel, size = 18, tint = if (selected && material) palette.onSelected else palette.text,
+                                    showNumber = false)
+                            }
+                            Text(channel.name, color = if (selected && material) palette.onSelected else palette.text,
+                                style = AppTypography.channel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (selected) {
+                            Box(Modifier.size(48.dp).clickable(interactionSource = null, indication = ToolbarPressFeedback,
+                                role = Role.Button, onClick = { onChat(channel) }).semantics {
+                                if (unreadLabel != null) stateDescription = unreadLabel
+                            }) {
+                                Box(Modifier.fillMaxSize().background(if (material) palette.fill else palette.bottom,
+                                    if (material) CircleShape else RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                                    Icon(UiIcons.Chat, stringResource(R.string.channel_chat_open, channel.name),
+                                        Modifier.size(if (material) 24.dp else 28.dp), tint = if (material) palette.onFill else palette.icon)
+                                }
+                                UnreadBadge(minOf(unread, 100L).toInt(), Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-5).dp)
+                                    .clearAndSetSemantics {}, mentioned)
+                            }
+                            if (selection != null) {
+                                var menu by remember(target) { mutableStateOf(false) }
+                                Box {
+                                    if (deleteRequest != null) {
+                                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(Modifier.size(20.dp), color = palette.accent, strokeWidth = 2.dp)
+                                        }
+                                    } else {
+                                        PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
+                                            IconButton(onClick = {
+                                                ClientSession.cancelPushToTalk()
+                                                menu = true
+                                            }, interactionSource = source, modifier = feedback.size(48.dp)) {
+                                                Icon(UiIcons.More, stringResource(R.string.channel_manage), Modifier.size(24.dp), tint = palette.accent)
+                                            }
+                                        }
+                                    }
+                                    AppMenu(menu, { menu = false }) {
+                                        AppMenuItem(R.string.channel_create_child, UiIcons.Plus) {
+                                            menu = false
+                                            creatingChild = selection
+                                        }
+                                        if (channel.canEdit != false) {
+                                            AppMenuItem(R.string.channel_edit_title, UiIcons.Pencil) {
+                                                menu = false
+                                                editing = selection
+                                            }
+                                        }
+                                        AppMenuItem(R.string.channel_move_title, UiIcons.Sort) {
+                                            menu = false
+                                            moving = selection
+                                        }
+                                        if (channel.canDelete != false) {
+                                            AppMenuItem(R.string.channel_delete_title, UiIcons.Trash, destructive = true) {
+                                                menu = false
+                                                if (ui.snapshot.clients.any { it.channel == channel.id } ||
+                                                    ui.snapshot.channels.any { it.parent == channel.id }) {
+                                                    deleteError = ChannelCommandResult("", "channel_delete_not_empty")
+                                                } else deleting = selection
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            UnreadBadge(minOf(unread, 100L).toInt(), Modifier.clearAndSetSemantics {}, mentioned)
+                        }
+                    }
+                    if (expanded) {
+                        ChannelDescriptionRequest(channel, target)
+                        val members = ui.snapshot.clients.filter { it.channel == channel.id }
+                        Column(Modifier.fillMaxWidth().padding(start = if (material) 24.dp else 12.dp, bottom = space),
+                            verticalArrangement = Arrangement.spacedBy(space)) {
+                            channel.description?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, fontSize = 15.sp, lineHeight = 20.sp, color = palette.muted)
+                            }
+                            if (members.isEmpty()) {
+                                Text(stringResource(R.string.channel_no_members), Modifier.padding(vertical = 8.dp), color = palette.muted)
+                            }
+                            members.forEach { member ->
+                                key(target, member.id, member.uid) {
+                                    val isSelf = member.id == ui.snapshot.ownClient
+                                    MemberRow(member, ui, isSelf = isSelf,
+                                        onPoke = { dialogs.poke = it }, onReport = { dialogs.report = it },
+                                        onChat = if (target != null && !isSelf && member.conversation != null) ({
+                                            if (onPrivateChat(member, target)) expandedChannel = null
+                                        }) else null)
+                                }
+                            }
+                            if (!selected) {
+                                Button(onClick = join, enabled = selection != null && deleteRequest == null,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = palette.cardShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.fill, contentColor = palette.onFill)) {
+                                    Text(stringResource(R.string.channel_join), style = AppTypography.headline)
+                                }
+                            }
                         }
                     }
                 }
@@ -1512,280 +1514,35 @@ internal fun ChannelScreen(
             ChannelCreator(target, null, created, { saving = it }, dismiss) { creating = false }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChannelPaneSheet(
-    paneStart: Dp, navigationInsets: WindowInsets, bottomGap: Dp, sheetCornerRadius: Dp,
-    motion: SheetMotion, canDismiss: Boolean, onDismiss: () -> Unit, body: @Composable (Modifier) -> Unit,
-) {
-    val slide = remember { Animatable(1f) }
-    var drag by remember { mutableFloatStateOf(0f) }
-    var height by remember { mutableIntStateOf(0) }
-    val density = LocalDensity.current
-    val bottomInset = navigationInsets.getBottom(density)
-    val dragState = rememberDraggableState { delta ->
-        drag = (drag + delta / height.coerceAtLeast(1)).coerceIn(0f, 1f)
-    }
-    val handle = Modifier.draggable(
-        state = dragState, orientation = Orientation.Vertical, enabled = canDismiss && !motion.closing,
-        onDragStopped = { velocity ->
-            if (drag > .32f || velocity > with(density) { 800.dp.toPx() }) motion.dismiss()
-            else {
-                slide.snapTo(drag)
-                drag = 0f
-                slide.animateTo(0f, tween(180))
-            }
-        },
-    )
-    LaunchedEffect(Unit) { slide.animateTo(0f, tween(240)) }
-    motion.DismissEffect(!canDismiss, onDismiss) { slide.animateTo(1f, tween(220)) }
-    val sides = WindowInsets.safeDrawing.union(WindowInsets.systemBarsIgnoringVisibility).only(WindowInsetsSides.Horizontal)
-    Box(Modifier.fillMaxSize().windowInsetsPadding(sides).padding(start = paneStart).clipToBounds(),
-        contentAlignment = Alignment.BottomCenter) {
-        Box(Modifier.matchParentSize().drawBehind {
-            drawRect(ChannelDetailScrim, alpha = (1f - slide.value) * (1f - drag))
-        }.clickable(interactionSource = null, indication = null, enabled = canDismiss,
-            onClick = motion::dismiss).clearAndSetSemantics {})
-        Surface(
-            modifier = Modifier.statusBarsPadding().padding(top = homeHeaderHeight)
-                .windowInsetsPadding(navigationInsets.only(WindowInsetsSides.Bottom))
-                .padding(start = 8.dp, end = 8.dp, bottom = bottomGap)
-                .onSizeChanged { height = it.height }
-                .graphicsLayer { translationY = (size.height + bottomGap.toPx() + bottomInset) * (slide.value + drag * (1f - slide.value)) },
-            shape = RoundedCornerShape(sheetCornerRadius), color = palette.background, contentColor = palette.text,
-        ) { body(handle) }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-internal fun ChannelDialog(
-    channel: Channel,
-    ui: SessionUiState,
-    onDismiss: () -> Unit,
-    onPrivateChat: suspend (Member, ServerConnectionTarget, ChannelSheetFrame?) -> Unit,
-    homeSheet: SheetMotion? = null,
-    paneStart: Dp? = null,
-    onLock: (Boolean) -> Unit = {},
-) {
-    var passwordPrompt by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf(false) }
-    var password by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf("") }
-    var editing by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf<ChannelEditSelection?>(null) }
-    var creating by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf<ChannelEditSelection?>(null) }
-    var moving by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf<ChannelEditSelection?>(null) }
-    var deleting by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf<ChannelEditSelection?>(null) }
-    var deleteRequest by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf<String?>(null) }
-    var deleteError by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf<ChannelCommandResult?>(null) }
-    var menu by remember(channel.conversation) { mutableStateOf(false) }
-    var saving by retain(ui.snapshot.serverConnectionTarget, channel.conversation) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val sheetLayer = rememberGraphicsLayer()
-    var sheetTopLeft by remember { mutableStateOf(IntOffset.Zero) }
-    var openingPrivateChat by remember { mutableStateOf(false) }
-    val current = ui.snapshot.channels.firstOrNull { it.id == channel.id && it.key == channel.key }
-    if (current == null) {
-        LaunchedEffect(channel.conversation) { onDismiss() }
-        return
-    }
-    val ownChannel = ui.snapshot.clients.firstOrNull { it.id == ui.snapshot.ownClient }?.channel
-    val members = ui.snapshot.clients.filter { it.channel == channel.id }
-    val hasMembersOrChildren = members.isNotEmpty() || ui.snapshot.channels.any { it.parent == current.id }
-    val target = ui.snapshot.serverConnectionTarget
-    var poke by retain(target, channel.conversation) { mutableStateOf<MemberTarget?>(null) }
-    var report by retain(target, channel.conversation) { mutableStateOf<MemberTarget?>(null) }
-    val motion = homeSheet ?: rememberSheetMotion()
-    fun joinChannel(password: String) {
-        if (motion.closing || deleteRequest != null) return
-        val snapshot = ClientSession.state.value.snapshot
-        val live = snapshot.channels.firstOrNull { it.id == channel.id && it.key == channel.key }
-        if (target != null && snapshot.serverConnectionTarget == target && live != null) {
-            ClientSession.join(live, password)
-        }
-        passwordPrompt = false
-        motion.dismiss()
-    }
-    // Home owns the backdrop during the handoff to private chat.
-    if (homeSheet == null) {
-        Canvas(Modifier.fillMaxSize()) { drawRect(ChannelDetailScrim, alpha = motion.progress) }
-    }
-    val deleteResult = ui.channelCommandResults["delete"]
-    LaunchedEffect(deleteResult) {
-        if (deleteResult != null && deleteResult.requestId == deleteRequest) {
-            deleteRequest = null
-            if (deleteResult.error == null) motion.dismiss() else deleteError = deleteResult
-        }
-    }
-    val requested = retain(target, channel.conversation) { mutableStateOf(false) }
-    LaunchedEffect(target, current.conversation, current.description == null) {
-        if (target != null && current.description == null && !requested.value) {
-            requested.value = true
-            ClientSession.channelCommand("description", target, current.id, UUID.randomUUID().toString())
-        }
-    }
-    val canDismiss = deleteRequest == null && !openingPrivateChat
-    val inline = paneStart != null
-    if (inline) SideEffect { onLock(!canDismiss) }
-    val sheetCornerRadius = if (palette.material) 28.dp else 40.dp
-    val sheetBackground = palette.background
-    // Large windows keep the navigation inset inside the card and a small gap outside it.
-    val navigationInsets = if (palette.material || Build.VERSION.SDK_INT < 29) {
-        WindowInsets.navigationBarsIgnoringVisibility
-    } else WindowInsets.tappableElementIgnoringVisibility
-    // A larger gap exposes the bottom strokes of the Expressive tab labels.
-    val docked = LocalWindowLayout.current?.largeWindow == true
-    val bottomGap = if (palette.material && !docked) 4.dp else 8.dp
-    val lightNavigationBar = !palette.dark &&
-        (docked || (!palette.material && navigationInsets.getBottom(LocalDensity.current) == 0))
-    val body: @Composable (Modifier) -> Unit = { handle ->
-        if (homeSheet != null) PokeSheetBanner(ui)
-        BackHandler(enabled = !canDismiss) {}
-        BoxWithConstraints(Modifier.fillMaxWidth()
-            .onGloballyPositioned { sheetTopLeft = it.positionOnScreen().round() }
-            .drawWithContent {
-                sheetLayer.setRoundRectOutline(cornerRadius = sheetCornerRadius.toPx())
-                sheetLayer.clip = true
-                sheetLayer.record {
-                    drawRect(sheetBackground)
-                    this@drawWithContent.drawContent()
-                }
-                drawLayer(sheetLayer)
-            }
-            .then(if (inline) Modifier else Modifier.windowInsetsPadding(BottomSheetDefaults.modalWindowInsets))) {
-            val contentPadding = 20.dp
-            val spacing = 16.dp
-            val headerMinimum = 44.dp
-            val listMinimum = 52.dp
-            val joinMinimum = 68.dp
-            val minimumSheetHeight = headerMinimum + listMinimum + joinMinimum + (contentPadding + spacing) * 2
-            // The inline container already excluded the chat header and system bars.
-            val sheetMaximum = if (inline) maxHeight else (maxHeight * .78f).coerceAtLeast(minimumSheetHeight)
-            Column(Modifier.heightIn(max = sheetMaximum).padding(contentPadding), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                Row(handle.heightIn(min = headerMinimum), verticalAlignment = Alignment.CenterVertically) {
-                    ChannelIcon(current, 28)
-                    Spacer(Modifier.width(8.dp))
-                    Text(current.name, Modifier.weight(1f), fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (deleteRequest != null) {
-                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(20.dp), color = palette.accent, strokeWidth = 2.dp)
-                        }
-                    } else if (target != null) {
-                        Box {
-                            PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                                IconButton(onClick = { menu = true }, enabled = !motion.closing, interactionSource = source, modifier = feedback.size(44.dp)) {
-                                    Icon(UiIcons.More, stringResource(R.string.channel_manage), Modifier.size(24.dp), tint = palette.accent)
-                                }
-                            }
-                            AppMenu(menu, { menu = false }) {
-                                AppMenuItem(R.string.channel_create_child, UiIcons.Plus) {
-                                    menu = false
-                                    creating = ChannelEditSelection(current, target)
-                                }
-                                if (current.canEdit != false) {
-                                    AppMenuItem(R.string.channel_edit_title, UiIcons.Pencil) {
-                                        menu = false
-                                        editing = ChannelEditSelection(current, target)
-                                    }
-                                }
-                                AppMenuItem(R.string.channel_move_title, UiIcons.Sort) {
-                                    menu = false
-                                    moving = ChannelEditSelection(current, target)
-                                }
-                                if (current.canDelete != false) {
-                                    AppMenuItem(R.string.channel_delete_title, UiIcons.Trash, destructive = true) {
-                                        menu = false
-                                        if (hasMembersOrChildren) {
-                                            deleteError = ChannelCommandResult("", "channel_delete_not_empty")
-                                        } else deleting = ChannelEditSelection(current, target)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    PressFeedback(ToolbarPressFeedback) { source, feedback, _ ->
-                        TextButton(interactionSource = source, modifier = feedback, onClick = motion::dismiss, enabled = deleteRequest == null && !motion.closing) { Text(stringResource(R.string.action_close), style = AppTypography.body) }
-                    }
-                }
-                // Reserve the measured header and button heights before sizing the scrolling area.
-                val memberScroll = key(channel.conversation) { rememberScrollState() }
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = listMinimum).verticalScroll(memberScroll),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    current.description?.takeIf { it.isNotBlank() }?.let { description ->
-                        Text(description, modifier = Modifier.fillMaxWidth(), fontSize = 15.sp, lineHeight = 20.sp, color = palette.muted)
-                    }
-                    if (members.isEmpty()) {
-                        val alignment = if (inline) Modifier.align(Alignment.CenterHorizontally) else Modifier
-                        Text(stringResource(R.string.channel_no_members), alignment.padding(vertical = 16.dp), color = palette.muted)
-                    }
-                    members.forEach { member ->
-                        key(target, member.id, member.uid) {
-                            val openChat: (() -> Unit)? =
-                                if (target != null && member.id != ui.snapshot.ownClient && member.conversation != null && deleteRequest == null) {
-                                    {
-                                        if (deleteRequest == null && !openingPrivateChat && !motion.closing) {
-                                            openingPrivateChat = true
-                                            scope.launch {
-                                                try {
-                                                    val origin = sheetTopLeft
-                                                    val frame = if (!inline && sheetLayer.size != IntSize.Zero) {
-                                                        ChannelSheetFrame(sheetLayer.toImageBitmap(), origin)
-                                                    } else null
-                                                    onPrivateChat(member, target, frame)
-                                                } finally {
-                                                    openingPrivateChat = false
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else null
-                            MemberRow(member, ui, onChat = openChat, onPoke = { poke = it }, onReport = if (deleteRequest == null) ({ report = it }) else null)
-                        }
-                    }
-                }
-                Button(onClick = {
-                    if (current.password) passwordPrompt = true
-                    else joinChannel("")
-                }, enabled = ui.snapshot.status == "connected" && ownChannel != current.id && deleteRequest == null && !motion.closing,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = joinMinimum), shape = palette.cardShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.fill, contentColor = palette.onFill,
-                        disabledContainerColor = if (palette.original) Color(0xFF050608) else palette.disabled,
-                        disabledContentColor = if (palette.original) palette.card else palette.onDisabled)) {
-                    Text(stringResource(R.string.channel_join), style = AppTypography.headline)
-                }
-            }
-        }
-    }
-    if (paneStart == null) {
-        motion.DismissEffect(!canDismiss, onDismiss)
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = motion.state, containerColor = palette.background, contentColor = palette.text,
-            sheetMaxWidth = sheetWidth,
-            modifier = Modifier.avoidHinge().windowInsetsPadding(navigationInsets.only(if (docked) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                .padding(start = 8.dp, end = 8.dp, bottom = bottomGap).then(motion.measure),
-            shape = RoundedCornerShape(sheetCornerRadius), dragHandle = null, scrimColor = Color.Transparent,
-            // Include the sheet's content insets in the recorded layer.
-            contentWindowInsets = { WindowInsets(0) },
-            sheetGesturesEnabled = canDismiss,
-            properties = ModalBottomSheetProperties(
-                isAppearanceLightStatusBars = !palette.dark,
-                isAppearanceLightNavigationBars = lightNavigationBar,
-                shouldDismissOnClickOutside = canDismiss,
-            )) {
-            DialogBarColors(lightNavigationBar)
-            body(Modifier)
-        }
-    } else {
-        ChannelPaneSheet(paneStart, navigationInsets, bottomGap, sheetCornerRadius, motion, canDismiss, onDismiss, body)
+    passwordSelection?.let { selection ->
+        var password by retain(selection) { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { passwordSelection = null },
+            title = { Text(stringResource(R.string.channel_password)) },
+            text = {
+                OutlinedTextField(password, { password = it }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.password)) })
+            },
+            confirmButton = { TextButton(onClick = {
+                passwordSelection = null
+                joinChannel(selection, password)
+            }) { Text(stringResource(R.string.action_join)) } },
+            dismissButton = { TextButton(onClick = { passwordSelection = null }) { Text(stringResource(R.string.action_cancel)) } })
     }
     editing?.let { selection ->
-        AppSheet(saving, { editing = null }) { dismiss ->
-            ChannelEditor(selection, current, ui.channelCommandResults, onSaving = { saving = it }, onClose = dismiss)
+        val current = ui.snapshot.matchingChannel(selection)
+        if (current != null) {
+            ChannelDescriptionRequest(current, selection.target)
+            AppSheet(saving, { editing = null }) { dismiss ->
+                ChannelEditor(selection, current, ui.channelCommandResults, onSaving = { saving = it }, onClose = dismiss)
+            }
+        } else LaunchedEffect(selection) {
+            editing = null
+            saving = false
         }
     }
-    creating?.let { selection ->
-        AppSheet(saving, { creating = null }) { dismiss ->
-            ChannelCreator(selection.target, selection.channel, ui.channelCommandResults["create"], { saving = it },
-                dismiss) { creating = null; motion.dismiss() }
+    creatingChild?.let { selection ->
+        AppSheet(saving, { creatingChild = null }) { dismiss ->
+            ChannelCreator(selection.target, selection.channel, created, { saving = it }, dismiss) { creatingChild = null }
         }
     }
     moving?.let { selection ->
@@ -1801,15 +1558,13 @@ internal fun ChannelDialog(
                 if (deleteRequest != null || deleting != selection) return@TextButton
                 deleting = null
                 val snapshot = ClientSession.state.value.snapshot
-                if (snapshot.serverConnectionTarget != selection.target ||
-                    snapshot.channels.none { it.id == current.id && it.conversation == current.conversation && it.canDelete != false }
-                ) return@TextButton
+                val current = snapshot.matchingChannel(selection)?.takeIf { it.canDelete != false } ?: return@TextButton
                 if (snapshot.clients.any { it.channel == current.id } || snapshot.channels.any { it.parent == current.id }) {
                     deleteError = ChannelCommandResult("", "channel_delete_not_empty")
                 } else {
                     val request = UUID.randomUUID().toString()
                     deleteRequest = request
-                    ClientSession.channelCommand("delete", selection.target, selection.channel.id, request)
+                    ClientSession.channelCommand("delete", selection.target, current.id, request)
                 }
             }) { Text(stringResource(R.string.action_delete), color = palette.disconnect) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.action_cancel)) } })
@@ -1819,12 +1574,19 @@ internal fun ChannelDialog(
             text = { Text(LocalContext.current.localizedCoreError(error.error, error.detail)) },
             confirmButton = { TextButton(onClick = { deleteError = null }) { Text(stringResource(R.string.action_close)) } })
     }
-    report?.let { ReportForm(it, ui) { report = null } }
-    poke?.let { PokeDialog(it, ui) { poke = null } }
-    if (passwordPrompt) AlertDialog(onDismissRequest = { passwordPrompt = false }, title = { Text(stringResource(R.string.channel_password)) }, text = {
-        OutlinedTextField(password, { password = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.password)) })
-    }, confirmButton = { TextButton(onClick = { joinChannel(password) }) { Text(stringResource(R.string.action_join)) } },
-        dismissButton = { TextButton(onClick = { passwordPrompt = false }) { Text(stringResource(R.string.action_cancel)) } })
+}
+
+private fun Snapshot.matchingChannel(selection: ChannelEditSelection): Channel? =
+    if (serverConnectionTarget != selection.target) null
+    else channels.firstOrNull { it.id == selection.channel.id && it.key == selection.channel.key }
+
+@Composable
+private fun ChannelDescriptionRequest(channel: Channel, target: ServerConnectionTarget?) {
+    LaunchedEffect(target, channel.conversation, channel.description == null) {
+        if (target != null && channel.description == null) {
+            ClientSession.channelCommand("description", target, channel.id, UUID.randomUUID().toString())
+        }
+    }
 }
 
 // The same target and form survive a capacity change even if the list
@@ -3408,12 +3170,14 @@ internal fun Avatar(name: String, path: String?, speaking: Boolean, size: Int, m
 }
 
 @Composable
-internal fun ChannelIcon(channel: Channel, size: Int = 21, tint: Color = palette.text) {
+internal fun ChannelIcon(channel: Channel, size: Int = 21, tint: Color = palette.text, showNumber: Boolean = true) {
     Box(
         Modifier.size(size.dp).clip(RoundedCornerShape(4.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(if (channel.password) UiIcons.Lock else UiIcons.Number, null, Modifier.fillMaxSize(), tint = tint)
+        if (channel.password || showNumber) {
+            Icon(if (channel.password) UiIcons.Lock else UiIcons.Number, null, Modifier.fillMaxSize(), tint = tint)
+        }
         LocalImage(channel.iconPath, Modifier.fillMaxSize())
     }
 }
