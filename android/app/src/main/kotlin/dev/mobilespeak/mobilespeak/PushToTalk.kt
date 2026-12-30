@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -31,10 +32,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 
 // One physical press owns one core token; leaving the hit rectangle ends it permanently.
 internal class PushToTalkHold(private val submit: (Boolean, String) -> Unit) {
@@ -55,9 +54,9 @@ internal class PushToTalkHold(private val submit: (Boolean, String) -> Unit) {
 // The two bars keep their natural layout (including permission prompts and the IME).
 // Only the inert face travels between them, above both clipped panes.
 internal class TalkMotion(private val sidebar: State<Float>) {
-    private var homeY by mutableFloatStateOf(0f)
-    private var chatY by mutableFloatStateOf(0f)
-    private var originY by mutableFloatStateOf(0f)
+    private var homeY by mutableFloatStateOf(Float.NaN)
+    private var chatY by mutableFloatStateOf(Float.NaN)
+    private var originY by mutableFloatStateOf(Float.NaN)
 
     fun bar(home: Boolean) = Modifier.alpha(if (home) sidebar.value else 1f - sidebar.value)
         .clearAndSetSemantics {}
@@ -73,7 +72,12 @@ internal class TalkMotion(private val sidebar: State<Float>) {
         val full = area.bounds.width
         val width = full + (area.left.width - full) * reveal
         Box(Modifier.windowInsetsPadding(sides).onPlaced { originY = it.positionInRoot().y }
-            .offset { IntOffset(0, (chatY + (homeY - chatY) * reveal - originY).roundToInt()) }
+            // Scaffold and the chat can place their slots after this overlay. Read
+            // both coordinates at draw time, never treating an unplaced slot as y=0.
+            .drawWithContent {
+                val top = chatY + (homeY - chatY) * reveal - originY
+                if (top.isFinite()) translate(top = top) { this@drawWithContent.drawContent() }
+            }
             .width(width.dp).padding(horizontal = 20.dp).clearAndSetSemantics {}) {
             PushToTalkButton(ui, interactive = false)
         }

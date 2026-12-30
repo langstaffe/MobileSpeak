@@ -195,7 +195,7 @@ internal fun ChannelMover(
             }
         }
     }
-    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
+    Column(Modifier.formBody()) {
         AppSheetHeader(stringResource(if (choosing) R.string.channel_choose_parent else R.string.channel_move_title), enabled) {
             if (choosing) choosing = false else onClose()
         }

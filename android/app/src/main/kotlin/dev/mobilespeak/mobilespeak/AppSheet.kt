@@ -108,6 +108,19 @@ internal fun AppSheet(
     val motion = rememberSheetMotion()
     val sheet = motion.state
     motion.DismissEffect(saving, onClose)
+    val window = LocalWindowLayout.current
+    // The dialog has its own insets. Keep horizontal avoidance outside the
+    // centered surface, even when a system bar reports a side inset there.
+    val landscape = window?.compactLandscape == true
+    val frame = if (window?.compactLandscape == true) {
+        val margin = maxOf(window.content.left, window.bounds.right - window.content.right, 16f)
+        Modifier.padding(horizontal = margin.dp).wrapContentWidth()
+            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+            .padding(top = 12.dp)
+            .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom))
+    } else {
+        Modifier.avoidHinge().wrapContentWidth().statusBarsPadding().padding(top = 12.dp).imePadding()
+    }
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onClose() },
         sheetState = sheet,
@@ -115,8 +128,11 @@ internal fun AppSheet(
         // Draw outside the moving surface, before insets and the Material width cap.
         modifier = Modifier.fillMaxWidth().drawBehind {
             drawRect(Color.Black, alpha = .55f * motion.progress)
-        }.avoidHinge().wrapContentWidth().statusBarsPadding().padding(top = 12.dp).imePadding()
-            .then(motion.measure),
+        }.then(frame).then(motion.measure),
+        contentWindowInsets = {
+            val defaults = BottomSheetDefaults.modalWindowInsets
+            if (landscape) defaults.only(WindowInsetsSides.Vertical) else defaults
+        },
         containerColor = palette.sheet, contentColor = palette.text,
         shape = if (palette.material) BottomSheetDefaults.ExpandedShape else RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp),
         // Keep Material's outside-tap and accessibility handling without double dimming.
@@ -162,12 +178,20 @@ internal fun AppSheetHeader(title: String, enabled: Boolean, closeLabel: Int = R
 }
 
 @Composable
+internal fun Modifier.formBody(): Modifier {
+    val navigation = if (LocalWindowLayout.current?.compactLandscape == true) {
+        WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)
+    } else WindowInsets.navigationBars
+    return fillMaxSize().windowInsetsPadding(navigation).padding(horizontal = 16.dp)
+}
+
+@Composable
 internal fun AppForm(
     title: Int, onClose: () -> Unit, saving: Boolean = false, closeLabel: Int = R.string.action_cancel,
     firstHeader: String? = null, content: @Composable ColumnScope.() -> Unit,
 ) {
     val scroll = rememberScrollState()
-    BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
+    BoxWithConstraints(Modifier.formBody()) {
         // When an IME leaves only a short strip, let the heading scroll as
         // well. Keep the same fields mounted, including the focused editor.
         val short = maxHeight < 180.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)

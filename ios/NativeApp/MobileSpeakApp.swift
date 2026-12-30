@@ -4068,6 +4068,37 @@ struct ChannelFormChoiceMenu: UIViewControllerRepresentable {
     }
 }
 
+// Configure the existing sheet so rotation keeps the form, focus and dismissal state.
+private struct PhoneFormPresentation: UIViewControllerRepresentable {
+    final class Anchor: UIViewController {
+        private let maximumWidth: CGFloat = 580
+        private weak var formHost: UIViewController?
+
+        override func viewWillLayoutSubviews() {
+            super.viewWillLayoutSubviews()
+            // SwiftUI can restore its form width when rotating back from portrait.
+            if traitCollection.verticalSizeClass == .compact, let host = formHost,
+               host.preferredContentSize.width != maximumWidth {
+                host.preferredContentSize.width = maximumWidth
+            }
+        }
+
+        override func willMove(toParent parent: UIViewController?) {
+            super.willMove(toParent: parent)
+            guard var host = parent else { return }
+            while let ancestor = host.parent { host = ancestor }
+            guard let sheet = host.sheetPresentationController else { return }
+            formHost = host
+            sheet.prefersEdgeAttachedInCompactHeight = true
+            sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
+            host.preferredContentSize.width = maximumWidth
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Anchor { Anchor() }
+    func updateUIViewController(_ controller: Anchor, context: Context) {}
+}
+
 // Form sheets share native navigation, grouped surfaces and one final action.
 struct AppSheet<Content: View>: View {
     @Environment(\.appPalette) private var palette
@@ -4089,6 +4120,9 @@ struct AppSheet<Content: View>: View {
                 }
         }
         .navigationViewStyle(.stack)
+        .background {
+            if UIDevice.current.userInterfaceIdiom == .phone { PhoneFormPresentation() }
+        }
         .appFormSize()
         .tint(palette.accent)
         .interactiveDismissDisabled(saving)
