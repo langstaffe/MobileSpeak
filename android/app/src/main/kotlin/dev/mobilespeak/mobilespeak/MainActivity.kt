@@ -32,6 +32,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -157,6 +158,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1230,6 +1232,8 @@ private fun BookmarkDialog(existing: Bookmark?, onDismiss: () -> Unit, onSaved: 
 
 private val pageTitleInset = 14.dp
 private val pageTitleBottomSpacing = 8.dp
+private const val channelExpandHeightMillis = 100
+private const val channelExpandArrowAndCornerMillis = 50
 
 @Composable
 private fun PageTitle(title: String, modifier: Modifier = Modifier) {
@@ -1254,6 +1258,10 @@ internal fun ChannelScreen(
         }
     }
     val tree = remember(ui.snapshot.channels) { orderedChannels(ui.snapshot.channels) }
+    val membersByChannel = remember(ui.snapshot.clients) { ui.snapshot.clients.groupBy { it.channel } }
+    val blockedIDs = remember(ui.snapshot.clients, ui.snapshot.ownClient, ui.snapshot.serverId, ui.blocked) {
+        ui.snapshot.clients.filter { it.id != ui.snapshot.ownClient && ui.isBlocked(it.uid) }.mapTo(mutableSetOf()) { it.id }
+    }
     var expandedChannel by rememberSaveable(target?.connectionId) { mutableStateOf<String?>(null) }
     var lastLocated by rememberSaveable { mutableStateOf<String?>(null) }
     var passwordSelection by retain(target) { mutableStateOf<ChannelEditSelection?>(null) }
@@ -1351,14 +1359,19 @@ internal fun ChannelScreen(
             val shape = if (material) {
                 // Both sides of a shared edge round together when either row is current.
                 val outer = palette.cardRadius
+                fun expandedEdge(at: Int) = expanded ||
+                    (expandedChannel != null && tree.getOrNull(at)?.first?.conversation == expandedChannel)
                 fun edgeRadius(at: Int): Dp {
                     val (other, otherDepth) = tree.getOrNull(at) ?: return outer
-                    return if (selected || expanded || other.id == ownChannel || other.conversation == expandedChannel || depth != otherDepth ||
+                    return if (selected || other.id == ownChannel || expandedEdge(at) || depth != otherDepth ||
                         channel.parent != other.parent || spacer != null || channelSpacer(other) != null) outer else 4.dp
                 }
                 val motion = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
-                val top by androidx.compose.animation.core.animateDpAsState(edgeRadius(index - 1), motion, label = "Channel top")
-                val bottom by androidx.compose.animation.core.animateDpAsState(edgeRadius(index + 1), motion, label = "Channel bottom")
+                val expandMotion = tween<Dp>(channelExpandArrowAndCornerMillis)
+                val top by androidx.compose.animation.core.animateDpAsState(edgeRadius(index - 1),
+                    if (expandedEdge(index - 1)) expandMotion else motion, label = "Channel top")
+                val bottom by androidx.compose.animation.core.animateDpAsState(edgeRadius(index + 1),
+                    if (expandedEdge(index + 1)) expandMotion else motion, label = "Channel bottom")
                 RoundedCornerShape(top, top, bottom, bottom)
             } else palette.cardShape
             val card = Modifier.fillMaxWidth().padding(start = (depth.coerceAtMost(4) * 10).dp).clip(shape)
@@ -1378,7 +1391,9 @@ internal fun ChannelScreen(
                     if (selected) palette.accent else palette.border, shape)
                 val join: () -> Unit = { if (selection != null) joinChannel(selection) }
                 val space = if (landscape) 4.dp else 8.dp
-                Column(card.then(outline).animateContentSize()
+                val sizeMotion = if (expanded) tween<IntSize>(channelExpandHeightMillis)
+                    else spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntSize.VisibilityThreshold)
+                Column(card.then(outline).animateContentSize(sizeMotion)
                     .padding(horizontal = 10.dp, vertical = if (landscape) 3.dp else if (material) 8.dp else 10.dp)
                     .padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(space)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
@@ -1388,7 +1403,7 @@ internal fun ChannelScreen(
                         val passwordLabel = if (channel.password) stringResource(R.string.channel_password) else null
                         Row(Modifier.weight(1f).heightIn(min = 48.dp)
                             .combinedClickable(interactionSource = null, indication = RowPressFeedback,
-                                role = Role.Button, onClickLabel = expandAction, onDoubleClick = join,
+                                role = Role.Button, onClickLabel = expandAction, onDoubleClick = if (expanded) join else null,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                                     onBrowse()
@@ -1398,7 +1413,9 @@ internal fun ChannelScreen(
                                     .joinToString(", ")
                             }, verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "Channel arrow")
+                            val rotation by animateFloatAsState(if (expanded) 90f else 0f,
+                                if (expanded) tween(channelExpandArrowAndCornerMillis) else spring(visibilityThreshold = .01f),
+                                label = "Channel arrow")
                             val tint = if (selected && material) palette.onFill else if (material) palette.colors.onSecondaryContainer else palette.text
                             val arrow = Modifier.size(if (material) 38.dp else 21.dp)
                             Box(if (material) arrow.background(
@@ -1475,9 +1492,10 @@ internal fun ChannelScreen(
                             UnreadBadge(minOf(unread, 100L).toInt(), Modifier.clearAndSetSemantics {}, mentioned)
                         }
                     }
+                    val members = membersByChannel[channel.id].orEmpty()
+                    ChannelMemberPreview(members, Modifier.padding(start = if (material) 46.dp else 29.dp), blockedIDs)
                     if (expanded) {
                         ChannelDescriptionRequest(channel, target)
-                        val members = ui.snapshot.clients.filter { it.channel == channel.id }
                         Column(Modifier.fillMaxWidth().padding(start = if (material) 24.dp else 12.dp, bottom = space),
                             verticalArrangement = Arrangement.spacedBy(space)) {
                             channel.description?.takeIf { it.isNotBlank() }?.let {
