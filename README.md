@@ -7,7 +7,7 @@
 
 <p align="center">
   <img src="docs/images/testflight.png" alt="" width="18" align="texttop"> <strong>iOS</strong> · <a href="https://testflight.apple.com/join/pjQBq6Yx">Join the beta on TestFlight</a><br>
-  <img src="docs/images/android.svg" alt="" width="18" align="texttop"> <strong>Android</strong> · <a href="https://github.com/langstaffe/MobileSpeak/releases/latest/download/MobileSpeak-v0.4.0-arm64-v8a.apk">Download the APK from GitHub Releases</a>
+  <img src="docs/images/android.svg" alt="" width="18" align="texttop"> <strong>Android</strong> · <a href="https://github.com/langstaffe/MobileSpeak/releases/latest/download/MobileSpeak-v0.4.1-arm64-v8a.apk">Download the APK from GitHub Releases</a>
 </p>
 
 <h2 align="center">Screenshots</h2>
